@@ -95,6 +95,19 @@ Host rules: stable passage IDs everywhere; plugins never mutate book text, only
 annotate it; every capability is permissioned per book and toggleable in
 Settings → Plugins; built-in plugins use the same contract as future third-party ones.
 
+**Validation — target plugins must be expressible:**
+- Annotations/notes aside: inline renderers (2) + anchored overlays (3) +
+  data store (6) + side panel notebook (5) + export (10). ✓
+- Character identification: text pipeline tokenizer/parser (1) → spans;
+  inline tap targets (2) → character card overlay (3); cast list as
+  full-view renderer keyed by first-appearance passage (4). ✓
+- Connections graph: full-view renderer (4) over entities/edges in data
+  store (6), edges referencing passage IDs; side panel (5) for the
+  subgraph around the current passage; events (7) to grow it as you read. ✓
+- Dictionary/reference: parser (1) + overlay (3) + side panel (5). ✓
+If a target plugin needs something not in 1–10, the capability list is
+wrong — extend the host, don't special-case the plugin.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
