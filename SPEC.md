@@ -134,6 +134,14 @@ entries and arrive resolved in ctx.settings.plugin. Renderers receive
 `{passageId, span, ctx}`; full views receive `{passageId?, ctx}` from deep link.
 Plugins never read each other's params or store — composition is via spans,
 events, and passage IDs only.
+**Custom views:** a plugin (or book) registers a view as
+`{id, title, surface: 'full'|'sheet'|'panel'|'popover'|'inline', render(props)}`
+where props = `{passageId?, span?, params, ctx}`. Views are Astryx components
+(web) / Astryx RN components (native) receiving theme tokens via ctx — they
+never hardcode color or font. Navigation is by view id + passageId deep link
+(`books://view/<id>?passage=ch1-p012`), so widgets, annotations, and other
+plugins can open a view at a line without knowing its internals. A view may
+declare its own settings schema, rendered in Settings under its title.
 Host rules: stable passage IDs everywhere; plugins never mutate book text, only
 annotate it; every capability is permissioned per book and toggleable in
 Settings → Plugins; built-in plugins use the same contract as future third-party ones.
