@@ -106,6 +106,10 @@ registers against these capabilities, each independently:
    reading the shared App Group store.
 10. **Import/export** — file types a plugin can ingest (EPUB, Markdown notes,
     character lists) and produce.
+**Book-provided plugins:** a book can ship its own plugin set in its folder
+(meta.json declares them) — e.g. Three Kingdoms ships vocab footnotes,
+character practice, and a character index, built on the same capabilities.
+The book becomes self-teaching material; the reader stays generic.
 Host rules: stable passage IDs everywhere; plugins never mutate book text, only
 annotate it; every capability is permissioned per book and toggleable in
 Settings → Plugins; built-in plugins use the same contract as future third-party ones.
