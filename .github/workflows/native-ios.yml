@@ -22,7 +22,7 @@ jobs:
     name: Unsigned iOS build
     # Push/PR only; never in parallel with a manual TestFlight upload.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: native
@@ -62,7 +62,7 @@ jobs:
   testflight:
     name: TestFlight upload
     if: github.event_name == 'workflow_dispatch' && inputs.testflight
-    runs-on: macos-latest
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: native
