@@ -12,7 +12,7 @@ Reader frame per ../SPEC.md. **Books are data, not code**: a book package is
 - Updates: `meta.json` carries `version`; on launch/library refresh the app
   checks each installed book's source and swaps in a newer package in place.
   Progress/practice/notes keyed by slug+passageId survive (IDs stable).
-- No keys, no server, no demo mode. Bundle `com.cixzhang.books`, Team RPDHFJLN9A.
+- No keys, no server, no demo mode. Bundle `com.cixzhang.books`.
 
 ## TestFlight
 `.github/workflows/native-ios.yml` mirrors Starlog: push/PR = unsigned build;

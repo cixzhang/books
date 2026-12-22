@@ -1,0 +1,23 @@
+dist/
+imported/
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+# QA screenshots (keep out of the public repo)
+agent-view-*.png
+fix-v10-*.png
+final-*.png
+hover-*.png
+menu-*.png
+drawer-*.png
+popover-*.png
+toolbar-*.png
+paged-*.png
+tk-*.png
+three-kingdoms-enhanced.png
+library-home-*.png
+sanguo-*.png
+media-generation-*.json
+media-generation-*.webp
+alice/media-generation-*
