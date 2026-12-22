@@ -123,6 +123,17 @@ registers against these capabilities, each independently:
 (meta.json declares them) — e.g. Three Kingdoms ships vocab footnotes,
 character practice, and a character index, built on the same capabilities.
 The book becomes self-teaching material; the reader stays generic.
+**Plugin params:** a plugin receives one context object at activation, nothing
+global. `ctx = { book: meta.json, chapter, passageId, settings: {core, book,
+plugin} (resolved values, live-updating), theme: Astryx tokens, store:
+namespaced KV, events: subscribe(), ui: {toolbar, sheet, popover, panel}
+registrars, text: {passages, spans} }`. Book-declared params live in meta.json
+under the plugin entry (`"params": {...}` — e.g. vocab list source, practice
+dictionary, entity list); user-tunable params are declared as settings schema
+entries and arrive resolved in ctx.settings.plugin. Renderers receive
+`{passageId, span, ctx}`; full views receive `{passageId?, ctx}` from deep link.
+Plugins never read each other's params or store — composition is via spans,
+events, and passage IDs only.
 Host rules: stable passage IDs everywhere; plugins never mutate book text, only
 annotate it; every capability is permissioned per book and toggleable in
 Settings → Plugins; built-in plugins use the same contract as future third-party ones.
