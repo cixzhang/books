@@ -1,0 +1,162 @@
+{
+ "id": "pinyin-layer",
+ "title": "拼音 Pinyin layer (agent-built)",
+ "surface": "inline",
+ "capabilities": [
+  "text-pipeline",
+  "inline-renderers"
+ ],
+ "source": "agent",
+ "book": "sanguo",
+ "settings": [
+  {
+   "id": "showPinyin",
+   "label": "Show pinyin",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "showEnglish",
+   "label": "Show English",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "columnMode",
+   "label": "Layout",
+   "type": "segmented",
+   "options": [
+    "stacked",
+    "side-by-side"
+   ],
+   "default": "stacked"
+  }
+ ],
+ "note": "Generated pinyin (tone marks) for Chapter 1, anchored by passageId. Machine-generated; polyphonic characters may err.",
+ "augmentations": [
+  {
+   "passageId": "pg-header-p009",
+   "py": "dì yī huí： yàn táo yuán háo jié sān jié yì， zhǎn huáng jīn yīng xióng shǒu lì gōng"
+  },
+  {
+   "passageId": "pg-header-p010",
+   "py": "cí yuē："
+  },
+  {
+   "passageId": "pg-header-p011",
+   "py": "gǔn gǔn cháng jiāng dōng shì shuǐ， làng huā táo jǐn yīng xióng。 shì fēi chéng bài zhuǎn tóu kōng： qīng shān yī jiù zài， jǐ dù xī yáng hóng。 bái fà yú qiáo jiāng zhǔ shàng， guàn kàn qiū yuè chūn fēng。 yī hú zhuó jiǔ xǐ xiāng féng： gǔ jīn duō shǎo shì， dōu fù xiào tán zhōng。"
+  },
+  {
+   "passageId": "pg-header-p012",
+   "py": "huà shuō tiān xià dà shì， fēn jiǔ bì hé， hé jiǔ bì fēn： zhōu mò qī guó fēn zhēng， bìng rù yú qín。 jí qín miè zhī hòu， chǔ、 hàn fēn zhēng， yòu bìng rù yú hàn。 hàn cháo zì gāo zǔ zhǎn bái shé ér qǐ yì， yī tǒng tiān xià。 hòu lái guāng wǔ zhōng xīng， chuán zhì xiàn dì， suì fēn wéi sān guó。 tuī qí zhì luàn zhī yóu， dài shǐ yú huán、 líng èr dì。 huán dì jìn gù shàn lèi， chóng xìn huàn guān。 jí huán dì bēng， líng dì jí wèi， dà jiāng jūn dòu wǔ、 tài fù chén fān， gòng xiāng fǔ zuǒ。 shí yǒu huàn guān cáo jié děng nòng quán， dòu wǔ、 chén fān móu zhū zhī， zuò shì bù mì， fǎn wèi suǒ hài。 zhōng juān zì cǐ yù héng。"
+  },
+  {
+   "passageId": "pg-header-p013",
+   "py": "jiàn níng èr nián sì yuè wàng rì， dì yù wēn dé diàn。 fāng shēng zuò， diàn jiǎo kuáng fēng zhòu qǐ， zhǐ jiàn yī tiáo dà qīng shé， cóng liáng shàng fēi jiāng xià lái， pán yú yǐ shàng。 dì jīng dǎo， zuǒ yòu jí jiù rù gōng， bǎi guān jù bēn bì。 xū yú， shé bú jiàn le。 hū rán dà léi dà yǔ， jiā yǐ bīng báo， luò dào bàn yè fāng zhǐ， huài què fáng wū wú shù。 jiàn níng sì nián èr yuè， luò yáng dì zhèn； yòu hǎi shuǐ fàn yì， yán hǎi jū mín， jǐn bèi dà làng juǎn rù hǎi zhōng。 guāng hé yuán nián， cí jī huà xióng。 liù yuè shuò， hēi qì shí yú zhàng， fēi rù wēn dé diàn zhōng。 qiū qī yuè， yǒu hóng jiàn yú yù táng； wǔ yuán shān àn， jǐn jiē bēng liè。 zhǒng zhǒng bù xiáng， fēi zhǐ yī duān。"
+  },
+  {
+   "passageId": "pg-header-p014",
+   "py": "dì xià zhào wèn qún chén yǐ zāi yì zhī yóu， yì láng cài yōng shàng shū， yǐ wéi ní duò jī huà， nǎi fù sì gān zhèng zhī suǒ zhì， yán pǒ qiè zhí。 dì lǎn zòu tàn xī， yīn qǐ gēng yī。 cáo jié zài hòu qiè shì， xī xuān gào zuǒ yòu。 suì yǐ tā shì xiàn yōng yú zuì， fàng guī tián lǐ。 hòu zhāng ràng， zhào zhōng， fēng xū， duàn guī， cáo jié， hòu lǎn， jiǎn shuò， chéng kuàng， xià yùn， guō shèng shí rén péng bǐ wéi jiān， hào wèi 「 shí cháng shì 」。 dì zūn xìn zhāng ràng， hū wèi 「 ā fù 」， cháo zhèng rì fēi， yǐ zhì tiān xià rén xīn sī luàn， dào zéi fēng qǐ。"
+  },
+  {
+   "passageId": "pg-header-p015",
+   "py": "shí jù lù jùn yǒu xiōng dì sān rén： yī míng zhāng jiǎo， yī míng zhāng bǎo， yī míng zhāng liáng。 nà zhāng jiǎo běn shì gè bù dì xiù cái。 yīn rù shān cǎi yào， yù yī lǎo rén， bì yǎn tóng yán， shǒu zhí lí zhàng， huàn jiǎo zhì yī dòng zhōng， yǐ tiān shū sān juǎn shòu zhī， yuē： 「 cǐ míng tài píng yào shù。 rǔ dé zhī， dāng dài tiān xuān huà， pǔ jiù shì rén； ruò méng yì xīn， bì huò è bào。 」 jiǎo bài wèn xìng míng。 lǎo rén yuē： 「 wú nǎi nán huá lǎo xiān yě。 」 yán qì， huà zhèn qīng fēng ér qù。"
+  },
+  {
+   "passageId": "pg-header-p016",
+   "py": "jiǎo dé cǐ shū， xiǎo yè gōng xí， néng hū fēng huàn yǔ， hào wèi tài píng dào rén。 zhōng píng yuán nián zhēng yuè nèi， yì qì liú xíng， zhāng jiǎo sàn shī fú shuǐ， wéi rén zhì bìng， zì chēng dà xián liáng shī。 jiǎo yǒu tú dì wǔ bǎi yú rén， yún yóu sì fāng， jiē néng shū fú niàn zhòu。 cì hòu tú zhòng rì duō， jiǎo nǎi lì sān shí liù fāng， ─ dà fāng wàn yú rén， xiǎo fāng liù qī qiān ─， gè lì qú shuài， chēng wéi jiāng jūn。 é yán 「 cāng tiān yǐ sǐ， huáng tiān dāng lì。 」 yòu yún 「 suì zài jiǎ zi， tiān xià dà jí。 」 lìng rén gè yǐ bái tǔ， shū 「 jiǎ zi 」 èr zì yú jiā zhōng dà mén shàng。 qīng、 yōu、 xú、 jì、 jīng、 yáng、 yǎn、 yù bā zhōu zhī rén， jiā jiā shì fèng dà xián liáng shī zhāng jiǎo míng zì。 jiǎo qiǎn qí dǎng mǎ yuán yì， àn jī jīn bó， jié jiāo zhōng juān fēng xū， yǐ wéi nèi yìng。 jiǎo yǔ èr dì shāng yì yuē： 「 zhì nán dé zhě， mín xīn yě。 jīn mín xīn yǐ shùn， ruò bù chéng shì qǔ tiān xià， chéng wèi kě xī。 」 suì yí miàn sī zào huáng qí， yuē qī jǔ shì； yí miàn shǐ dì zǐ táng zhōu， chí shū bào fēng xū。 táng zhōu nǎi jìng fù shěng zhōng gào biàn。 dì zhào dà jiāng jūn hé jìn diào bīng qín mǎ yuán yì， zhǎn zhī； cì shōu fēng xū děng yī gān rén xià yù。"
+  },
+  {
+   "passageId": "pg-header-p017",
+   "py": "zhāng jiǎo wén zhī shì lù， xīng yè jǔ bīng， zì chēng tiān gōng jiāng jūn， ─ zhāng bǎo chēng dì gōng jiāng jūn， zhāng liáng chēng rén gōng jiāng jūn ─。 shēn yán yú zhòng yuē： 「 jīn hàn yùn jiāng zhōng， dà shèng rén chū ﹔ rǔ děng jiē yí shùn cóng tiān yì， yǐ jiǎng tài píng。 」 sì fāng bǎi xìng， guǒ huáng jīn cóng zhāng jiǎo fǎn zhě， sì wǔ shí wàn。 zéi shì hào dà， guān jūn wàng fēng ér mǐ。 hé jìn zòu dì huǒ sù jiàng zhào， lìng gè chù bèi yù， tǎo zéi lì gōng； yí miàn qiǎn zhōng láng jiāng lú zhí， huáng fǔ sōng， zhū juàn， gè yǐn jīng bīng， fēn sān lù tǎo zhī。"
+  },
+  {
+   "passageId": "pg-header-p018",
+   "py": "qiě shuō zhāng jiǎo yī jūn， qián fàn yōu zhōu jiè fēn。 yōu zhōu tài shǒu liú yān， nǎi jiāng xià jìng líng rén shì， hàn lǔ gōng wáng zhī hòu yě； dāng shí wén dé zéi bīng jiāng zhì， zhào xiào wèi zōu jìng jì yì。 jìng yuē： 「 zéi bīng zhòng， wǒ bīng guǎ， míng gōng yí zuò sù zhāo jūn yìng dí。 」 liú yān rán qí shuō， suí jí chū bǎng zhāo mù yì bīng。 bǎng wén xíng dào zhuō xiàn， nǎi yǐn chū zhuō xiàn zhōng yí gè yīng xióng。"
+  },
+  {
+   "passageId": "pg-header-p019",
+   "py": "nà rén bù shèn hào dú shū； xìng kuān hé， guǎ yán yǔ， xǐ nù bù xíng yú sè； sù yǒu dà zhì， zhuān hǎo jié jiāo tiān xià háo jié； shēng dé shēn cháng qī chǐ wǔ cùn， liǎng ěr chuí jiān， shuāng shǒu guò xī， mù néng zì gù qí ěr， miàn rú guān yù， chún ruò tú zhī； zhōng shān jìng wáng liú shèng zhī hòu， hàn jǐng dì gé xià xuán sūn ﹔ xìng liú， míng bèi， zì xuán dé。 xī liú shèng zhī zi liú zhēn， hàn wǔ shí fēng zhuō lù tíng hóu， hòu zuò chóu jīn shī hóu， yīn cǐ yí zhè yī zhī zài zhuō xiàn。 xuán dé zǔ liú xióng， fù liú hóng。 hóng céng jǔ xiào lián， yì cháng zuò lì， zǎo sàng。 xuán dé yòu gū， shì mǔ zhì xiào； jiā pín， fàn jù zhī xí wèi yè。 jiā zhù běn xiàn lóu sāng cūn。 qí jiā zhī dōng nán， yǒu yī dà sāng shù， gāo wǔ zhàng yú， yáo wàng zhī， tóng tóng rú chē gài。 xiāng zhě yún： 「 cǐ jiā bì chū guì rén。 」"
+  },
+  {
+   "passageId": "pg-header-p020",
+   "py": "xuán dé yòu shí， yǔ xiāng zhōng xiǎo ér xì yú shù xià， yuē： 「 wǒ wèi tiān zi， dāng chéng cǐ chē gài。 」 shū fù liú yuán qǐ qí qí yán， yuē： 「 cǐ ér fēi cháng rén yě！ 」 yīn jiàn xuán dé jiā pín， cháng zī gěi zhī。 nián shí wǔ suì， mǔ shǐ yóu xué， cháng shī shì zhèng xuán、 lú zhí； yǔ gōng sūn zàn děng wèi yǒu。 jí liú yān fā bǎng zhāo jūn shí， xuán dé nián jǐ èr shí bā suì yǐ。 dāng rì jiàn le bǎng wén， kǎi rán cháng tàn。 suí hòu yī rén lì shēng yán yuē： 「 dà zhàng fū bù yǔ guó jiā chū lì， hé gù cháng tàn？ 」"
+  },
+  {
+   "passageId": "pg-header-p021",
+   "py": "xuán dé huí shì qí rén： shēn cháng bā chǐ， bào tóu huán yǎn， yàn hàn hǔ xū， shēng ruò jù léi， shì rú bēn mǎ。 xuán dé jiàn tā xíng mào yì cháng， wèn qí xìng míng。 qí rén yuē： 「 mǒu xìng zhāng， míng fēi， zì yì dé。 shì jū zhuō jùn， pǒ yǒu zhuāng tián， mài jiǔ tú zhū， zhuān hǎo jié jiāo tiān xià háo jié。 shì cái jiàn gōng kàn bǎng ér tàn， gù cǐ xiāng wèn。 」 xuán dé yuē： 「 wǒ běn hàn shì zōng qīn， xìng liú， míng bèi。 jīn wén huáng jīn chàng luàn， yǒu zhì yù pò zéi ān mín； hèn lì bù néng， gù cháng tàn ěr。 」 fēi yuē： 「 wú pǒ yǒu zī cái， dāng zhāo mù xiāng yǒng， yǔ gōng tóng jǔ dà shì， rú hé？ 」 xuán dé shèn xǐ， suì yǔ tóng rù cūn diàn zhōng yǐn jiǔ。"
+  },
+  {
+   "passageId": "pg-header-p022",
+   "py": "zhèng yǐn jiān， jiàn yī dà hàn， tuī zhù yī liàng chē zi， dào diàn mén shǒu xiē le； rù diàn zuò xià， biàn huàn jiǔ bǎo： 「 kuài zhēn jiǔ lái chī， wǒ dài gǎn rù chéng qù tóu jūn。 」 xuán dé kàn qí rén： shēn cháng jiǔ chǐ， rán zhǎng èr chǐ： miàn rú zhòng zǎo， chún ruò tú zhī； dān fèng yǎn， wò cán méi： xiàng mào táng táng， wēi fēng lǐn lǐn。 xuán dé jiù yāo tā tóng zuò， kòu qí xìng míng。 qí rén yuē： 「 wú xìng guān， míng yǔ， zì shòu zhǎng， hòu gǎi yún zhǎng， hé dōng jiě liáng rén yě。 yīn běn chù shì háo， yǐ shì líng rén， bèi wú shā le； táo nàn jiāng hú， wǔ liù nián yǐ。 jīn wén cǐ chù zhāo jūn pò zéi， tè lái yìng mù。 」 xuán dé suì yǐ jǐ zhì gào zhī。 yún zhǎng dà xǐ。 tóng dào zhāng fēi zhuāng shàng， gòng yì dà shì。"
+  },
+  {
+   "passageId": "pg-header-p023",
+   "py": "fēi yuē： 「 wú zhuāng hòu yǒu yī táo yuán， huā kāi zhèng shèng； míng rì dāng yú yuán zhōng jì gào tiān dì， wǒ sān rén jié wèi xiōng dì， xié lì tóng xīn， rán hòu kě tú dà shì。 」 xuán dé、 yún zhǎng、 qí shēng yīng yuē： 「 rú cǐ shèn hǎo。 」 cì rì， yú táo yuán zhōng， bèi xià wū niú bái mǎ jì lǐ děng xiàng， sān rén fén xiāng， zài bài ér shuō shì yuē： 「 niàn liú bèi、 guān yǔ、 zhāng fēi， suī rán yì xìng， jì jié wèi xiōng dì， zé tóng xīn xié lì， jiù kùn fú wēi； shàng bào guó jiā， xià ān lí shù； bù qiú tóng nián tóng yuè tóng rì shēng， dàn yuàn tóng nián tóng yuè tóng rì sǐ。 huáng tiān hòu tǔ， shí jiàn cǐ xīn。 bèi yì wàng ēn， tiān rén gòng lù。 」 shì bì， bài xuán dé wèi xiōng， guān yǔ cì zhī， zhāng fēi wèi dì。 jì bà tiān dì， fù zǎi niú shè jiǔ， jù xiāng zhōng yǒng shì， dé sān bǎi yú rén， jiù táo yuán zhōng tòng yǐn yī zuì。 lái rì shōu shí jūn qì， dàn hèn wú mǎ pǐ kě chéng。"
+  },
+  {
+   "passageId": "pg-header-p024",
+   "py": "zhèng sī lǜ jiān， rén bào 「 yǒu liǎng gè kè rén， yǐn yī huǒ bàn dàng， gǎn yī qún mǎ， tóu zhuāng shàng lái。 」 xuán dé yuē： 「 cǐ tiān yòu wǒ yě！ 」 sān rén chū zhuāng yíng jiē。 yuán lái èr kè nǎi zhōng shān dà shāng： yī míng zhāng shì píng， yī míng sū shuāng， měi nián wǎng běi fàn mǎ， jìn yīn kòu fā ér huí。 xuán dé qǐng èr rén dào zhuāng， zhì jiǔ guǎn dài， sù shuō yù tǎo zéi ān mín zhī yì。 èr kè dà xǐ， yuàn jiāng liáng mǎ wǔ shí pǐ xiāng sòng； yòu zèng jīn yín wǔ bǎi liǎng， bīn tiě yī qiān jīn， yǐ zī qì yòng。 xuán dé xiè bié èr kè， biàn mìng liáng jiàng dǎ zào shuāng gǔ jiàn。 yún zhǎng zào qīng lóng yǎn yuè dāo， yòu míng lěng yàn jù， zhòng bā shí èr jīn。 zhāng fēi zào zhàng bā diǎn gāng máo。 gè zhì quán shēn kǎi jiǎ。 gòng jù xiāng yǒng wǔ bǎi yú rén， lái jiàn zōu jìng。 zōu jìng yǐn jiàn tài shǒu liú yān。 sān rén shēn jiàn bì， gè tōng xìng míng。 xuán dé shuō qǐ zōng pài， liú yān dà xǐ， suì rèn xuán dé wèi zhí。"
+  },
+  {
+   "passageId": "pg-header-p025",
+   "py": "bù shù rì， rén bào huáng jīn zéi jiāng chéng yuǎn zhì tǒng bīng wǔ wàn lái fàn zhuō jùn。 liú yān lìng zōu jìng yǐn xuán dé děng sān rén， tǒng bīng wǔ bǎi， qián qù pò dí。 xuán dé děng xīn rán lǐng jūn qián jìn， zhí zhì dà xīng shān xià， yǔ zéi xiāng jiàn。 zéi zhòng jiē pī fà， yǐ huáng jīn mǒ é。 dāng xià liǎng jūn xiāng duì， xuán dé chū mǎ， ─ zuǒ yǒu yún zhǎng， yòu yǒu yì dé ─， yáng biān dà mà： 「 fǎn guó nì zéi， hé bù zǎo jiàng！ 」"
+  },
+  {
+   "passageId": "pg-header-p026",
+   "py": "chéng yuǎn zhì dà nù， qiǎn fù jiāng dèng mào chū zhàn。 zhāng fēi tǐng zhàng bā shé máo zhí chū， shǒu qǐ chù， cì zhōng dèng mào xīn wō， fān shēn luò mǎ。 chéng yuǎn zhì jiàn zhé le dèng mào， pāi mǎ wǔ dāo， zhí qǔ zhāng fēi。 yún zhǎng wǔ dòng dà dāo， zòng mǎ fēi yíng。 chéng yuǎn zhì jiàn le， zǎo chī yī jīng； cuò shǒu bù jí， bèi yún zhǎng dāo qǐ chù， huī wèi liǎng duàn。 hòu rén yǒu shī zàn èr rén yuē："
+  },
+  {
+   "passageId": "pg-header-p027",
+   "py": "yīng xióng fā yǐng zài jīn zhāo， yī shì máo xī yī shì dāo。 chū chū biàn jiāng wēi lì zhǎn， sān fēn hǎo bǎ xìng míng biāo。"
+  },
+  {
+   "passageId": "pg-header-p028",
+   "py": "zhòng zéi jiàn chéng yuǎn zhì bèi zhǎn， jiē dǎo gē ér zǒu。 xuán dé huī jūn zhuī gǎn， tóu xiáng zhě bù jì qí shù， dà shèng ér huí。 liú yān qīn zì yíng jiē， shǎng láo jūn shì。 cì rì， jiē dé qīng zhōu tài shǒu gōng jǐng dié wén， yán huáng jīn zéi wéi chéng jiāng xiàn， qǐ cì jiù yuán。 liú yān yǔ xuán dé shāng yì。 xuán dé yuē： 「 bèi yuàn wǎng jiù zhī。 」 liú yān lìng zōu jìng jiàng bīng wǔ qiān， tóng xuán dé， guān， zhāng， tóu qīng zhōu lái。 zéi zhòng jiàn jiù jūn zhì， fēn bīng hùn zhàn。 xuán dé bīng guǎ bù shèng， tuì sān shí lǐ xià zhài。 xuán dé wèi guān、 zhāng yuē、 「 zéi zhòng wǒ guǎ， bì chū qí bīng， fāng kě qǔ shèng。 」 nǎi fēn guān gōng yǐn yī qiān jūn fú shān zuǒ， zhāng fēi yǐn yī qiān jūn fú shān yòu， míng jīn wèi hào， qí chū jiē yīng。"
+  },
+  {
+   "passageId": "pg-header-p029",
+   "py": "cì rì， xuán dé yǔ zōu jìng， yǐn jūn gǔ zào ér jìn。 zéi zhòng yíng zhàn， xuán dé yǐn jūn biàn tuì。 zéi zhòng chéng shì zhuī gǎn， fāng guò shān lǐng， xuán dé jūn zhōng yī qí míng jīn， zuǒ yòu liǎng jūn qí chū， xuán dé huī jūn huí shēn fù shā。 sān lù jiā gōng， zéi zhòng dà kuì。 zhí gǎn zhì qīng zhōu chéng xià， tài shǒu gōng jǐng yì lǜ mín bīng chū chéng zhù zhàn。 zéi shì dà bài， jiǎo lù jí duō， suì jiě qīng zhōu zhī wéi。 hòu rén yǒu shī zàn xuán dé yuē："
+  },
+  {
+   "passageId": "pg-header-p030",
+   "py": "yùn chóu jué suàn yǒu shén gōng， èr hǔ hái xū xùn yī lóng。 chū chū biàn néng chuí wěi jì， zì yīng fèn dǐng zài gū qióng。"
+  },
+  {
+   "passageId": "pg-header-p031",
+   "py": "gōng jǐng kào jūn bì， zōu jìng yù huí。 xuán dé yuē： 「 jìn wén zhōng láng jiāng lú zhí yǔ zéi shǒu zhāng jiǎo zhàn yú guǎng zōng， bèi xī céng shī shì lú zhí， yù wǎng zhù zhī。 」 yú shì zōu jìng yǐn jūn zì huí， xuán dé yǔ guān、 zhāng yǐn běn bù wǔ bǎi rén tóu guǎng zōng lái。 zhì lú zhí jūn zhōng， rù zhàng shī lǐ， jù dào lái yì。 lú zhí dà xǐ， liú zài zhàng qián tīng diào。"
+  },
+  {
+   "passageId": "pg-header-p032",
+   "py": "shí zhāng jiǎo zéi zhòng shí wǔ wàn， zhí bīng wǔ wàn， xiāng jù yú guǎng zōng， wèi jiàn shèng fù。 zhí wèi xuán dé yuē： 「 wǒ jīn wéi zéi zài cǐ， zéi dì zhāng liáng， zhāng bǎo zài yǐng chuān， yǔ huáng fǔ sōng、 zhū juàn duì lěi。 rǔ kě yǐn běn bù rén mǎ， wǒ gèng zhù rǔ yī qiān guān jūn， qián qù yǐng chuān dǎ tàn xiāo xī， yuē qī jiǎo bǔ。 」 xuán dé lǐng mìng， yǐn jūn xīng yè tóu yǐng chuān lái。 shí huáng fǔ sōng、 zhū juàn lǐng jūn jù zéi， zéi zhàn bù lì， tuì rù zhǎng shè， yī cǎo jié yíng。 sōng yǔ juàn jì yuē： 「 zéi yī cǎo jié yíng， dāng yòng huǒ gōng zhī。 」 suì lìng jūn shì， měi rén shù cǎo yī bǎ， àn dì mái fú。 qí yè dà fēng hū qǐ。 èr gèng yǐ hòu， yī qí zòng huǒ， sōng yǔ juàn gè yǐn bīng gōng jī zéi zhài， huǒ yàn zhāng tiān， zéi zhòng jīng huāng， mǎ bù jí ān， rén bù jí jiǎ， sì sàn bēn zǒu。 shā dào tiān míng， zhāng liáng、 zhāng bǎo yǐn bài cán jūn shì， duó lù ér zǒu。"
+  },
+  {
+   "passageId": "pg-header-p033",
+   "py": "hū jiàn yī biāo jūn mǎ， jǐn dǎ hóng qí， dāng tóu lái dào， jié wǎng qù lù。 wéi shǒu shǎn chū yī jiāng， shēn cháng qī chǐ， xì yǎn zhǎng rán； guān bài qí dū wèi； pèi guó qiáo jùn rén yě： xìng cáo， míng cāo， zì mèng dé。 cāo fù cáo sōng， běn xìng xià hóu shì； yīn wèi zhōng cháng shì cáo téng zhī yǎng zi， gù mào xìng cáo。 cáo sōng shēng cāo， xiǎo zì ā mán， yī míng jí lì。 cāo yòu shí， hǎo yóu liè， xǐ gē wǔ； yǒu quán móu， duō jī biàn。 cāo yǒu shū fù， jiàn cāo yóu dàng wú dù， cháng nù zhī， yán yú cáo sōng。 sōng zé cāo。 cāo hū xīn shēng yī jì： jiàn shū fù lái， zhà dào yú dì， zuò zhòng fēng zhī zhuàng。 shū fù jīng gào sōng， sōng jí shì zhī， cāo gù wú yàng。 sōng yuē： 「 shū yán rǔ zhòng fēng， jīn jǐ yù hū？ 」 cāo yuē： 「 ér zì lái wú cǐ bìng； yīn shī ài yú shū fù， gù jiàn wǎng ěr。 」 sōng xìn qí yán。 hòu shū fù dàn yán cāo guò， sōng bìng bù tīng。 yīn cǐ， cāo dé zì yì fàng dàng。"
+  },
+  {
+   "passageId": "pg-header-p034",
+   "py": "shí rén yǒu qiáo xuán zhě， wèi cāo yuē： 「 tiān xià jiāng luàn， fēi mìng shì zhī cái， bù néng jì。 néng ān zhī zhě， qí zài jūn hū？ 」 nán yáng hé yóng jiàn cāo， yán： 「 hàn shì jiāng wáng， ān tiān xià zhě， bì cǐ rén yě。 」 rǔ nán xǔ shào， yǒu zhī rén zhī míng。 cāo wǎng jiàn zhī， wèn yuē： 「 wǒ hé rú rén？ 」 shào bù dá。 yòu wèn， shào yuē： 「 zi zhì shì zhī néng chén， luàn shì zhī jiān xióng yě。 」 cāo wén yán dà xǐ。 nián èr shí， jǔ xiào lián， wèi láng， chú luò yáng běi dū wèi。 chū dào rèn， jí shè wǔ sè bàng shí yú tiáo yú xiàn zhī sì mén。 yǒu fàn jìn zhě， bù bì háo guì， jiē zé zhī。 zhōng cháng shì jiǎn shuò zhī shū， tí dāo yè xíng， cāo xún yè ná zhù， jiù bàng zé zhī。 yóu shì， nèi wài mò gǎn fàn zhě， wēi míng pǒ zhèn。 hòu wèi dùn qiū lìng。 yīn huáng jīn qǐ， bài wèi qí dū wèi， yǐn mǎ bù jūn wǔ qiān， qián lái yǐng chuān zhù zhàn。 zhèng zhí zhāng liáng、 zhāng bǎo bài zǒu， cáo cāo lán zhù， dà shā yī zhèn， zhǎn shǒu wàn yú jí， duó de qí fān、 jīn gǔ mǎ pǐ jí duō。 zhāng liáng、 zhāng bǎo sǐ zhàn dé tuō。 cāo jiàn guò huáng fǔ sōng， zhū juàn， suí jí yǐn bīng zhuī xí zhāng liáng、 zhāng bǎo qù le。"
+  },
+  {
+   "passageId": "pg-header-p035",
+   "py": "què shuō xuán dé yǐn guān、 zhāng lái yǐng chuān， tīng dé hǎn shā zhī shēng， yòu wàng jiàn huǒ guāng zhú tiān， jí yǐn bīng lái shí， zéi yǐ bài sàn。 xuán dé jiàn huáng fǔ sōng， zhū juàn， qí dào lú zhí zhī yì。 sōng yuē： 「 zhāng liáng、 zhāng bǎo shì qióng lì fá， bì tóu guǎng zōng qù yī zhāng jiǎo。 xuán dé kě jí xīng yè wǎng zhù。 」"
+  },
+  {
+   "passageId": "pg-header-p036",
+   "py": "xuán dé lǐng mìng， suì yǐn bīng fù huí。 dào dé bàn lù， zhǐ jiàn yī cù jūn mǎ， hù sòng yī liàng kǎn chē， chē zhōng zhī qiú， nǎi lú zhí yě。 xuán dé dà jīng， gǔn ān xià mǎ， wèn qí yuán gù。 zhí yuē： 「 wǒ wéi zhāng jiǎo， jiāng cì kě pò； yīn jiǎo yòng yāo shù， wèi néng jí shèng。 cháo tíng chà huáng mén zuǒ fēng qián lái tǐ tàn， wèn wǒ suǒ qǔ huì lù。 wǒ dá yuē： ‘ jūn liáng shàng quē， ān yǒu yú qián fèng chéng tiān shǐ？ ’ zuǒ fēng xié hèn， huí zòu cháo tíng， shuō wǒ gāo lěi bù zhàn， duò màn jūn xīn； yīn cǐ cháo tíng zhèn nù， qiǎn zhōng láng jiāng dǒng zhuó lái dài jiāng wǒ bīng， qǔ wǒ huí jīng wèn zuì。 」"
+  },
+  {
+   "passageId": "pg-header-p037",
+   "py": "zhāng fēi tīng bà， dà nù， yào zhǎn hù sòng jūn rén， yǐ jiù lú zhí。 xuán dé jí zhǐ zhī yuē： 「 cháo tíng zì yǒu gōng lùn， rǔ qǐ kě zào cì？ 」 jūn shì cù yōng lú zhí qù le。 guān gōng yuē： 「 lú zhōng láng yǐ bèi dǎi， bié rén lǐng bīng， wǒ děng qù wú suǒ yī， bù rú qiě huí zhuō jùn。 」 xuán dé cóng qí yán， suì yǐn jūn běi xíng。"
+  },
+  {
+   "passageId": "pg-header-p038",
+   "py": "xíng wú èr rì， hū wén shān hòu hǎn shēng dà zhèn。 xuán dé yǐn guān、 zhāng zòng mǎ shàng gāo gāng wàng zhī， jiàn hàn jūn dà bài， hòu miàn màn shān sāi yě， huáng jīn gài dì ér lái， qí shàng dà shū 「 tiān gōng jiāng jūn 」。 xuán dé yuē： 「 cǐ zhāng jiǎo yě！ kě sù zhàn！ 」"
+  },
+  {
+   "passageId": "pg-header-p039",
+   "py": "sān rén fēi mǎ yǐn jūn ér chū。 zhāng jiǎo zhèng shā bài dǒng zhuó， chéng shì gǎn lái， hū yù sān rén chōng shā， jiǎo jūn dà luàn， bài zǒu wǔ shí yú lǐ。 sān rén jiù le dǒng zhuó huí zhài。 zhuó wèn sān rén xiàn jū hé zhí。 xuán dé yuē： 「 bái shēn。 」 zhuó shèn qīng zhī， bù wèi lǐ。 xuán dé chū， zhāng fēi dà nù yuē： 「 wǒ děng qīn fù xuè zhàn， jiù le zhè sī， tā què rú cǐ wú lǐ ﹔ ruò bù shā zhī， nán xiāo wǒ qì！ 」 biàn yào tí dāo rù zhàng lái shā dǒng zhuó。 zhèng shì： rén qíng shì lì gǔ yóu jīn， shuí shí yīng xióng shì bái shēn？ ān dé kuài rén rú yì dé， jǐn zhū shì shàng fù xīn rén！ bì jìng dǒng zhuó xìng mìng rú hé， qiě kàn xià wén fēn jiě。"
+  }
+ ]
+}

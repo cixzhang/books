@@ -1,0 +1,346 @@
+{
+ "id": "english-layer",
+ "title": "English layer (agent-built, abridged)",
+ "surface": "inline",
+ "capabilities": [
+  "text-pipeline",
+  "inline-renderers"
+ ],
+ "source": "agent",
+ "book": "sanguo",
+ "settings": [
+  {
+   "id": "showPinyin",
+   "label": "Show pinyin",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "showEnglish",
+   "label": "Show English",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "columnMode",
+   "label": "Layout",
+   "type": "segmented",
+   "options": [
+    "stacked",
+    "side-by-side"
+   ],
+   "default": "stacked"
+  }
+ ],
+ "note": "English aligned from the existing 74-passage Chapter 1 translation onto the real Gutenberg paragraphs; abridged/compressed relative to base text, not a full translation. Alignment: 57/74 existing passages matched by monotonic fuzzy text match (bigram overlap >=0.25), 5 more by manual semantic alignment (Dong Zhuo rescue tail); 12 unmatched (Chapter-2 material and invented compression in the old generated text, e.g. Zhang Bao sorcery, Zhang Jue death) are not forced onto Chapter 1. English covers 20 of 31 Chapter 1 paragraphs and is abridged.",
+ "augmentations": [
+  {
+   "passageId": "pg-header-p011",
+   "en": "The Yangtze rolls eastward, its waves washing away heroes. Right and wrong, success and failure, vanish in a turn of the head. Green hills remain, through many red sunsets.",
+   "alignedFrom": [
+    "ch1-p001",
+    "ch1-p002"
+   ],
+   "matchScores": [
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p012",
+   "en": "Long divided, the realm must unite; long united, it must divide. At Zhou's end seven states contended, absorbed by Qin; after Qin fell, Chu and Han contended, absorbed by Han. Han began with Gaozu slaying the white serpent; restored under Guangwu, it passed to Emperor Xian, then split into Three Kingdoms. The roots of disorder lay with Emperors Huan and Ling. Huan proscribed the worthy and trusted eunuchs.",
+   "alignedFrom": [
+    "ch1-p003",
+    "ch1-p004",
+    "ch1-p005",
+    "ch1-p006"
+   ],
+   "matchScores": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p015",
+   "en": "In Julu lived three brothers: Zhang Jue, Zhang Bao, and Zhang Liang.",
+   "alignedFrom": [
+    "ch1-p007"
+   ],
+   "matchScores": [
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p018",
+   "en": "The proclamation reached Zhuo County, and drew out a hero there.",
+   "alignedFrom": [
+    "ch1-p008"
+   ],
+   "matchScores": [
+    0.92
+   ]
+  },
+  {
+   "passageId": "pg-header-p019",
+   "en": "His surname was Liu, given name Bei, courtesy name Xuande.",
+   "alignedFrom": [
+    "ch1-p009"
+   ],
+   "matchScores": [
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p020",
+   "en": "A voice behind him cried: 'A man should serve his country — why sigh?'",
+   "alignedFrom": [
+    "ch1-p010"
+   ],
+   "matchScores": [
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p021",
+   "en": "'I am Zhang Fei, courtesy name Yide,' the man said.",
+   "alignedFrom": [
+    "ch1-p011"
+   ],
+   "matchScores": [
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p022",
+   "en": "'I am Guan Yu, first styled Changsheng, later Yunchang.'",
+   "alignedFrom": [
+    "ch1-p012"
+   ],
+   "matchScores": [
+    0.73
+   ]
+  },
+  {
+   "passageId": "pg-header-p023",
+   "en": "'We ask not to be born on the same day, only to die on the same day.' The oath sworn, they honored Xuande as eldest brother, Guan Yu next, and Zhang Fei youngest. After sacrificing to Heaven and Earth, they slaughtered an ox, set out wine, gathered more than three hundred brave men of the district, and drank deep in the Peach Garden. Next day they assembled their weapons, but regretted having no horses to ride.",
+   "alignedFrom": [
+    "ch1-p013",
+    "ch1-p014",
+    "ch1-p015",
+    "ch1-p016"
+   ],
+   "matchScores": [
+    0.83,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p024",
+   "en": "As they pondered this, word came that two merchants, with a train of attendants and a herd of horses, were approaching the manor. 'Heaven aids us!' said Xuande, and the three went out to welcome them. The two were great merchants of Zhongshan, Zhang Shiping and Su Shuang, who traded horses in the north each year and had lately returned because of the rebellion. Xuande invited them in, entertained them with wine, and told them of his wish to crush the rebels and bring peace to the people. Delighted, the merchants gave them fifty fine horses, five hundred taels of gold and silver, and a thousand catties of refined iron for weapons. Xuande thanked them and saw them off, then had a skilled smith forge him a pair of swords. Yunchang had made the Green Dragon Crescent Blade, also called the Cold Glint Saw, weighing eighty-two catties. Zhang Fei had an eighteen-span steel spear made. Each also obtained a full suit of armor. With more than five hundred local volunteers gathered, they went to Zou Jing, who presented them to Prefect Liu Yan. The three paid their respects and gave their names. When Xuande spoke of his imperial lineage, Liu Yan was overjoyed and acknowledged him as a nephew.",
+   "alignedFrom": [
+    "ch1-p017",
+    "ch1-p018",
+    "ch1-p019",
+    "ch1-p020",
+    "ch1-p021",
+    "ch1-p022",
+    "ch1-p023",
+    "ch1-p024",
+    "ch1-p025",
+    "ch1-p026"
+   ],
+   "matchScores": [
+    0.91,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p025",
+   "en": "Within days, word came that the Yellow Turban general Cheng Yuanzhi was marching on Zhuo Commandery with fifty thousand men. Liu Yan ordered Zou Jing to lead Xuande and his brothers, with five hundred troops, to meet the enemy. Gladly they led their force forward to the foot of Mount Daxing, where they faced the rebels. The rebels wore their hair loose, with yellow turbans bound around their foreheads. As the armies faced off, Xuande rode out, Yunchang on his left and Yide on his right, raised his whip, and shouted: 'Rebels against the state — why not surrender now?'",
+   "alignedFrom": [
+    "ch1-p027",
+    "ch1-p028",
+    "ch1-p029",
+    "ch1-p030",
+    "ch1-p031"
+   ],
+   "matchScores": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p026",
+   "en": "Enraged, Cheng Yuanzhi sent his deputy Deng Mao out to fight. Deng Mao, wielding a long spear, charged straight at Zhang Fei. Zhang Fei leveled his serpent spear and spurred forward to meet him. Deng Mao's courage failed at the sight of Zhang Fei; within a few bouts Zhang Fei's spear pierced his heart, and he tumbled from his horse. Seeing Deng Mao fall, Cheng Yuanzhi spurred his horse, brandished his sword, and charged Zhang Fei. Yunchang whirled his great blade and galloped to intercept him. Cheng Yuanzhi, startled and caught off guard, was cut in two as Yunchang's blade rose and fell.",
+   "alignedFrom": [
+    "ch1-p032",
+    "ch1-p033",
+    "ch1-p034",
+    "ch1-p035",
+    "ch1-p036",
+    "ch1-p037",
+    "ch1-p038"
+   ],
+   "matchScores": [
+    1.0,
+    0.36,
+    0.7,
+    0.36,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p028",
+   "en": "Seeing their leader dead, the rebels threw down their weapons and fled. Xuande pursued; those who surrendered were beyond counting. They returned in triumph, and Liu Yan came out himself to welcome them and reward the troops. Next day Zou Jing led Xuande and his brothers toward Qingzhou, to lift a siege and relieve the beleaguered.",
+   "alignedFrom": [
+    "ch1-p039",
+    "ch1-p040",
+    "ch1-p041"
+   ],
+   "matchScores": [
+    0.84,
+    0.85,
+    0.25
+   ]
+  },
+  {
+   "passageId": "pg-header-p032",
+   "en": "Meanwhile Zhang Jue's rebels, beaten again and again by Huangfu Song and Zhu Jun, had fallen back to hold Guangzong. Fighting lasted until dawn, when Zhang Liang and Zhang Bao led their shattered troops in flight, forcing a way out.",
+   "alignedFrom": [
+    "ch1-p042",
+    "ch1-p043"
+   ],
+   "matchScores": [
+    0.37,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p033",
+   "en": "Suddenly a troop of horsemen, all flying red banners, swept in head-on and cut off their escape. At their head rode a general seven spans tall, with narrow eyes and a long beard, holding the rank of Commandant of Cavalry. His surname was Cao, given name Cao, courtesy name Mengde. Cao Cao's father, Cao Song, was born a Xiahou; adopted by the eunuch Cao Teng, he took the Cao name. His son Cao, childhood name Aman, was also called Jili. As a youth Cao loved hunting and roaming, delighted in song and dance, and was full of stratagems and quick invention.",
+   "alignedFrom": [
+    "ch1-p044",
+    "ch1-p045",
+    "ch1-p046",
+    "ch1-p047"
+   ],
+   "matchScores": [
+    0.88,
+    0.96,
+    0.97,
+    1.0
+   ]
+  },
+  {
+   "passageId": "pg-header-p034",
+   "en": "The physiognomist Xu Shao once told him: 'In an age of order, an able minister; in an age of chaos, a treacherous hero.' Cao was delighted to hear it. Recommended as Filial and Incorrupt, he became a court gentleman, then Commandant of Northern Luoyang. On taking office he had five-colored rods made and hung at the county gate. Whoever broke the curfew, however powerful, was beaten to death with the rods. His stern reputation spread far. Cao joined forces with Huangfu Song and Zhu Jun and smashed the Yellow Turbans, taking more than ten thousand heads.",
+   "alignedFrom": [
+    "ch1-p048",
+    "ch1-p049",
+    "ch1-p050",
+    "ch1-p051"
+   ],
+   "matchScores": [
+    0.79,
+    0.67,
+    0.65,
+    0.35
+   ]
+  },
+  {
+   "passageId": "pg-header-p036",
+   "en": "Halfway there they met a prison cart carrying a man under guard. Xuande looked — it was Lu Zhi. Xuande dismounted and asked why. Lu Zhi said: 'I beat Zhang Jue battle after battle. The eunuch Zuo Feng demanded a bribe; I refused, so he falsely accused me of hiding behind high walls and not fighting. Hence my arrest.'",
+   "alignedFrom": [
+    "ch1-p056",
+    "ch1-p057"
+   ],
+   "matchScores": [
+    0.35,
+    0.26
+   ]
+  },
+  {
+   "passageId": "pg-header-p037",
+   "en": "Zhang Fei, furious, wanted to kill the escort and free Lu Zhi. Xuande stopped him: 'The court will judge fairly in time. Do nothing rash.'",
+   "alignedFrom": [
+    "ch1-p058"
+   ],
+   "matchScores": [
+    0.64
+   ]
+  },
+  {
+   "passageId": "pg-header-p038",
+   "en": "At this time Dong Zhuo, Governor of Hedong, had been ordered to crush the rebels — instead the Yellow Turbans defeated him, and he fled, abandoning his army. As Xuande led his men back, dust rose in the distance: Dong Zhuo's army in full rout, Yellow Turbans hard on their heels.",
+   "alignedFrom": [
+    "ch1-p066",
+    "ch1-p067"
+   ],
+   "manualAlignment": [
+    "ch1-p066",
+    "ch1-p067"
+   ]
+  },
+  {
+   "passageId": "pg-header-p039",
+   "en": "With a great shout Xuande led Guan Yu and Zhang Fei charging into the rebel ranks and rescued Dong Zhuo. Safe at last, Dong Zhuo asked what office Xuande held. 'None,' said Xuande. 'I am a commoner, without rank.' Hearing this, Dong Zhuo showed open contempt, turned his horse, and rode off without a word of thanks. Zhang Fei exploded: 'We risked blades and arrows to save that wretch, and he treats us with such contempt! If I don't kill him, I'll never swallow this rage!' Sword in hand he mounted to chase Dong Zhuo down. Xuande and Yunchang hurried to restrain him. Whether Dong Zhuo lives or dies — hear the next chapter to find out.",
+   "alignedFrom": [
+    "ch1-p068",
+    "ch1-p069",
+    "ch1-p070",
+    "ch1-p071",
+    "ch1-p072",
+    "ch1-p074"
+   ],
+   "matchScores": [
+    0.5,
+    0.64,
+    0.69
+   ],
+   "manualAlignment": [
+    "ch1-p068",
+    "ch1-p070",
+    "ch1-p072"
+   ]
+  }
+ ],
+ "alignment": {
+  "existingPassages": 74,
+  "fuzzyMatched": 57,
+  "manualMatched": 5,
+  "unmatched": [
+   "ch1-p053",
+   "ch1-p054",
+   "ch1-p055",
+   "ch1-p059",
+   "ch1-p060",
+   "ch1-p061",
+   "ch1-p062",
+   "ch1-p063",
+   "ch1-p064",
+   "ch1-p065",
+   "ch1-p073",
+   "ch1-p052"
+  ],
+  "chapter1Paragraphs": 31,
+  "paragraphsWithEnglish": 20,
+  "paragraphsWithPinyin": 31
+ }
+}

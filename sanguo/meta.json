@@ -1,0 +1,78 @@
+{
+ "slug": "sanguo",
+ "title": "三國志演義",
+ "subtitle": "Romance of the Three Kingdoms — Gutenberg Chinese text + agent pinyin/English plugins",
+ "author": "Luo Guanzhong 羅貫中",
+ "kind": "epub",
+ "enhanced": true,
+ "languagePair": [
+  "zh",
+  "en"
+ ],
+ "theme": "cindy-midnight",
+ "source": {
+  "name": "Project Gutenberg eBook #23950",
+  "url": "https://www.gutenberg.org/ebooks/23950",
+  "license": "Public domain in the USA (Project Gutenberg License)",
+  "epub": "https://www.gutenberg.org/ebooks/23950.epub3.images",
+  "note": "Traditional Chinese, 120 chapters. Base text is the real EPUB, imported via Threadbound MCP import_epub; pinyin and English are agent-built plugin layers, not in the EPUB."
+ },
+ "chapters": [
+  {
+   "id": "ch1",
+   "title": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功",
+   "passages": 31
+  }
+ ],
+ "demoText": "話說天下大勢，分久必合，合久必分。",
+ "settings": [
+  {
+   "id": "showPinyin",
+   "label": "Show pinyin",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "showEnglish",
+   "label": "Show English",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "columnMode",
+   "label": "Layout",
+   "type": "segmented",
+   "options": [
+    "stacked",
+    "side-by-side"
+   ],
+   "default": "stacked"
+  },
+  {
+   "id": "fontSize",
+   "label": "Chinese font size",
+   "type": "slider",
+   "min": 15,
+   "max": 28,
+   "default": 20
+  }
+ ],
+ "plugins": [
+  {
+   "id": "pinyin-layer",
+   "capabilities": [
+    "text-pipeline",
+    "inline-renderers"
+   ]
+  },
+  {
+   "id": "english-layer",
+   "capabilities": [
+    "text-pipeline",
+    "inline-renderers"
+   ]
+  }
+ ],
+ "version": 1,
+ "passageCount": 3694
+}

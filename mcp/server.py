@@ -65,7 +65,7 @@ def _views(path: Path):
     if not vdir.is_dir():
         return []
     return [json.loads(p.read_text())
-            for p in sorted(vdir.glob("*.json"))]
+            for p in sorted(vdir.glob("*.json")) if p.name != "index.json"]
 
 
 # ---------------------------------------------------------------- tools
