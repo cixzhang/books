@@ -411,6 +411,64 @@ filesystem, no text mutation, declarative-first. Same validation, same
 kill switch, same per-book permissions display. Provenance is metadata,
 not privilege.
 
+## Distribution — indie-first, the app doesn't sell books (2026-12-22)
+
+Cindy's framing: distribution is the open question, and the answer is
+indie-first. Threadbound is a format + reader, not a bookstore. The app
+never needs to sell books to win: it gives a really good baseline
+reading experience out of the box, and the end user customizes further
+with their agent (see agent-built views above). Authors keep their
+store; we keep the format.
+
+**DRM silos are inaccessible — by design, not by accident.** Books
+purchased in Apple Books (FairPlay), Kindle, Kobo, etc. are DRM-locked
+to their own reader apps; no other reader, including this one, can open
+or export them. The format therefore works on books the reader actually
+possesses as files: DRM-free EPUBs, public-domain texts, and packages
+authors ship directly. We do not chase silo access (no DRM stripping,
+no store scraping); the silos are the thing this format is an
+alternative to.
+
+**Authors/publishers ship packages directly.** An indie author or small
+publisher hosts a Threadbound package (EPUB-canonical book folder +
+`meta.json` plugins/settings/theme) on their own site and sells or
+gives it away there — no store cut, no gatekeeper, author controls the
+reading experience they ship. Reader installs by URL or QR code,
+updates flow from the author's source (version check, in-place swap,
+progress preserved). This works today for self-published work; it is
+the primary distribution lane.
+
+**Text rights and experience rights are decoupled.** A DRM-free EPUB
+from anywhere (publisher store, Standard Ebooks, Project Gutenberg,
+author's site) is a complete book in Threadbound on its own. View/plugin
+packages — author-provided, agent-built, or shared — layer on top as a
+separate artifact with their own distribution (URL/QR/file, free or
+paid wherever the maker sells them). A reader can buy the text in one
+place and the experience in another, or build the experience with their
+agent for free.
+
+**Federated catalogs, podcast-RSS style.** Anyone can publish a catalog:
+a JSON document listing books/packages (title, author, cover, install
+URL, version, price/link if paid at the source). The app subscribes to
+catalog URLs the user adds — an author's catalog, a genre curator's, a
+library's, a friend's reading list. Discovery is federated; there is no
+central store, no approval queue, and no single catalog the app
+privileges. Catalog entries install through the same URL flow and
+validation as everything else.
+
+**Proving ground: public domain + libraries.** Rights-free texts
+(Gutenberg, Standard Ebooks) and library-adjacent collections are where
+the format proves itself first — agent-built views, author-style
+plugin sets, and catalogs can all be demonstrated and shared without
+rights friction, and they seed the catalog ecosystem indie authors
+later join.
+
+**What we explicitly don't build:** an in-app store (payments, revenue
+share, App Store digital-goods rules, becoming a bookseller), DRM of
+our own, or exclusive content deals. If a book is paid, payment happens
+at the author's/publisher's source; Threadbound just installs what the
+reader owns.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
@@ -421,6 +479,8 @@ not privilege.
    per-book view registry, view package install by URL/QR.
 7. Agent access: MCP/App Intents tool surface, per-book permission
    grants + install log/rollback, packet export for external agents.
+8. Distribution: federated catalog subscription (catalog JSON, install
+   by URL), public-domain starter catalog.
 
 ## Open questions
 - Sync progress across devices? (iCloud KV vs none v1)
