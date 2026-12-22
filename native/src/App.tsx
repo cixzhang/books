@@ -8,7 +8,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import {
-  AstryxAppRoot, Badge, BottomSheet, Button, Card, Heading,
+  AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card, Center,
+  Grid, Heading, Layout, LayoutContent, LayoutHeader,
   SegmentedControl, SegmentedControlItem, Switch, Text, VStack, HStack,
   neutralTheme, tokenOverridesFromCssVariables, withTokenOverrides, useAstryx,
 } from '@astryxdesign/react-native';
@@ -54,7 +55,9 @@ function Library({books, onOpen, onInstall, onRefresh, notice}: {
 }) {
   const {tokens} = useAstryx();
   const {width} = useWindowDimensions();
-  const cols = width > 900 ? 4 : width > 600 ? 3 : 2;
+  // Duo (folded ~400dp, unfolded ~700-800dp): cap measure, let Grid reflow.
+  const measure = Math.min(width, 720);
+  const pad = width < 500 ? 16 : 24;
   const [url, setUrl] = useState('');
   const [scanning, setScanning] = useState(false);
   const [perm, requestPerm] = useCameraPermissions();
@@ -65,32 +68,39 @@ function Library({books, onOpen, onInstall, onRefresh, notice}: {
   }); }, [books]);
   return (
     <ScrollView style={{backgroundColor: tokens.color.backgroundBody}}
-      contentContainerStyle={styles.page}>
+      contentContainerStyle={{alignItems: 'center', paddingBottom: 48}}>
+      <View style={{width: measure, padding: pad, paddingTop: Math.max(pad, 52)}}>
+      <Layout height="auto" padding={0}
+        header={<LayoutHeader>
+          <VStack gap={1}>
+            <Heading level={2}>Threadbound Books</Heading>
+            <Button label="Check updates" variant="ghost" onPress={onRefresh} />
+          </VStack>
+        </LayoutHeader>}
+        content={<LayoutContent>
       <VStack gap={4}>
-        <HStack gap={2} vAlign="center">
-          <Heading level={1}>Threadbound Books</Heading>
-          <Button label="Check updates" variant="ghost" onPress={onRefresh} />
-        </HStack>
-        {!!notice && <Text type="body" color="secondary">{notice}</Text>}
-        <View style={styles.grid}>
+        {!!notice && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{notice}</Text>}
+        <Grid columns={{minWidth: 128, max: 4, repeat: 'fill'}} gap={3} rowGap={4}>
           {books.map(b => (
             <Pressable key={b.meta.slug} onPress={() => onOpen(b)}
-              style={{width: `${100 / cols - 3}%`}} accessibilityLabel={b.meta.title}>
-              <VStack gap={2}>
-                <Image resizeMode="cover" style={styles.cover}
-                  source={b.coverUrl ? {uri: b.coverUrl} : COVERS[b.meta.slug]} />
-                <Text type="body">{b.meta.title}</Text>
-                <Text type="body" color="secondary">
+              accessibilityLabel={b.meta.title}>
+              <VStack gap={1.5}>
+                <AspectRatio ratio={0.68}>
+                  <Image resizeMode="cover" style={styles.cover}
+                    source={b.coverUrl ? {uri: b.coverUrl} : COVERS[b.meta.slug]} />
+                </AspectRatio>
+                <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}>{b.meta.title}</Text>
+                <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
                   {b.meta.subtitle ?? b.meta.author ?? ''}</Text>
                 <Badge label={`${b.meta.kind}${b.meta.enhanced ? ' · enhanced' : ''} · ${progress[b.meta.slug] ?? 0}%`}
                   variant="neutral" />
               </VStack>
             </Pressable>
           ))}
-        </View>
-        <Card padding={4}><VStack gap={3}>
+        </Grid>
+        <Card padding={3}><VStack gap={2}>
           <Heading level={3}>Add book by URL</Heading>
-          <Text type="body" color="secondary">
+          <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
             Paste a book folder URL (meta.json + EPUB + cover). It installs
             on-device and updates from its source when a newer version appears.
           </Text>
@@ -105,19 +115,21 @@ function Library({books, onOpen, onInstall, onRefresh, notice}: {
             setScanning(true);
           }} />
           {scanning && (
-            <CameraView style={{height: 260, borderRadius: 12}}
+            <CameraView style={{height: 240, borderRadius: 12}}
               barcodeScannerSettings={{barcodeTypes: ['qr']}}
               onBarcodeScanned={({data}) => { setScanning(false); onInstall(data); }} />)}
         </VStack></Card>
       </VStack>
+        </LayoutContent>} />
+      </View>
     </ScrollView>
   );
 }
 
 function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void; onTheme: (slug: string) => void}) {
   const {tokens} = useAstryx();
-  const {width} = useWindowDimensions();
-  const wide = width > 760;
+  const {width, height} = useWindowDimensions();
+  const wide = width >= 700;
   const [settings, setSettings] = useState<SettingsValues>(defaultSettings(book.meta));
   const [panel, setPanel] = useState<'none' | 'settings' | 'menu' | 'practice' | 'notes'>('none');
   const [span, setSpan] = useState<Span | null>(null);
@@ -144,34 +156,42 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     const next = {...settings, [id]: v}; setSettings(next);
     void setJSON(key.settings(book.meta.slug), next);
   };
-  const fontSize = typeof settings.fontSize === 'number' ? settings.fontSize : 18;
+  // Book defaults (20-21) + zh+2 rendered ~23dp: too large on Duo.
+  // Effective reader type 17-18dp; slider still adjusts within 15-19.
+  const rawFont = typeof settings.fontSize === 'number' ? settings.fontSize : 18;
+  const fontSize = Math.min(18, Math.max(15, rawFont - 2));
+  const zhSize = fontSize + 0.5;
+  const enSize = Math.max(15.5, fontSize - 0.5);
+  const measure = Math.min(width, sideBySideMeasure(width));
+  function sideBySideMeasure(w: number) { return w >= 700 ? 860 : 600; }
+  const pad = width < 500 ? 20 : 32;
   const sideBySide = settings.columnMode !== 'stacked' && wide;
   const spansFor = (pid: string) => book.spans.filter(s => s.passageId === pid);
   const aug: Record<string, Partial<(typeof book.passages)[number]>> = {};
   (book.views ?? []).forEach(v => (v.augmentations ?? []).forEach(a => {
     const {passageId, ...fields} = a; aug[passageId] = {...(aug[passageId] ?? {}), ...fields};
   }));
+  const perPage = width < 700 || height < 760 ? 2 : 3;
   const pages: (typeof book.passages)[] = [];
-  for (let i = 0; i < book.passages.length; i += 3) pages.push(book.passages.slice(i, i + 3));
-  const {height} = useWindowDimensions();
+  for (let i = 0; i < book.passages.length; i += perPage) pages.push(book.passages.slice(i, i + perPage));
   const renderPassage = (raw: (typeof book.passages)[number]) => { const p = {...raw, ...(aug[raw.id] ?? {})}; return (
     <Pressable key={p.id} onLongPress={() => { setMenuPassage(p.id); setPanel('menu'); }}>
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
-          {!!p.zh && <RNText style={{fontSize: fontSize + 2, lineHeight: (fontSize + 2) * 1.85,
+          {!!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: zhSize, lineHeight: zhSize * 1.65,
             color: tokens.color.textPrimary}}>{p.zh}</RNText>}
           {!!p.py && settings.showPinyin !== false &&
-            <RNText style={{fontStyle: 'italic', opacity: 0.68, marginTop: 6,
+            <RNText maxFontSizeMultiplier={1.25} style={{fontSize: 13.5, lineHeight: 19, fontStyle: 'italic', opacity: 0.68, marginTop: 4,
               color: tokens.color.textPrimary}}>{p.py}</RNText>}
           {!p.zh && !!p.en && settings.illustrations !== false && p.id === 'ch1-p001' &&
             <Text type="body" color="secondary">{'🐇'}</Text>}
           {!p.zh && !!p.en &&
-            <RNText style={{fontSize, lineHeight: fontSize * 1.75,
+            <RNText maxFontSizeMultiplier={1.25} style={{fontSize: enSize, lineHeight: enSize * 1.6,
               color: tokens.color.textPrimary}}>{p.en}</RNText>}
           <HStack gap={2}>
             {spansFor(p.id).map((sp, i) => (
               <Pressable key={i} onPress={() => setSpan(sp)}>
-                <RNText style={{textDecorationLine: 'underline',
+                <RNText maxFontSizeMultiplier={1.25} style={{fontSize: 14, textDecorationLine: 'underline',
                   color: tokens.color.accent}}>{sp.text}</RNText>
               </Pressable>))}
           </HStack>
@@ -179,7 +199,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         </View>
         {!!p.zh && !!p.en && settings.showEnglish !== false &&
           <View style={sideBySide ? styles.col : undefined}>
-            <RNText style={{fontSize: 17.5, lineHeight: 30,
+            <RNText maxFontSizeMultiplier={1.25} style={{fontSize: enSize, lineHeight: enSize * 1.6,
               color: tokens.color.textPrimary}}>{p.en}</RNText>
           </View>}
       </View>
@@ -199,30 +219,40 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           void setJSON(key.progress(book.meta.slug), {percent: pct, page, updatedAt: Date.now()});
         }}
         renderItem={({item, index}) => item.title ? (
-          <View style={{width, height, padding: 32, justifyContent: 'center'}}>
-            <VStack gap={4}>
-              <Image resizeMode="cover" style={{width: '70%', aspectRatio: 0.68,
-                borderRadius: 12, alignSelf: 'center'}}
-                source={book.coverUrl ? {uri: book.coverUrl} : COVERS[book.meta.slug]} />
-              <Heading level={1}>{book.meta.title}</Heading>
-              {!!book.meta.subtitle && <Text type="body" color="secondary">{book.meta.subtitle}</Text>}
-              {!!book.meta.author && <Text type="body" color="secondary">{book.meta.author}</Text>}
+          <View style={{width, height, alignItems: 'center', justifyContent: 'center'}}>
+            <Center axis="both" padding={4}>
+            <View style={{width: Math.min(width - pad * 2, 480)}}>
+            <VStack gap={3}>
+              <View style={{width: Math.min(220, width * 0.52), alignSelf: 'center'}}>
+                <AspectRatio ratio={0.68}>
+                  <Image resizeMode="cover" style={styles.cover}
+                    source={book.coverUrl ? {uri: book.coverUrl} : COVERS[book.meta.slug]} />
+                </AspectRatio>
+              </View>
+              <Heading level={2}>{book.meta.title}</Heading>
+              {!!book.meta.subtitle && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.subtitle}</Text>}
+              {!!book.meta.author && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.author}</Text>}
               <Button label="‹ Library" variant="ghost" onPress={onBack} />
-              <Text type="body" color="secondary">{'Swipe left to begin · long-press a passage for actions'}</Text>
+              <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{'Swipe left to begin · long-press a passage for actions'}</Text>
             </VStack>
+            </View>
+            </Center>
           </View>
         ) : (
-          <View style={{width, height, padding: 28, paddingTop: 56}}>
-            <VStack gap={5}>
-              {index === 1 && <Heading level={2}>{book.meta.chapters?.[0]?.title ?? book.meta.title}</Heading>}
+          <View style={{width, height, alignItems: 'center'}}>
+            <ScrollView style={{width: measure}} showsVerticalScrollIndicator={false}
+              contentContainerStyle={{padding: pad, paddingTop: 48, paddingBottom: 40}}>
+            <VStack gap={4}>
+              {index === 1 && <Heading level={3}>{book.meta.chapters?.[0]?.title ?? book.meta.title}</Heading>}
               {item.pg.map(renderPassage)}
-              <Text type="body" color="secondary">{`${index} / ${pages.length}`}</Text>
+              <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{`${index} / ${pages.length}`}</Text>
             </VStack>
+            </ScrollView>
           </View>
         )} />
       <Modal visible={!!span} transparent animationType="fade" onRequestClose={() => setSpan(null)}>
         <Pressable style={styles.scrim} onPress={() => setSpan(null)}>
-          <Card padding={4}><VStack gap={2}>
+          <Card padding={3}><VStack gap={2}>
             <Heading level={3}>{span?.text ?? ''}</Heading>
             <Badge label={span?.kind ?? ''} variant="info" />
             <Text type="body">{span?.detail ?? ''}</Text>
@@ -239,6 +269,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
 
       <BottomSheet isOpen={panel !== 'none'} label="Reader panel" height="hug"
         onOpenChange={open => { if (!open) setPanel('none'); }}>
+        <ScrollView style={{maxHeight: height * 0.78}} showsVerticalScrollIndicator={false}>
         {panel === 'menu' && (
           <VStack gap={2}>
             <Heading level={3}>Passage actions</Heading>
@@ -264,7 +295,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Heading level={3}>Settings</Heading>
             {!!book.meta.demoText && (
               <View style={[styles.demo, {borderColor: tokens.color.border}]}>
-                <RNText style={{fontSize, lineHeight: fontSize * 1.8,
+                <RNText maxFontSizeMultiplier={1.25} style={{fontSize: zhSize, lineHeight: zhSize * 1.65,
                   color: tokens.color.textPrimary}}>{book.meta.demoText}</RNText>
               </View>)}
             {(book.meta.settings ?? []).map(s => s.type === 'toggle' ? (
@@ -315,13 +346,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {practice.length === 0
               ? <Text type="body" color="secondary">Tap a vocab word, then Add to practice.</Text>
               : practice.map(w => <Card key={w} padding={3}>
-                  <RNText style={{fontSize: 22}}>{w}</RNText></Card>)}
+                  <RNText maxFontSizeMultiplier={1.25} style={{fontSize: 18}}>{w}</RNText></Card>)}
           </VStack>)}
         {panel === 'notes' && (
           <VStack gap={3}><Heading level={3}>Your notes</Heading>
             {Object.entries(notes).map(([pid, n]) =>
               <Text key={pid} type="body">{`${pid}: ${n}`}</Text>)}
           </VStack>)}
+        </ScrollView>
       </BottomSheet>
     </View>
   );
@@ -375,13 +407,11 @@ export function App() {
 }
 
 const styles = StyleSheet.create({
-  page: {padding: 24, paddingBottom: 64},
-  grid: {flexDirection: 'row', flexWrap: 'wrap', gap: 16},
-  cover: {width: '100%', aspectRatio: 0.68, borderRadius: 8},
+  cover: {width: '100%', height: '100%', borderRadius: 8},
   input: {borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 15},
   row: {flexDirection: 'row', gap: 20},
   col: {flex: 1},
   demo: {borderWidth: 1, borderRadius: 12, padding: 14},
   scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)',
-    justifyContent: 'center', padding: 32},
+    justifyContent: 'center', padding: 24},
 });
