@@ -1,5 +1,9 @@
 name: Native iOS
 
+concurrency:
+  group: native-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
@@ -16,6 +20,8 @@ on:
 jobs:
   build:
     name: Unsigned iOS build
+    # Push/PR only; never in parallel with a manual TestFlight upload.
+    if: github.event_name != 'workflow_dispatch'
     runs-on: xcode-27
     defaults:
       run:
