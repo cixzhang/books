@@ -67,7 +67,7 @@ function Library({books, onOpen, onInstall, onRefresh, notice}: {
       contentContainerStyle={styles.page}>
       <VStack gap={4}>
         <HStack gap={2} vAlign="center">
-          <Heading level={1}>Books</Heading>
+          <Heading level={1}>小书房 Little Study</Heading>
           <Button label="Check updates" variant="ghost" onPress={onRefresh} />
         </HStack>
         {!!notice && <Text type="body" color="secondary">{notice}</Text>}
