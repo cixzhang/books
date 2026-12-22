@@ -127,6 +127,29 @@ Settings → Plugins; built-in plugins use the same contract as future third-par
 If a target plugin needs something not in 1–10, the capability list is
 wrong — extend the host, don't special-case the plugin.
 
+## Design — grounded in the best readers, built with Astryx
+Reference points: Apple Books (chrome that disappears, cover-forward library,
+themes/brightness sheet), Kindle (typography controls, progress %, dictionary
+popover), Libby (clean library, shelf metaphor without kitsch), Readwise Reader
+(highlight-first, keyboard, dense-but-calm lists).
+**Principles**
+- Content first: reader chrome auto-hides; one tap summons toolbar + progress.
+- Covers are the library's color; UI around them stays neutral (Astryx tokens).
+- Typography is the interface: serif text, generous leading, capped measure;
+  settings preview live on real text, not lorem ipsum.
+- Progress always legible: % + chapter + time-left estimate, like Kindle.
+- Popovers over pages: dictionary/vocab/character cards float, never navigate away.
+**Astryx mapping (no hand-rolled primitives)**
+- Chrome: Astryx Toolbar/Button/Badge/SegmentedControl/Slider/Switch/List/Card —
+  query `astryx component <Name>` before building anything custom.
+- Theming: defineTheme files (Neutral, Wada Garden, Cindy Matcha, Cindy Midnight);
+  semantic tokens only, no hardcoded colors; status colors muted toward brand.
+- Motion: useAnimator springs for card/popover/sheet; usePanGesture for
+  swipe-to-turn and sheet detents (useDragToSnapPoints); reorder via
+  createReorderable where lists reorder (collections, plugin order).
+- Web/PWA uses Astryx prebuilt CSS + experimental export; native uses Astryx RN.
+  Same theme files drive both.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
