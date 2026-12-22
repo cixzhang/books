@@ -66,6 +66,11 @@ of those and instead maybe chapter illustrations on/off. The Settings screen
 renders core settings (theme, font, brightness) plus whatever the current
 book declares; book settings persist per book. No Chinese-specific controls
 are hardcoded in the reader.
+**Settings preview:** visual settings (font, size, leading, theme, column mode)
+preview live on demo text — each book defines its demo passage in meta.json
+(e.g. Three Kingdoms: 话说天下大势… with pinyin/English), falling back to the
+current passage, then a default. The preview sits pinned above the controls
+in Settings so changes are visible while adjusting.
 
 ## Data model
 - **EPUB is the canonical book format, even on the web.** A book folder holds
