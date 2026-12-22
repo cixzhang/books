@@ -142,6 +142,15 @@ never hardcode color or font. Navigation is by view id + passageId deep link
 (`books://view/<id>?passage=ch1-p012`), so widgets, annotations, and other
 plugins can open a view at a line without knowing its internals. A view may
 declare its own settings schema, rendered in Settings under its title.
+**Cross-surface views:** a view is defined once and must work across surfaces —
+web reader, PWA, native app, widget, lock screen. The definition is
+surface-agnostic: `{id, title, data(ctx, params), render}` where render targets
+Astryx primitives that exist on both web and RN (Stack, Card, List, Badge,
+Button, Text); the host adapts the same view to its surface (full screen →
+sheet → widget card) by size class, degrading gracefully (widget = read-only
+summary + deep link into the app view). No DOM APIs, no RN-only APIs in view
+code; platform needs go through ctx capabilities. A view that can't degrade
+declares `surfaces: [...]` explicitly instead of breaking.
 Host rules: stable passage IDs everywhere; plugins never mutate book text, only
 annotate it; every capability is permissioned per book and toggleable in
 Settings → Plugins; built-in plugins use the same contract as future third-party ones.
