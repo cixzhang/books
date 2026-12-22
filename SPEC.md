@@ -14,8 +14,7 @@ folder-per-book library as the web PWA. No server; progress and settings on-devi
    back, TOC, settings, bookmark. Auto-bookmark via scroll position bridge.
 4. **Reader (EPUB)** — native paginated/scroll renderer; chapter nav, progress %,
    tap zones, highlights/bookmarks (later).
-5. **Settings** — see Theming. Plus: font size, line height, column mode
-   (side-by-side vs stacked), pinyin/English toggles, reading goal minutes/day.
+5. **Settings** — see Theming and Reader settings below.
 6. **Stats** — today/this week minutes, streak, goal ring (feeds widgets).
 
 ## Widgets (WidgetKit, parity with Apple Books)
@@ -37,6 +36,28 @@ Data via App Group shared store (progress, goal, current passage) written by the
   a named theme. Export/import theme JSON.
 - Typography settings ride on theme: serif choices for Chinese (Songti/Noto Serif SC)
   and Latin, size/leading sliders, measure cap.
+
+## Reader settings
+**Font & text**
+- Chinese font: Songti / Noto Serif SC / PingFang; Latin font: serif / sans / dyslexia-friendly
+- Font size slider (per script: Chinese and Latin scale independently)
+- Line height, letter spacing, paragraph spacing sliders
+- Text alignment (left/justify), measure (column width) cap
+- Bold text toggle; pinyin size relative to Chinese
+**Layout**
+- Column mode: side-by-side (zh+py | en) / stacked / Chinese-only / English-only
+- Pinyin on/off, English on/off (quick toggles in reader toolbar too)
+- Page mode: scroll vs paginated (EPUB); page-turn animation (curl/slide/none)
+- Margins slider; safe-area padding
+**Appearance**
+- Astryx theme picker (see Theming); light/dark follow system or forced
+- Brightness slider (reader-only, like Apple Books)
+- Highlight color for current passage/bookmark
+**Behavior**
+- Auto-bookmark on scroll (on/off); reopen at place
+- Tap zones / swipe to turn page; keep screen awake while reading
+- Reading goal minutes/day; daily reminder time (optional)
+Settings persist per-device; font/layout can override per book.
 
 ## Data model
 - Book = folder: `slug/{index.html|book.epub, cover.jpg, meta.json}`
