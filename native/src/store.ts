@@ -8,6 +8,7 @@ export const key = {
   settings: (slug: string) => `books.settings.${slug}`,
   practice: (slug: string) => `books.practice.${slug}`,
   notes: (slug: string) => `books.notes.${slug}`,
+  theme: (slug: string) => `books.theme.${slug}`,
 };
 export async function loadInstalled(): Promise<BookPackage[]> {
   try { return JSON.parse((await AsyncStorage.getItem(INSTALLED)) ?? '[]'); }

@@ -28,6 +28,12 @@ const THEMES: Record<string, Record<string, string>> = {
     '--color-accent': 'light-dark(#5f7a4e,#9db98a)'},
   'wada-garden': {'--color-accent': 'light-dark(#9b5a6b,#c48a99)'},
 };
+export const THEME_OPTIONS = [
+  {slug: 'neutral', label: 'Neutral'},
+  {slug: 'cindy-midnight', label: 'Midnight'},
+  {slug: 'cindy-matcha', label: 'Matcha'},
+  {slug: 'wada-garden', label: 'Wada'},
+] as const;
 function themeFor(slug?: string): ThemeDefinition {
   const t = slug ? THEMES[slug] : undefined;
   if (!t) return neutralTheme;
@@ -107,7 +113,7 @@ function Library({books, onOpen, onInstall, onRefresh, notice}: {
   );
 }
 
-function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
+function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void; onTheme: (slug: string) => void}) {
   const {tokens} = useAstryx();
   const {width} = useWindowDimensions();
   const wide = width > 760;
@@ -118,12 +124,21 @@ function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [noteDraft, setNoteDraft] = useState('');
   const [menuPassage, setMenuPassage] = useState<string | null>(null);
+  const [themeSlug, setThemeSlug] = useState(book.meta.theme ?? 'neutral');
   const plugins = useMemo(() => new Set((book.meta.plugins ?? []).map(p => p.id)), [book]);
   useEffect(() => {
     getJSON(key.settings(book.meta.slug), defaultSettings(book.meta)).then(setSettings);
     getJSON<string[]>(key.practice(book.meta.slug), []).then(setPractice);
     getJSON<Record<string, string>>(key.notes(book.meta.slug), {}).then(setNotes);
+    // Book meta declares preferred theme; user's saved pick overrides it.
+    getJSON<string>(key.theme(book.meta.slug), book.meta.theme ?? 'neutral')
+      .then(slug => { setThemeSlug(slug); onTheme(slug); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book]);
+  const pickTheme = (slug: string) => {
+    setThemeSlug(slug); onTheme(slug);
+    void setJSON(key.theme(book.meta.slug), slug);
+  };
   const update = (id: string, v: boolean | number | string) => {
     const next = {...settings, [id]: v}; setSettings(next);
     void setJSON(key.settings(book.meta.slug), next);
@@ -168,17 +183,18 @@ function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
       <FlatList
+        horizontal
         data={[{title: true} as const, ...pages.map(pg => ({title: false as const, pg}))]}
         keyExtractor={(_, i) => String(i)}
-        pagingEnabled showsVerticalScrollIndicator={false}
-        getItemLayout={(_, i) => ({length: height, offset: height * i, index: i})}
+        pagingEnabled showsHorizontalScrollIndicator={false}
+        getItemLayout={(_, i) => ({length: width, offset: width * i, index: i})}
         onMomentumScrollEnd={e => {
-          const page = Math.round(e.nativeEvent.contentOffset.y / height);
+          const page = Math.round(e.nativeEvent.contentOffset.x / width);
           const pct = Math.min(100, Math.round(page / Math.max(1, pages.length) * 100));
           void setJSON(key.progress(book.meta.slug), {percent: pct, page, updatedAt: Date.now()});
         }}
         renderItem={({item, index}) => item.title ? (
-          <View style={{height, padding: 32, justifyContent: 'center'}}>
+          <View style={{width, height, padding: 32, justifyContent: 'center'}}>
             <VStack gap={4}>
               <Image resizeMode="cover" style={{width: '70%', aspectRatio: 0.68,
                 borderRadius: 12, alignSelf: 'center'}}
@@ -187,11 +203,11 @@ function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
               {!!book.meta.subtitle && <Text type="body" color="secondary">{book.meta.subtitle}</Text>}
               {!!book.meta.author && <Text type="body" color="secondary">{book.meta.author}</Text>}
               <Button label="‹ Library" variant="ghost" onPress={onBack} />
-              <Text type="body" color="secondary">{'Swipe up to begin · long-press a passage for actions'}</Text>
+              <Text type="body" color="secondary">{'Swipe left to begin · long-press a passage for actions'}</Text>
             </VStack>
           </View>
         ) : (
-          <View style={{height, padding: 28, paddingTop: 56}}>
+          <View style={{width, height, padding: 28, paddingTop: 56}}>
             <VStack gap={5}>
               {index === 1 && <Heading level={2}>{book.meta.chapters?.[0]?.title ?? book.meta.title}</Heading>}
               {item.pg.map(renderPassage)}
@@ -265,8 +281,13 @@ function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
                   update(s.id, Math.min(s.max ?? 32, Number(settings[s.id] ?? s.default) + 1))} />
               </HStack>
             ))}
+            <SegmentedControl label="Theme" layout="fill" value={themeSlug}
+              onChange={pickTheme}>
+              {THEME_OPTIONS.map(t =>
+                <SegmentedControlItem key={t.slug} value={t.slug} label={t.label} />)}
+            </SegmentedControl>
             <Text type="body" color="secondary">
-              {`Theme: ${book.meta.theme ?? 'neutral'} · book settings, declared in meta.json`}</Text>
+              {`Book prefers ${book.meta.theme ?? 'neutral'}; your pick overrides and is saved for this book.`}</Text>
           </VStack>)}
         {panel === 'practice' && (
           <VStack gap={3}><Heading level={3}>My practice</Heading>
@@ -285,7 +306,7 @@ function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
   );
 }
 
-function Shell() {
+function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const [installed, setInstalled] = useState<BookPackage[]>([]);
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -315,18 +336,19 @@ function Shell() {
   };
   const open = books.find(b => b.meta.slug === openSlug);
   return open
-    ? <Reader book={open} onBack={() => setOpenSlug(null)} />
+    ? <Reader book={open} onTheme={onTheme} onBack={() => setOpenSlug(null)} />
     : <Library books={books} notice={notice} onInstall={install}
         onRefresh={() => void refresh(installed)}
         onOpen={b => setOpenSlug(b.meta.slug)} />;
 }
 
 export function App() {
-  const [slug, setSlug] = useState<string | undefined>(undefined);
-  void slug; void setSlug;
+  // Neutral by default; opening a book applies its preferred theme,
+  // and the reader's theme picker overrides it (persisted per book).
+  const [themeSlug, setThemeSlug] = useState('neutral');
   return (
-    <AstryxAppRoot theme={themeFor('cindy-midnight')}>
-      <Shell />
+    <AstryxAppRoot theme={themeFor(themeSlug)}>
+      <Shell onTheme={setThemeSlug} />
     </AstryxAppRoot>
   );
 }
