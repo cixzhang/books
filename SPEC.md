@@ -251,6 +251,11 @@ frame is the host's, the content is the book's:
   renderers, Popover overlays, Drawer panels, data-store, export, events,
   commands) — declared in meta.json, matching implementation.
 - Keyboard/focus fallback for every hover/long-press action.
+- **EPUB renders directly within the frame**: the frame parses the EPUB
+  (package/spine/nav), renders its XHTML passages in place, and plugins
+  attach via passage IDs/spans — no separate EPUB viewer, no conversion to a
+  different document model. Portable tier renders as-is; enhanced tier adds
+  spans/popovers/panels around the same passages.
 
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
