@@ -1,3 +1,3 @@
 # books
 
-Bilingual readers — Chinese · pinyin · English. Three Kingdoms Chapter 1, web reader with auto-bookmark.
+Bilingual readers. Each book is a folder: `<slug>/index.html` (reader) + `<slug>/cover.jpg`. Root `index.html` renders all books in a grid. Add a book: create its folder, add it to BOOKS in the home page source, push.
