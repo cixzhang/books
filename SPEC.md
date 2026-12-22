@@ -58,6 +58,14 @@ Data via App Group shared store (progress, goal, current passage) written by the
 - Tap zones / swipe to turn page; keep screen awake while reading
 - Reading goal minutes/day; daily reminder time (optional)
 Settings persist per-device; font/layout can override per book.
+**Settings are book-configurable:** the reader exposes a settings *schema*
+(control types: toggle, slider, segmented, picker) and each book/plugin
+declares its own settings in meta.json — e.g. Three Kingdoms declares
+pinyin/English toggles and column mode; a plain English novel declares none
+of those and instead maybe chapter illustrations on/off. The Settings screen
+renders core settings (theme, font, brightness) plus whatever the current
+book declares; book settings persist per book. No Chinese-specific controls
+are hardcoded in the reader.
 
 ## Data model
 - **EPUB is the canonical book format, even on the web.** A book folder holds
