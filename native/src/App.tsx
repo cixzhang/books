@@ -146,10 +146,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const fontSize = typeof settings.fontSize === 'number' ? settings.fontSize : 18;
   const sideBySide = settings.columnMode !== 'stacked' && wide;
   const spansFor = (pid: string) => book.spans.filter(s => s.passageId === pid);
+  const aug: Record<string, Partial<(typeof book.passages)[number]>> = {};
+  (book.views ?? []).forEach(v => (v.augmentations ?? []).forEach(a => {
+    const {passageId, ...fields} = a; aug[passageId] = {...(aug[passageId] ?? {}), ...fields};
+  }));
   const pages: (typeof book.passages)[] = [];
   for (let i = 0; i < book.passages.length; i += 3) pages.push(book.passages.slice(i, i + 3));
   const {height} = useWindowDimensions();
-  const renderPassage = (p: (typeof book.passages)[number]) => (
+  const renderPassage = (raw: (typeof book.passages)[number]) => { const p = {...raw, ...(aug[raw.id] ?? {})}; return (
     <Pressable key={p.id} onLongPress={() => { setMenuPassage(p.id); setPanel('menu'); }}>
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
@@ -179,7 +183,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </View>}
       </View>
     </Pressable>
-  );
+  ); };
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
       <FlatList
@@ -281,6 +285,22 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   update(s.id, Math.min(s.max ?? 32, Number(settings[s.id] ?? s.default) + 1))} />
               </HStack>
             ))}
+            {(book.views ?? []).map(v => (
+              <VStack key={v.id} gap={3}>
+                <Heading level={3}>{v.title}</Heading>
+                <Text type="body" color="secondary">{"Agent view · " + (v.augmentations ?? []).length + " passages augmented"}</Text>
+                {(v.settings ?? []).map(s => s.type === 'toggle' ? (
+                  <Switch key={s.id} label={s.label} value={settings[s.id] !== false}
+                    onChange={(val: boolean) => update(s.id, val)} />
+                ) : s.type === 'segmented' ? (
+                  <SegmentedControl key={s.id} label={s.label} layout="fill"
+                    value={String(settings[s.id] ?? s.default ?? '')}
+                    onChange={(val: string) => update(s.id, val)}>
+                    {(s.options ?? []).map(o =>
+                      <SegmentedControlItem key={o} value={o} label={o} />)}
+                  </SegmentedControl>
+                ) : null)}
+              </VStack>))}
             <SegmentedControl label="Theme" layout="fill" value={themeSlug}
               onChange={pickTheme}>
               {THEME_OPTIONS.map(t =>

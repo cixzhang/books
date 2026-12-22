@@ -1,0 +1,75 @@
+{
+ "id": "zh-py-en-layout",
+ "title": "中文 · Pinyin · English",
+ "surface": "inline",
+ "capabilities": [
+  "inline-renderers",
+  "text-pipeline"
+ ],
+ "source": "agent",
+ "layout": {
+  "columns": [
+   {
+    "field": "zh",
+    "lang": "zh",
+    "font": "Songti SC",
+    "size": 21
+   },
+   {
+    "field": "py",
+    "style": "italic",
+    "opacity": 0.68
+   },
+   {
+    "field": "en",
+    "lang": "en"
+   }
+  ],
+  "mode": "side-by-side"
+ },
+ "settings": [
+  {
+   "id": "showPinyin",
+   "label": "Show pinyin",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "showEnglish",
+   "label": "Show English",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "columnMode",
+   "label": "Layout",
+   "type": "segmented",
+   "options": [
+    "side-by-side",
+    "stacked"
+   ],
+   "default": "side-by-side"
+  }
+ ],
+ "augmentations": [
+  {
+   "passageId": "ch1-p001",
+   "zh": "滚滚长江东逝水，浪花淘尽英雄。",
+   "py": "Gǔngǔn Chángjiāng dōng shì shuǐ, lànghuā táo jìn yīngxióng.",
+   "en": "The Yangtze rolls eastward, its waves washing away heroes."
+  },
+  {
+   "passageId": "ch1-p002",
+   "zh": "是非成败转头空。青山依旧在，几度夕阳红。",
+   "py": "Shìfēi chéngbài zhuǎntóu kōng. Qīngshān yījiù zài, jǐ dù xīyáng hóng.",
+   "en": "Right and wrong, success and failure, vanish in a turn of the head. Green hills remain, through many red sunsets."
+  },
+  {
+   "passageId": "ch1-p003",
+   "zh": "话说天下大势，分久必合，合久必分。",
+   "py": "Huàshuō tiānxià dàshì, fēn jiǔ bì hé, hé jiǔ bì fēn.",
+   "en": "Long divided, the realm must unite; long united, it must divide."
+  }
+ ],
+ "book": "three-kingdoms"
+}

@@ -18,8 +18,14 @@ export interface BookMeta {
 }
 export interface Passage { id: string; zh?: string; py?: string; en?: string; }
 export interface Span { passageId: string; kind: string; text: string; detail: string; }
+export interface ViewPackage {
+  id: string; title: string; surface?: string; source?: string;
+  capabilities?: string[]; settings?: SettingDef[];
+  layout?: {columns?: {field: string; lang?: string; font?: string; size?: number; style?: string; opacity?: number}[]; mode?: string};
+  augmentations?: ({passageId: string} & Partial<Passage>)[];
+}
 export interface BookPackage {
-  meta: BookMeta; passages: Passage[]; spans: Span[];
+  meta: BookMeta; passages: Passage[]; spans: Span[]; views?: ViewPackage[];
   source: string; // 'bundled' or the install URL (update checks go here)
   coverUrl?: string;
 }
