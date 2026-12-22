@@ -226,6 +226,15 @@ do not store base64 text as binary.
 - Books may declare a preferred reading font in meta.json; user setting wins.
 - Embed only what's needed: subset Noto Serif SC per book if embedded at all.
 
+**Astryx vocabulary:** use Astryx's own terms for surfaces/components so spec,
+code, and catalog agree: sheet = `BottomSheet`, side panel = `Drawer`,
+popover = `Popover`, menu = `DropdownMenu`, card = `Card`, list = `List`,
+theme = `defineTheme` + semantic tokens, motion = `useAnimator`,
+gestures = `usePanGesture` / `useDragToSnapPoints`, reorder =
+`createReorderable`, layout glide = `useAnimatedLayout`. Where the spec says
+"surface" generically it means an Astryx presentation surface (full screen,
+BottomSheet, Drawer, Popover, widget) chosen by the host.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
