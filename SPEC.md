@@ -257,12 +257,119 @@ frame is the host's, the content is the book's:
   different document model. Portable tier renders as-is; enhanced tier adds
   spans/popovers/panels around the same passages.
 
+## Agent-built views — user + agent customize any book (2026-12-22)
+Cindy's requirement: **for any ebook read in Threadbound, the user should be
+able to build customized views with their agent on top of the EPUB** — not
+only book-author plugins. A plain imported EPUB with no meta.json plugins
+gets the same treatment as Three Kingdoms: the reader supplies passages,
+spans, and surfaces; the user's agent supplies the view.
+
+**First-class, same contract.** An agent-built view is not a lesser tier. It
+uses the identical cross-surface view definition as book/plugin views —
+`{id, title, data(ctx, params), render}` targeting Astryx primitives,
+surface-agnostic (full → BottomSheet/Drawer → widget summary + deep link),
+theme tokens via ctx, never hardcoded color/font — and registers against
+the same host capabilities (1–10): text pipeline spans, inline renderers,
+anchored Popover overlays, full-view renderers, Drawer side panel,
+namespaced data store, events, commands/context menu, widget providers,
+import/export. If an agent view needs something capabilities 1–10 can't
+express, extend the host — don't special-case agent views.
+
+**Who builds what.** Three view sources, one registry, toggleable per book
+in Settings → Plugins/Views:
+1. *Book-provided* — shipped in the book folder, declared in meta.json.
+2. *User/agent-built* — created for this user, on this book (this section).
+3. *Shared/imported* — a view package someone else built, installed by
+   URL/QR like a book (below).
+Precedence on id collision: user-built overrides shared overrides
+book-provided; the user can always disable any of them and return to the
+portable EPUB layer untouched.
+
+**Agent workflow.**
+1. User describes the view in plain language ("a character graph that grows
+   as I read", "practice cards for words I keep missing", "a map of places
+   in this chapter"), from the reader context menu ("Build a view…") or by
+   handing their agent the book.
+2. Agent receives a **book packet**: EPUB metadata, spine/nav, passages with
+   stable IDs, existing spans (book plugins' + user's annotations), current
+   progress, and the view contract + capability list. Passage IDs are the
+   anchor currency — agent output references `ch1-p012`-style IDs and span
+   offsets, never raw copied text positions that break on re-pagination.
+3. Agent generates the view: `data(ctx, params)` deriving its model from
+   passages/spans/store, `render` in Astryx primitives, plus any declared
+   settings schema (rendered in Settings under the view's title) and params.
+   Data-heavy views (entity lists, timelines) ship their derived data as
+   JSON in the package; the view code stays small and declarative.
+4. Host validates before install: schema-check the definition, verify every
+   referenced passage ID exists in this edition, dry-run `data()` in the
+   sandbox, render a preview on demo/current passage. Broken references
+   degrade (missing passage → view notes it), never crash the reader.
+5. User previews, accepts → view installs into the book's **local plugin
+   set** (per book + user), appears in context menu/Drawer/widget picker
+   like any plugin view. Iterate: user asks agent to revise; new version
+   replaces in place, store data preserved by view id.
+
+**Safety / sandboxing.** Agent code is untrusted code, even when it's the
+user's own agent:
+- Views run sandboxed: no network, no filesystem, no book-text mutation —
+  only ctx capabilities (passages/spans read, namespaced store, events,
+  ui registrars). Same rule as plugins: annotate, never mutate.
+- Declarative first: prefer data + Astryx primitive composition over
+  arbitrary code; where code runs, it's capability-scoped and
+  permissioned per book (Settings → Plugins shows what each view touches:
+  spans, store, events, widget).
+- No exfiltration path: a view cannot send book text anywhere; sharing a
+  view package shares the view + its derived data, and the host warns if
+  derived data contains substantial book text (quotes beyond short
+  passage-referenced excerpts).
+- Kill switch per view and per book; disabling restores pure content.
+  A misbehaving view (slow data(), render error) is auto-disabled with a
+  note, reader unaffected.
+
+**Persistence.** Per book + user, on-device (no server, per product rule):
+view definition + version, params/settings values, namespaced store
+(practice progress, graph state, annotations), enabled state. Keyed by
+book slug/EPUB identifier + view id, so book updates from source
+(newer package, same passage IDs) keep user views and their data —
+same preservation rule as progress/practice/notes. Edition change with
+new passage IDs: host re-anchors by passage text match where possible,
+flags unanchored references for the agent to repair.
+
+**Sharing views as packages.** A view exports as an installable package
+like a book: folder/URL with `view.json` (id, title, version, target book
+identifier/edition, capabilities used, settings schema, params), view
+code, derived data JSON. Install by URL or QR, same flow as books;
+updates from source like books (version check, swap in place, store
+preserved). A shared view declares which book/edition it targets;
+installing against a different edition runs the same validation +
+re-anchor step. This makes views a distribution format: an author, a
+teacher, or a friend's agent can publish "the character graph for this
+novel" and anyone reading that EPUB installs it in one tap.
+
+**Examples (must be expressible):**
+- *Character graph for a novel*: agent extracts entities/relations with
+  passage-ID edges → full view (4) + Drawer subgraph at current passage
+  (5) + events (7) to reveal only up to reading progress (spoiler-safe).
+- *Vocab practice*: agent picks hard words from spans/annotations →
+  practice cards full view + inline highlights (2) + store for
+  Got it/Again scheduling (6) + widget provider (9).
+- *Timeline*: events extracted per chapter, each anchored to a passage →
+  full view, tap event deep-links `books://view/<id>?passage=…` back
+  into the text.
+- *Map*: places with passage references → full view/Drawer; coordinates
+  are derived data in the package, no network tiles needed at runtime
+  beyond what host maps capability provides.
+- *Reading companion*: margin notes/overlays (3) the agent writes per
+  chapter, synced to current passage via events (7).
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
 3. EPUB renderer (parse OPF/spine, render XHTML chapters natively).
 4. Widgets (continue reading, goal) + App Group store.
 5. TestFlight via existing Starlog pipeline pattern.
+6. Agent-built views: book packet export, view validation/sandbox, local
+   per-book view registry, view package install by URL/QR.
 
 ## Open questions
 - Sync progress across devices? (iCloud KV vs none v1)
