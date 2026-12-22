@@ -66,6 +66,27 @@ Settings persist per-device; font/layout can override per book.
   Later: import EPUB via Files/share sheet.
 - Progress: per book {chapter, passageIndex|page, percent, updatedAt} in App Group store.
 
+## Plugins (eventual — design for it now)
+A plugin system so reading tools compose instead of bloating the reader.
+**Plugin kinds**
+- **Annotation** — highlights, margin notes, drawings/sketches anchored to a passage;
+  notes live in a personal notebook that travels with the reader ("notes aside that
+  I keep with me"), exportable (Markdown) and syncable later.
+- **Entity extraction** — identify character/place names in the text (e.g. 刘备/关羽/张飞),
+  build a per-book cast list with first-appearance, aliases （字/号）, and counts;
+  tap a name in text → character card.
+- **Connections graph** — draw relationships between characters (sworn brothers,
+  lord/retainer, rivals); graph view per book, edges annotated with the passages
+  that establish them; auto-suggested from co-occurrence, confirmed by the reader.
+- **Reference** — dictionary lookup, maps, timelines pulled in beside the text.
+**Plugin contract**
+- Plugins declare: surfaces they extend (reader overlay, side panel, library, widget),
+  data they read (passages, progress, annotations), data they own (namespaced store).
+- Anchors are stable passage IDs (book/chapter/passage) so annotations survive
+  re-pagination, theme/font changes, and new chapter builds.
+- Built-in plugins first (annotations, characters, graph); third-party later.
+- Plugin settings live under Settings → Plugins; each can be toggled per book.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
