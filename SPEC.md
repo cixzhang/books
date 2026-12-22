@@ -146,7 +146,12 @@ themes/brightness sheet), Kindle (typography controls, progress %, dictionary
 popover), Libby (clean library, shelf metaphor without kitsch), Readwise Reader
 (highlight-first, keyboard, dense-but-calm lists).
 **Principles**
-- Content first: reader chrome auto-hides; one tap summons toolbar + progress.
+- Content first: reading shows content only. Library and Settings are separate
+  screens/panels — never permanent panes beside the text, even unfolded.
+  Reader chrome auto-hides; one tap summons toolbar + progress; settings,
+  practice, notes, and plugin panels are sheets/overlays summoned on demand
+  and dismissed back to pure text. (Duo mock's three-pane layout is a
+  composition study, not the reading state.)
 - Covers are the library's color; UI around them stays neutral (Astryx tokens).
 - Typography is the interface: serif text, generous leading, capped measure;
   settings preview live on real text, not lorem ipsum.
