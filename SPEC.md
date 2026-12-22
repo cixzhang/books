@@ -1,4 +1,4 @@
-# 小书房 Little Study — native app spec (v0.1, 2026-12-21)
+# Threadbound — native app spec (v0.1, 2026-12-21)
 
 ## Summary
 A native iOS book app (Astryx React Native + Expo, TestFlight) mirroring Apple Books'

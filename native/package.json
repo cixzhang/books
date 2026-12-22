@@ -12,8 +12,8 @@
       "android": {
         "applicationId": "com.cixzhang.books"
       },
-      "build": 2,
-      "displayName": "小书房·Little Study",
+      "build": 3,
+      "displayName": "Threadbound",
       "entry": "index",
       "ios": {
         "bundleIdentifier": "com.cixzhang.books"
@@ -21,7 +21,7 @@
       "localizations": [
         "en"
       ],
-      "name": "LittleStudy",
+      "name": "Threadbound",
       "version": "0.1",
       "icon": "assets/icon.png"
     }
