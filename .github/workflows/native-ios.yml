@@ -16,7 +16,7 @@ on:
 jobs:
   build:
     name: Unsigned iOS build
-    runs-on: macos-26
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: native
@@ -56,7 +56,7 @@ jobs:
   testflight:
     name: TestFlight upload
     if: github.event_name == 'workflow_dispatch' && inputs.testflight
-    runs-on: macos-26
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: native
