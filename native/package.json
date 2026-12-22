@@ -12,8 +12,8 @@
       "android": {
         "applicationId": "com.cixzhang.books"
       },
-      "build": 3,
-      "displayName": "Threadbound",
+      "build": 4,
+      "displayName": "Threadbound Books",
       "entry": "index",
       "ios": {
         "bundleIdentifier": "com.cixzhang.books"

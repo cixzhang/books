@@ -1,6 +1,6 @@
 {
  "expo": {
-  "name": "Threadbound",
+  "name": "Threadbound Books",
   "slug": "books-native",
   "version": "0.1.0",
   "orientation": "default",
@@ -8,12 +8,16 @@
   "scheme": "books",
   "ios": {
    "bundleIdentifier": "com.cixzhang.books",
-   "buildNumber": "3",
+   "buildNumber": "4",
    "supportsTablet": true,
    "infoPlist": {
     "ITSAppUsesNonExemptEncryption": false,
-    "CFBundleDisplayName": "Threadbound",
-    "CFBundleName": "Threadbound"
+    "CFBundleDisplayName": "Threadbound Books",
+    "CFBundleName": "Threadbound Books"
+   },
+   "icon": {
+    "light": "./assets/icon.png",
+    "dark": "./assets/icon-dark.png"
    }
   },
   "android": {
