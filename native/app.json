@@ -1,6 +1,6 @@
 {
  "expo": {
-  "name": "小书房 Little Study",
+  "name": "小书房·Little Study",
   "slug": "books-native",
   "version": "0.1.0",
   "orientation": "default",
@@ -8,10 +8,12 @@
   "scheme": "books",
   "ios": {
    "bundleIdentifier": "com.cixzhang.books",
-   "buildNumber": "1",
+   "buildNumber": "2",
    "supportsTablet": true,
    "infoPlist": {
-    "ITSAppUsesNonExemptEncryption": false
+    "ITSAppUsesNonExemptEncryption": false,
+    "CFBundleDisplayName": "小书房·Little Study",
+    "CFBundleName": "小书房·Little Study"
    }
   },
   "android": {

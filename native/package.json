@@ -12,8 +12,8 @@
       "android": {
         "applicationId": "com.cixzhang.books"
       },
-      "build": 1,
-      "displayName": "Books",
+      "build": 2,
+      "displayName": "小书房·Little Study",
       "entry": "index",
       "ios": {
         "bundleIdentifier": "com.cixzhang.books"
@@ -21,7 +21,7 @@
       "localizations": [
         "en"
       ],
-      "name": "Books",
+      "name": "小书房·Little Study",
       "version": "0.1",
       "icon": "assets/icon.png"
     }
