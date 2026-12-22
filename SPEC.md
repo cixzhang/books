@@ -150,6 +150,24 @@ popover), Libby (clean library, shelf metaphor without kitsch), Readwise Reader
 - Web/PWA uses Astryx prebuilt CSS + experimental export; native uses Astryx RN.
   Same theme files drive both.
 
+## Worked example: Three Kingdoms (built 2026-12-21)
+`three-kingdoms/book.epub` is canonical: OPF/spine/nav, cover, Chapter 1 XHTML
+with 45 passages (`ch1-p001`…`ch1-p045`), each zh/py/en structured markup.
+Language-learning layer lives in the XHTML: 14 vocab footnote asides
+(`epub:type="footnote"`, pinyin/gloss/example) + chapter-end vocab list, and
+8 character-practice asides (word/pinyin/meaning in data attributes).
+Portable tier: asides render as static footnotes (Apple Books-safe).
+Enhanced tier (web reader at three-kingdoms/index.html, Astryx + Cindy
+Midnight, generated from the same structure): longest-match span tokenizer
+highlights vocab (gold dotted) and character names (blue underline, 10 names);
+tap → floating Astryx Card popover (vocab gloss / character card); practice
+slots tap-to-reveal with Got it/Again self-check persisted to localStorage;
+vocab list at chapter end jumps to passages; responsive zh+py|en columns,
+auto-bookmark, Kindle-style chapter progress % in sticky toolbar.
+Binary note: book.epub/cover/icons cannot go through the GitHub snapshot
+push (UTF-8 only); book.epub is local until a binary push path exists —
+do not store base64 text as binary.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
