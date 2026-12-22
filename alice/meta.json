@@ -1,0 +1,58 @@
+{
+ "slug": "alice",
+ "title": "Alice's Adventures in Wonderland",
+ "subtitle": "Chapter 1 \u00b7 Down the Rabbit-Hole",
+ "author": "Lewis Carroll",
+ "kind": "epub",
+ "enhanced": true,
+ "languagePair": [
+  "en"
+ ],
+ "theme": "cindy-matcha",
+ "chapters": [
+  {
+   "id": "ch1",
+   "title": "Chapter 1 \u00b7 Down the Rabbit-Hole",
+   "passages": 12
+  }
+ ],
+ "demoText": "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice s",
+ "settings": [
+  {
+   "id": "illustrations",
+   "label": "Illustrations",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "fontSize",
+   "label": "Font size",
+   "type": "slider",
+   "min": 15,
+   "max": 26,
+   "default": 18
+  }
+ ],
+ "plugins": [
+  {
+   "id": "annotations",
+   "capabilities": [
+    "inline-renderers",
+    "anchored-overlays",
+    "data-store",
+    "side-panel",
+    "export"
+   ]
+  },
+  {
+   "id": "entity-index",
+   "capabilities": [
+    "text-pipeline",
+    "inline-renderers",
+    "anchored-overlays",
+    "full-view"
+   ]
+  }
+ ],
+ "note": "English-only demo: no pinyin/Chinese controls \u2014 settings and plugins are declared by the book."
+}
