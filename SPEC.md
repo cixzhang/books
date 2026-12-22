@@ -469,6 +469,122 @@ our own, or exclusive content deals. If a book is paid, payment happens
 at the author's/publisher's source; Threadbound just installs what the
 reader owns.
 
+## Customizable HTML viewers + client SDK (2026-12-22)
+Cindy's direction: **the HTML viewer itself is completely customizable.**
+The standard reader frame (above) is the default, not a straitjacket: a
+book — or a user/agent-built view — can replace the reading UI wholesale
+with its own HTML, and the host supplies a **client SDK** so that custom
+UI doesn't have to reinvent reader plumbing. The book/view UI hooks
+directly into state updates and renders content from the EPUB itself;
+the SDK provides the standard controls as composable components the
+custom UI can place, restyle, or omit.
+
+**Why: interactive picture books are the forcing example.** Animated
+pages, tap hotspots on illustrations, sound on page turn, branching
+choices, read-along highlighting — none of that fits "passages in a
+frame with popovers", and all of it is natural if the book owns its
+HTML and subscribes to reader state. Same mechanism serves a manga
+reader, a poetry book with timed line reveals, a textbook with embedded
+simulations, a bilingual edition with its own column choreography. If
+the SDK can express a picture book, the standard frame is just one
+viewer built on it — and we should build it that way to prove it.
+
+**SDK surface.** One entry point, capability-scoped like plugin `ctx`
+(same object, extended — not a second API):
+
+```js
+import { threadbound } from '@threadbound/sdk' // or window.threadbound in webview
+
+threadbound.state      // store + subscriptions (below)
+threadbound.content    // EPUB content API
+threadbound.controls   // standard reader controls as components
+threadbound.actions    // navigation + reader commands
+threadbound.lifecycle  // mount/unmount, visibility, errors
+```
+
+- **State store + subscriptions.** Single source of truth owned by the
+  host; custom UI never keeps a shadow copy of progress/settings.
+  `state.get()` returns a snapshot; `state.subscribe(selector, cb)`
+  fires on change (selector-scoped, so a progress bar doesn't re-render
+  on theme change). State slices: `progress` {spineIndex, passageId,
+  percent, chapter}, `passage` (current passage + spans), `settings`
+  {core, book, plugin — resolved, live-updating}, `theme` (Astryx
+  tokens + color scheme), `bookmarks`, `annotations`, `playback`
+  (read-aloud position if any), `viewport` {size class, orientation,
+  safe area}. Events are the same stream plugins capability (7)
+  exposes — progress/passage/settings/theme changes — so a custom
+  viewer and a plugin view observe identical state.
+- **Content API.** Read-only access to the EPUB as data, not just
+  rendered XHTML: `content.passages(range?)`, `content.passage(id)`,
+  `content.spans(passageId)`, `content.nav()` (spine + TOC),
+  `content.asset(path)` (images/audio/fonts from the package, as
+  host-served URLs — no filesystem access), `content.metadata()`.
+  Passage IDs remain the anchor currency: a hotspot, animation cue, or
+  branch target references `ch1-p012`, never a DOM node or page number,
+  so progress/bookmarks/annotations survive the custom UI.
+- **Controls as composable components.** Standard reader controls ship
+  as Astryx components (web + RN parity, theme tokens via ctx) the
+  custom UI mounts where it wants: `ProgressBar`, `ChapterPicker`,
+  `SettingsButton`/`SettingsDrawer` (core + book/plugin schema),
+  `BookmarkButton`, `SearchButton`, `ThemePicker`, `FontControls`,
+  `BackToLibrary`. Each is usable headless (state + actions only, book
+  renders its own chrome) or as the stock component. Omitting a control
+  is allowed — a picture book may show nothing but the page — but the
+  host always retains an escape hatch (below).
+- **Actions.** `actions.goTo(passageId | spineIndex)`,
+  `actions.next()/prev()`, `actions.setSetting(key, value)`,
+  `actions.toggleBookmark()`, `actions.openSettings()`,
+  `actions.exitToLibrary()`. Actions are requests to the host, which
+  owns progress persistence — custom UI cannot corrupt reading state,
+  only move it through validated transitions.
+- **Lifecycle.** `lifecycle.onMount/onUnmount/onVisibilityChange`;
+  host mounts the viewer when the book opens, unmounts on exit,
+  suspends timers/animation/audio when backgrounded. Viewer declares
+  in meta.json: `"viewer": {"entry": "viewer.html", "capabilities":
+  [...], "fallback": "standard"}`. Versioned SDK (`sdkVersion` in
+  meta.json); host refuses or falls back on incompatible major version.
+
+**Sandbox / security boundaries.** Custom HTML is untrusted code with a
+bigger surface than a plugin view, so boundaries are stricter, not
+looser:
+- Runs in an isolated webview/iframe: no network (assets only from the
+  book package via `content.asset`), no filesystem, no host DOM access,
+  no book-text mutation. Communication with host is the SDK message
+  bridge only; every call is capability-checked against meta.json
+  declarations + per-book user permissions (same grant model as agent
+  views).
+- Sound/haptics/motion are capabilities, declared and user-toggleable;
+  autoplay audio requires a user gesture, per platform rules.
+- No exfiltration: same rule as views — derived/shared artifacts warn
+  on substantial quoted book text; the viewer itself has no channel to
+  send text anywhere.
+- Resource limits: memory/CPU watchdog; a hung or crashing viewer is
+  killed and replaced by the standard frame at the same passage, with
+  a note — reading never breaks because a book's UI did.
+
+**Fallback to the standard frame.** Always available, three ways:
+1. *User escape hatch*: a host-owned gesture/button (never rendered by
+   book HTML) exits custom UI to the standard frame — a book cannot
+   trap the reader or hide Settings/library access.
+2. *Automatic*: viewer error, watchdog kill, SDK version mismatch, or
+   missing entry → standard frame renders the same EPUB passages;
+   progress/bookmarks/annotations carry over because they were host
+   state all along.
+3. *Declared*: `"fallback": "standard"` (default) vs `"none"` only for
+   books with no meaningful linear text — and even then the escape
+   hatch to library remains. Portable tier is untouched: the EPUB still
+   renders in Apple Books; custom viewer is the enhanced tier.
+
+**Who can ship a viewer:** book author (in the package, declared in
+meta.json), user/agent-built (installed like a view package, same
+validation + permissions), or shared. Precedence and kill switches match
+agent views: user-built overrides shared overrides book-provided;
+disabling returns to the standard frame. This makes the viewer itself
+part of the format: an indie picture-book author ships animated pages
++ hotspots + sound with stock progress/chapter controls from the SDK,
+and a reader's agent can reskin any book's reading UI without touching
+its text.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
@@ -481,6 +597,10 @@ reader owns.
    grants + install log/rollback, packet export for external agents.
 8. Distribution: federated catalog subscription (catalog JSON, install
    by URL), public-domain starter catalog.
+9. Client SDK: state store + subscriptions, content API, controls as
+   composable Astryx components, sandboxed custom HTML viewer with
+   standard-frame fallback; rebuild standard frame on the SDK and ship
+   an interactive picture-book demo as the proof.
 
 ## Open questions
 - Sync progress across devices? (iCloud KV vs none v1)
