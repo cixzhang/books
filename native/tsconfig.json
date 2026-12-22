@@ -1,0 +1,1 @@
+{"extends":"@react-native/typescript-config","include":["index.js","src"],"compilerOptions":{"types":[],"resolveJsonModule":true,"esModuleInterop":true}}

@@ -1,0 +1,30 @@
+{
+ "expo": {
+  "name": "Books",
+  "slug": "books-native",
+  "version": "0.1.0",
+  "orientation": "default",
+  "icon": "./assets/icon.png",
+  "scheme": "books",
+  "ios": {
+   "bundleIdentifier": "com.cixzhang.books",
+   "buildNumber": "1",
+   "supportsTablet": true,
+   "infoPlist": {
+    "ITSAppUsesNonExemptEncryption": false
+   }
+  },
+  "android": {
+   "package": "com.cixzhang.books"
+  },
+  "plugins": [
+   "@astryxdesign/react-native-expo",
+   [
+    "expo-camera",
+    {
+     "cameraPermission": "Scan book QR codes to install books."
+    }
+   ]
+  ]
+ }
+}

@@ -1,0 +1,344 @@
+// Books — native reader frame. Books are packages (data), discovered
+// bundled or installed by URL; nothing book-specific is hardcoded.
+// Frame pattern (SPEC.md): content only, long-press context menu,
+// Settings in a panel (BottomSheet), span Popovers, plugin panels.
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {
+  FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text as RNText, TextInput, View,
+  useWindowDimensions,
+} from 'react-native';
+import {
+  AstryxAppRoot, Badge, BottomSheet, Button, Card, Heading,
+  SegmentedControl, SegmentedControlItem, Switch, Text, VStack, HStack,
+  neutralTheme, tokenOverridesFromCssVariables, withTokenOverrides, useAstryx,
+} from '@astryxdesign/react-native';
+import type {ThemeDefinition} from '@astryxdesign/react-native';
+import {BUNDLED} from './bundled';
+import {CameraView, useCameraPermissions} from 'expo-camera';
+import {
+  checkUpdate, fetchPackage, getJSON, key, loadInstalled, saveInstalled, setJSON,
+} from './store';
+import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
+
+// Book theme slug → Astryx theme (same defineTheme palettes as web).
+const THEMES: Record<string, Record<string, string>> = {
+  'cindy-midnight': {'--color-background-body': 'light-dark(#faf6ee,#171410)',
+    '--color-accent': 'light-dark(#8a6d3b,#c9a86a)'},
+  'cindy-matcha': {'--color-background-body': 'light-dark(#f6f8f1,#141a12)',
+    '--color-accent': 'light-dark(#5f7a4e,#9db98a)'},
+  'wada-garden': {'--color-accent': 'light-dark(#9b5a6b,#c48a99)'},
+};
+function themeFor(slug?: string): ThemeDefinition {
+  const t = slug ? THEMES[slug] : undefined;
+  if (!t) return neutralTheme;
+  return {...withTokenOverrides(neutralTheme, {
+    light: tokenOverridesFromCssVariables(t, 'light'),
+    dark: tokenOverridesFromCssVariables(t, 'dark')}), name: slug ?? 'neutral'};
+}
+const COVERS: Record<string, number> = {
+  // bundled covers by slug; installed books use coverUrl
+  'three-kingdoms': require('../assets/books/three-kingdoms.jpg'),
+  alice: require('../assets/books/alice.jpg'),
+};
+
+function Library({books, onOpen, onInstall, onRefresh, notice}: {
+  books: BookPackage[]; onOpen: (b: BookPackage) => void;
+  onInstall: (url: string) => void; onRefresh: () => void; notice: string;
+}) {
+  const {tokens} = useAstryx();
+  const {width} = useWindowDimensions();
+  const cols = width > 900 ? 4 : width > 600 ? 3 : 2;
+  const [url, setUrl] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [perm, requestPerm] = useCameraPermissions();
+  const [progress, setProgress] = useState<Record<string, number>>({});
+  useEffect(() => { books.forEach(async b => {
+    const p = await getJSON<{percent: number}>(key.progress(b.meta.slug), {percent: 0});
+    setProgress(prev => ({...prev, [b.meta.slug]: p.percent}));
+  }); }, [books]);
+  return (
+    <ScrollView style={{backgroundColor: tokens.color.backgroundBody}}
+      contentContainerStyle={styles.page}>
+      <VStack gap={4}>
+        <HStack gap={2} vAlign="center">
+          <Heading level={1}>Books</Heading>
+          <Button label="Check updates" variant="ghost" onPress={onRefresh} />
+        </HStack>
+        {!!notice && <Text type="body" color="secondary">{notice}</Text>}
+        <View style={styles.grid}>
+          {books.map(b => (
+            <Pressable key={b.meta.slug} onPress={() => onOpen(b)}
+              style={{width: `${100 / cols - 3}%`}} accessibilityLabel={b.meta.title}>
+              <VStack gap={2}>
+                <Image resizeMode="cover" style={styles.cover}
+                  source={b.coverUrl ? {uri: b.coverUrl} : COVERS[b.meta.slug]} />
+                <Text type="body">{b.meta.title}</Text>
+                <Text type="body" color="secondary">
+                  {b.meta.subtitle ?? b.meta.author ?? ''}</Text>
+                <Badge label={`${b.meta.kind}${b.meta.enhanced ? ' · enhanced' : ''} · ${progress[b.meta.slug] ?? 0}%`}
+                  variant="neutral" />
+              </VStack>
+            </Pressable>
+          ))}
+        </View>
+        <Card padding={4}><VStack gap={3}>
+          <Heading level={3}>Add book by URL</Heading>
+          <Text type="body" color="secondary">
+            Paste a book folder URL (meta.json + EPUB + cover). It installs
+            on-device and updates from its source when a newer version appears.
+          </Text>
+          <TextInput value={url} onChangeText={setUrl} autoCapitalize="none"
+            placeholder="https://books-coral-eight.vercel.app/three-kingdoms/"
+            style={[styles.input, {color: tokens.color.textPrimary,
+              borderColor: tokens.color.border}]} />
+          <Button label="Install" variant="primary"
+            onPress={() => url.trim() && onInstall(url.trim())} />
+          <Button label="Scan QR code" variant="secondary" onPress={async () => {
+            if (!perm?.granted) await requestPerm();
+            setScanning(true);
+          }} />
+          {scanning && (
+            <CameraView style={{height: 260, borderRadius: 12}}
+              barcodeScannerSettings={{barcodeTypes: ['qr']}}
+              onBarcodeScanned={({data}) => { setScanning(false); onInstall(data); }} />)}
+        </VStack></Card>
+      </VStack>
+    </ScrollView>
+  );
+}
+
+function Reader({book, onBack}: {book: BookPackage; onBack: () => void}) {
+  const {tokens} = useAstryx();
+  const {width} = useWindowDimensions();
+  const wide = width > 760;
+  const [settings, setSettings] = useState<SettingsValues>(defaultSettings(book.meta));
+  const [panel, setPanel] = useState<'none' | 'settings' | 'menu' | 'practice' | 'notes'>('none');
+  const [span, setSpan] = useState<Span | null>(null);
+  const [practice, setPractice] = useState<string[]>([]);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [noteDraft, setNoteDraft] = useState('');
+  const [menuPassage, setMenuPassage] = useState<string | null>(null);
+  const plugins = useMemo(() => new Set((book.meta.plugins ?? []).map(p => p.id)), [book]);
+  useEffect(() => {
+    getJSON(key.settings(book.meta.slug), defaultSettings(book.meta)).then(setSettings);
+    getJSON<string[]>(key.practice(book.meta.slug), []).then(setPractice);
+    getJSON<Record<string, string>>(key.notes(book.meta.slug), {}).then(setNotes);
+  }, [book]);
+  const update = (id: string, v: boolean | number | string) => {
+    const next = {...settings, [id]: v}; setSettings(next);
+    void setJSON(key.settings(book.meta.slug), next);
+  };
+  const fontSize = typeof settings.fontSize === 'number' ? settings.fontSize : 18;
+  const sideBySide = settings.columnMode !== 'stacked' && wide;
+  const spansFor = (pid: string) => book.spans.filter(s => s.passageId === pid);
+  const pages: (typeof book.passages)[] = [];
+  for (let i = 0; i < book.passages.length; i += 3) pages.push(book.passages.slice(i, i + 3));
+  const {height} = useWindowDimensions();
+  const renderPassage = (p: (typeof book.passages)[number]) => (
+    <Pressable key={p.id} onLongPress={() => { setMenuPassage(p.id); setPanel('menu'); }}>
+      <View style={sideBySide ? styles.row : undefined}>
+        <View style={sideBySide ? styles.col : undefined}>
+          {!!p.zh && <RNText style={{fontSize: fontSize + 2, lineHeight: (fontSize + 2) * 1.85,
+            color: tokens.color.textPrimary}}>{p.zh}</RNText>}
+          {!!p.py && settings.showPinyin !== false &&
+            <RNText style={{fontStyle: 'italic', opacity: 0.68, marginTop: 6,
+              color: tokens.color.textPrimary}}>{p.py}</RNText>}
+          {!p.zh && !!p.en && settings.illustrations !== false && p.id === 'ch1-p001' &&
+            <Text type="body" color="secondary">{'🐇'}</Text>}
+          {!p.zh && !!p.en &&
+            <RNText style={{fontSize, lineHeight: fontSize * 1.75,
+              color: tokens.color.textPrimary}}>{p.en}</RNText>}
+          <HStack gap={2}>
+            {spansFor(p.id).map((sp, i) => (
+              <Pressable key={i} onPress={() => setSpan(sp)}>
+                <RNText style={{textDecorationLine: 'underline',
+                  color: tokens.color.accent}}>{sp.text}</RNText>
+              </Pressable>))}
+          </HStack>
+          {!!notes[p.id] && <Text type="body" color="secondary">{`✎ ${notes[p.id]}`}</Text>}
+        </View>
+        {!!p.zh && !!p.en && settings.showEnglish !== false &&
+          <View style={sideBySide ? styles.col : undefined}>
+            <RNText style={{fontSize: 17.5, lineHeight: 30,
+              color: tokens.color.textPrimary}}>{p.en}</RNText>
+          </View>}
+      </View>
+    </Pressable>
+  );
+  return (
+    <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
+      <FlatList
+        data={[{title: true} as const, ...pages.map(pg => ({title: false as const, pg}))]}
+        keyExtractor={(_, i) => String(i)}
+        pagingEnabled showsVerticalScrollIndicator={false}
+        getItemLayout={(_, i) => ({length: height, offset: height * i, index: i})}
+        onMomentumScrollEnd={e => {
+          const page = Math.round(e.nativeEvent.contentOffset.y / height);
+          const pct = Math.min(100, Math.round(page / Math.max(1, pages.length) * 100));
+          void setJSON(key.progress(book.meta.slug), {percent: pct, page, updatedAt: Date.now()});
+        }}
+        renderItem={({item, index}) => item.title ? (
+          <View style={{height, padding: 32, justifyContent: 'center'}}>
+            <VStack gap={4}>
+              <Image resizeMode="cover" style={{width: '70%', aspectRatio: 0.68,
+                borderRadius: 12, alignSelf: 'center'}}
+                source={book.coverUrl ? {uri: book.coverUrl} : COVERS[book.meta.slug]} />
+              <Heading level={1}>{book.meta.title}</Heading>
+              {!!book.meta.subtitle && <Text type="body" color="secondary">{book.meta.subtitle}</Text>}
+              {!!book.meta.author && <Text type="body" color="secondary">{book.meta.author}</Text>}
+              <Button label="‹ Library" variant="ghost" onPress={onBack} />
+              <Text type="body" color="secondary">{'Swipe up to begin · long-press a passage for actions'}</Text>
+            </VStack>
+          </View>
+        ) : (
+          <View style={{height, padding: 28, paddingTop: 56}}>
+            <VStack gap={5}>
+              {index === 1 && <Heading level={2}>{book.meta.chapters?.[0]?.title ?? book.meta.title}</Heading>}
+              {item.pg.map(renderPassage)}
+              <Text type="body" color="secondary">{`${index} / ${pages.length}`}</Text>
+            </VStack>
+          </View>
+        )} />
+      <Modal visible={!!span} transparent animationType="fade" onRequestClose={() => setSpan(null)}>
+        <Pressable style={styles.scrim} onPress={() => setSpan(null)}>
+          <Card padding={4}><VStack gap={2}>
+            <Heading level={3}>{span?.text ?? ''}</Heading>
+            <Badge label={span?.kind ?? ''} variant="info" />
+            <Text type="body">{span?.detail ?? ''}</Text>
+            {plugins.has('character-practice') && span && (
+              <Button label={practice.includes(span.text) ? 'Remove from practice' : 'Add to practice'}
+                variant="primary" onPress={() => {
+                  const next = practice.includes(span.text)
+                    ? practice.filter(w => w !== span.text) : [...practice, span.text];
+                  setPractice(next); void setJSON(key.practice(book.meta.slug), next);
+                }} />)}
+          </VStack></Card>
+        </Pressable>
+      </Modal>
+
+      <BottomSheet isOpen={panel !== 'none'} label="Reader panel" height="hug"
+        onOpenChange={open => { if (!open) setPanel('none'); }}>
+        {panel === 'menu' && (
+          <VStack gap={2}>
+            <Heading level={3}>Passage actions</Heading>
+            {plugins.has('character-practice') &&
+              <Button label="My practice" variant="secondary" onPress={() => setPanel('practice')} />}
+            {plugins.has('annotations') && (<>
+              <TextInput value={noteDraft} onChangeText={setNoteDraft}
+                placeholder="Margin note…" style={[styles.input,
+                  {color: tokens.color.textPrimary, borderColor: tokens.color.border}]} />
+              <Button label="Save note" variant="secondary" onPress={() => {
+                if (!menuPassage) return;
+                const next = {...notes, [menuPassage]: noteDraft};
+                setNotes(next); void setJSON(key.notes(book.meta.slug), next);
+                setNoteDraft(''); setPanel('none');
+              }} />
+              <Button label="Your notes" variant="ghost" onPress={() => setPanel('notes')} />
+            </>)}
+            <Button label="Settings" variant="ghost" onPress={() => setPanel('settings')} />
+            <Button label="Cancel" variant="ghost" onPress={() => setPanel('none')} />
+          </VStack>)}
+        {panel === 'settings' && (
+          <VStack gap={4}>
+            <Heading level={3}>Settings</Heading>
+            {!!book.meta.demoText && (
+              <View style={[styles.demo, {borderColor: tokens.color.border}]}>
+                <RNText style={{fontSize, lineHeight: fontSize * 1.8,
+                  color: tokens.color.textPrimary}}>{book.meta.demoText}</RNText>
+              </View>)}
+            {(book.meta.settings ?? []).map(s => s.type === 'toggle' ? (
+              <Switch key={s.id} label={s.label} value={settings[s.id] !== false}
+                onChange={(v: boolean) => update(s.id, v)} />
+            ) : s.type === 'segmented' ? (
+              <SegmentedControl key={s.id} label={s.label} layout="fill"
+                value={String(settings[s.id] ?? s.default ?? '')}
+                onChange={(v: string) => update(s.id, v)}>
+                {(s.options ?? []).map(o =>
+                  <SegmentedControlItem key={o} value={o} label={o} />)}
+              </SegmentedControl>
+            ) : (
+              <HStack key={s.id} gap={2} vAlign="center">
+                <Text type="body">{`${s.label}: ${String(settings[s.id] ?? s.default)}`}</Text>
+                <Button label="−" variant="ghost" onPress={() =>
+                  update(s.id, Math.max(s.min ?? 12, Number(settings[s.id] ?? s.default) - 1))} />
+                <Button label="+" variant="ghost" onPress={() =>
+                  update(s.id, Math.min(s.max ?? 32, Number(settings[s.id] ?? s.default) + 1))} />
+              </HStack>
+            ))}
+            <Text type="body" color="secondary">
+              {`Theme: ${book.meta.theme ?? 'neutral'} · book settings, declared in meta.json`}</Text>
+          </VStack>)}
+        {panel === 'practice' && (
+          <VStack gap={3}><Heading level={3}>My practice</Heading>
+            {practice.length === 0
+              ? <Text type="body" color="secondary">Tap a vocab word, then Add to practice.</Text>
+              : practice.map(w => <Card key={w} padding={3}>
+                  <RNText style={{fontSize: 22}}>{w}</RNText></Card>)}
+          </VStack>)}
+        {panel === 'notes' && (
+          <VStack gap={3}><Heading level={3}>Your notes</Heading>
+            {Object.entries(notes).map(([pid, n]) =>
+              <Text key={pid} type="body">{`${pid}: ${n}`}</Text>)}
+          </VStack>)}
+      </BottomSheet>
+    </View>
+  );
+}
+
+function Shell() {
+  const [installed, setInstalled] = useState<BookPackage[]>([]);
+  const [openSlug, setOpenSlug] = useState<string | null>(null);
+  const [notice, setNotice] = useState('');
+  const books = useMemo(() => {
+    const bySlug = new Map(BUNDLED.map(b => [b.meta.slug, b]));
+    for (const b of installed) bySlug.set(b.meta.slug, b); // installed/update wins
+    return [...bySlug.values()];
+  }, [installed]);
+  const refresh = useCallback(async (list: BookPackage[]) => {
+    let changed = false; const next = [...list];
+    for (let i = 0; i < next.length; i++) {
+      const upd = await checkUpdate(next[i]);
+      if (upd) { next[i] = upd; changed = true; }
+    }
+    if (changed) { setInstalled(next); await saveInstalled(next);
+      setNotice('Books updated from their sources. Progress kept.'); }
+  }, []);
+  useEffect(() => { loadInstalled().then(list => { setInstalled(list); void refresh(list); }); },
+    [refresh]);
+  const install = async (url: string) => {
+    try {
+      const pkg = await fetchPackage(url);
+      const next = [...installed.filter(b => b.meta.slug !== pkg.meta.slug), pkg];
+      setInstalled(next); await saveInstalled(next);
+      setNotice(`Installed ${pkg.meta.title} (v${pkg.meta.version ?? 1}).`);
+    } catch (e) { setNotice(`Install failed: ${e instanceof Error ? e.message : e}`); }
+  };
+  const open = books.find(b => b.meta.slug === openSlug);
+  return open
+    ? <Reader book={open} onBack={() => setOpenSlug(null)} />
+    : <Library books={books} notice={notice} onInstall={install}
+        onRefresh={() => void refresh(installed)}
+        onOpen={b => setOpenSlug(b.meta.slug)} />;
+}
+
+export function App() {
+  const [slug, setSlug] = useState<string | undefined>(undefined);
+  void slug; void setSlug;
+  return (
+    <AstryxAppRoot theme={themeFor('cindy-midnight')}>
+      <Shell />
+    </AstryxAppRoot>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: {padding: 24, paddingBottom: 64},
+  grid: {flexDirection: 'row', flexWrap: 'wrap', gap: 16},
+  cover: {width: '100%', aspectRatio: 0.68, borderRadius: 8},
+  input: {borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 15},
+  row: {flexDirection: 'row', gap: 20},
+  col: {flex: 1},
+  demo: {borderWidth: 1, borderRadius: 12, padding: 14},
+  scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)',
+    justifyContent: 'center', padding: 32},
+});

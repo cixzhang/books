@@ -808,4 +808,10 @@ react/cjs/react-jsx-runtime.production.js:
    *)
 */
 </script>
-</body></html>
+<div id="install-qr" style="max-width:900px;margin:2rem auto;padding:0 1.5rem;font-family:Georgia,serif">
+<h2>Install in the Books app</h2><p>Scan a QR code (or paste the URL) in Add book by URL.</p>
+<div id="qr-row" style="display:flex;gap:2rem;flex-wrap:wrap"></div></div>
+<script>fetch('library.json').then(r=>r.json()).then(({books})=>{
+ document.getElementById('qr-row').innerHTML=books.map(s=>
+ `<figure style="margin:0;text-align:center"><img src="${s}/qr.png" width="140" height="140" alt="QR ${s}">
+ <figcaption>${s}<br><small>${location.origin}/${s}/</small></figcaption></figure>`).join('');});</script></body></html>

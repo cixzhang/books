@@ -1,0 +1,61 @@
+{
+  "name": "books-native",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "astryx": {
+    "capabilities": [],
+    "ios": {
+      "prebuiltCore": false
+    },
+    "shell": {
+      "android": {
+        "applicationId": "com.cixzhang.books"
+      },
+      "build": 1,
+      "displayName": "Books",
+      "entry": "index",
+      "ios": {
+        "bundleIdentifier": "com.cixzhang.books"
+      },
+      "localizations": [
+        "en"
+      ],
+      "name": "Books",
+      "version": "0.1",
+      "icon": "assets/icon.png"
+    }
+  },
+  "scripts": {
+    "start": "react-native start",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit",
+    "sync-books": "python3 scripts/sync-books.py"
+  },
+  "dependencies": {
+    "@astryxdesign/react-native": "0.7.31-canary.g1ef0c42",
+    "@astryxdesign/react-native-expo": "^0.7.31-canary.g1ef0c42",
+    "@react-native-async-storage/async-storage": "^2.1.0",
+    "babel-preset-expo": "~58.0.0",
+    "expo": "~58.0.0",
+    "expo-camera": "~58.0.0",
+    "react": "19.3.0",
+    "react-native": "0.88.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/preset-env": "^7.25.3",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native-community/cli-platform-android": "20.2.0",
+    "@react-native-community/cli-platform-ios": "20.2.0",
+    "@react-native/babel-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1",
+    "@react-native/typescript-config": "0.88.1",
+    "@types/react": "^19.2.0",
+    "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
