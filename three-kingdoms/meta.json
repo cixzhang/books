@@ -1,1 +1,81 @@
-{"slug":"three-kingdoms","title":"三国演义","subtitle":"Romance of the Three Kingdoms","author":"Luo Guanzhong","kind":"epub","enhanced":true,"languagePair":["zh","en"],"theme":"cindy-midnight","chapters":[{"id":"ch1","title":"第一回 宴桃园豪杰三结义","passages":45}]}
+{
+ "slug": "three-kingdoms",
+ "title": "三国演义",
+ "subtitle": "Romance of the Three Kingdoms",
+ "author": "Luo Guanzhong",
+ "kind": "epub",
+ "enhanced": true,
+ "languagePair": [
+  "zh",
+  "en"
+ ],
+ "theme": "cindy-midnight",
+ "chapters": [
+  {
+   "id": "ch1",
+   "title": "第一回 宴桃园豪杰三结义",
+   "passages": 45
+  }
+ ],
+ "demoText": "话说天下大势，分久必合，合久必分。",
+ "settings": [
+  {
+   "id": "showPinyin",
+   "label": "Show pinyin",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "showEnglish",
+   "label": "Show English",
+   "type": "toggle",
+   "default": true
+  },
+  {
+   "id": "columnMode",
+   "label": "Layout",
+   "type": "segmented",
+   "options": [
+    "side-by-side",
+    "stacked"
+   ],
+   "default": "side-by-side"
+  },
+  {
+   "id": "fontSize",
+   "label": "Chinese font size",
+   "type": "slider",
+   "min": 15,
+   "max": 28,
+   "default": 21
+  }
+ ],
+ "plugins": [
+  {
+   "id": "vocab",
+   "capabilities": [
+    "text-pipeline",
+    "inline-renderers",
+    "anchored-overlays",
+    "full-view"
+   ]
+  },
+  {
+   "id": "character-practice",
+   "capabilities": [
+    "inline-renderers",
+    "anchored-overlays",
+    "data-store",
+    "side-panel"
+   ]
+  },
+  {
+   "id": "character-index",
+   "capabilities": [
+    "text-pipeline",
+    "inline-renderers",
+    "anchored-overlays"
+   ]
+  }
+ ]
+}
