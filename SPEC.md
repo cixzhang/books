@@ -181,6 +181,18 @@ Binary note: book.epub/cover/icons cannot go through the GitHub snapshot
 push (UTF-8 only); book.epub is local until a binary push path exists —
 do not store base64 text as binary.
 
+## Reading fonts (shortlist)
+- **Chinese serif**: Songti SC (iOS system, zero download) default;
+  Noto Serif SC (embeddable, consistent web/native) alternative.
+- **Chinese sans**: PingFang SC (system) for UI/labels, not body.
+- **Latin serif**: New York (iOS system serif, Apple Books' own) default;
+  Georgia / Source Serif for web parity.
+- **Latin sans / UI**: SF Pro via Astryx theme typography.
+- **Pinyin**: Latin serif italic at ~0.68 opacity, tone marks must render
+  cleanly (test ā á ǎ à in chosen face).
+- Books may declare a preferred reading font in meta.json; user setting wins.
+- Embed only what's needed: subset Noto Serif SC per book if embedded at all.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
