@@ -45,6 +45,7 @@ const COVERS: Record<string, number> = {
   // bundled covers by slug; installed books use coverUrl
   'three-kingdoms': require('../assets/books/three-kingdoms.jpg'),
   alice: require('../assets/books/alice.jpg'),
+  sanguo: require('../assets/books/sanguo.jpg'),
 };
 
 function Library({books, onOpen, onInstall, onRefresh, notice}: {

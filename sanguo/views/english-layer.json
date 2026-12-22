@@ -1,6 +1,6 @@
 {
  "id": "english-layer",
- "title": "English layer (agent-built, abridged)",
+ "title": "English layer (agent-built; Chapter 1 complete, partly abridged)",
  "surface": "inline",
  "capabilities": [
   "text-pipeline",
@@ -32,8 +32,20 @@
    "default": "stacked"
   }
  ],
- "note": "English aligned from the existing 74-passage Chapter 1 translation onto the real Gutenberg paragraphs; abridged/compressed relative to base text, not a full translation. Alignment: 57/74 existing passages matched by monotonic fuzzy text match (bigram overlap >=0.25), 5 more by manual semantic alignment (Dong Zhuo rescue tail); 12 unmatched (Chapter-2 material and invented compression in the old generated text, e.g. Zhang Bao sorcery, Zhang Jue death) are not forced onto Chapter 1. English covers 20 of 31 Chapter 1 paragraphs and is abridged.",
+ "note": "English for all 31 Chapter 1 paragraphs: 20 paragraphs aligned from the existing 74-passage Chapter 1 translation (abridged/compressed relative to the base text), plus 11 paragraphs newly translated for this layer (pg-header-p009, p010, p013, p014, p016, p017, p027, p029, p030, p031, p035; marked newlyTranslated). Alignment of the earlier translation: 57/74 existing passages matched by monotonic fuzzy text match (bigram overlap >=0.25), 5 more by manual semantic alignment (Dong Zhuo rescue tail); 12 unmatched (Chapter-2 material and invented compression in the old generated text) are not forced onto Chapter 1. Chapter 1 English is complete at paragraph level, but the aligned portions remain abridged; this is not a full-book translation — chapters after Chapter 1 have no English layer yet.",
  "augmentations": [
+  {
+   "passageId": "pg-header-p009",
+   "en": "Chapter 1: Three Heroes Swear Brotherhood in the Peach Garden; Heroes First Win Merit by Slaying Yellow Turbans",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
+   "passageId": "pg-header-p010",
+   "en": "The lyric runs:",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
   {
    "passageId": "pg-header-p011",
    "en": "The Yangtze rolls eastward, its waves washing away heroes. Right and wrong, success and failure, vanish in a turn of the head. Green hills remain, through many red sunsets.",
@@ -63,6 +75,18 @@
    ]
   },
   {
+   "passageId": "pg-header-p013",
+   "en": "On the fifteenth day of the fourth month in the second year of Jianning, the emperor held court in the Wende Hall. He had just taken his seat when a fierce wind rose in a corner of the hall, and a great green serpent came flying down from the beams and coiled upon the throne. The emperor fell in fright; attendants rushed him into the palace, and the officials all fled. In a moment the serpent was gone. Then came thunder, heavy rain, and hail, lasting until midnight and destroying countless houses. In the second month of Jianning 4, Luoyang was shaken by an earthquake, and the sea overflowed, sweeping coastal dwellers into the waves. In the first year of Guanghe, a hen turned into a rooster. On the first day of the sixth month, a black vapor more than ten zhang long flew into the Wende Hall. In the seventh month, a rainbow appeared over the Jade Hall, and the cliffs of Wuyuan all collapsed. Ill omens were many, and not of one kind only.",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
+   "passageId": "pg-header-p014",
+   "en": "The emperor issued an edict asking his officials the cause of these portents. Cai Yong, a court counselor, memorialized that the fallen rainbow and the transformed hen were caused by women and eunuchs meddling in government; his words were blunt and direct. The emperor read it with a sigh and rose to change his clothes. Cao Jie, spying from behind, reported everything to his confederates, who then framed Cai Yong on another charge and banished him to his fields. Afterwards Zhang Rang, Zhao Zhong, Feng Xu, Duan Gui, Cao Jie, Hou Lan, Jian Shuo, Cheng Kuang, Xia Yun, and Guo Sheng banded together in villainy and were called the Ten Regular Attendants. The emperor trusted Zhang Rang above all and called him 'Father.' Government grew worse by the day, until the people's hearts turned to rebellion and bandits rose everywhere like swarms of bees.",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
    "passageId": "pg-header-p015",
    "en": "In Julu lived three brothers: Zhang Jue, Zhang Bao, and Zhang Liang.",
    "alignedFrom": [
@@ -71,6 +95,18 @@
    "matchScores": [
     1.0
    ]
+  },
+  {
+   "passageId": "pg-header-p016",
+   "en": "Having received the book, Zhang Jue studied it day and night until he could summon wind and rain, and he was known as the Taoist of Great Peace. In the first month of Zhongping 1, plague spread abroad; Zhang Jue distributed charmed water to cure the sick and called himself the Great and Worthy Teacher. He had more than five hundred disciples roaming the four quarters, all able to write charms and chant spells. As his followers grew, he organized thirty-six divisions — the large ones of more than ten thousand men, the small of six or seven thousand — each under a chief called a general. He spread the saying, 'The Blue Heaven is dead; the Yellow Heaven shall rise,' and also, 'In the year of jiazi, great fortune for the realm.' He had people write the characters jiazi in white earth on their front gates. In the eight provinces of Qing, You, Xu, Ji, Jing, Yang, Yan, and Yu, every household honored the name of Zhang Jue, the Great and Worthy Teacher. Zhang Jue sent his follower Ma Yuanyi secretly with gold and silk to befriend the eunuch Feng Xu as an agent within the court. To his two brothers he said: 'The hardest thing to win is the people's hearts. Now their hearts are with us; if we do not seize the moment and take the realm, it will truly be a pity.' So on one side he secretly made yellow banners and fixed a date to rise; on the other he sent his disciple Tang Zhou with a letter to Feng Xu. Tang Zhou instead went straight to the authorities and betrayed the plot. The emperor ordered General-in-Chief He Jin to seize Ma Yuanyi and behead him, then arrested Feng Xu and his associates and threw them into prison.",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
+   "passageId": "pg-header-p017",
+   "en": "When Zhang Jue learned the plot was exposed, he raised his army that very night, styling himself General of Heaven, Zhang Bao General of Earth, and Zhang Liang General of Man. He proclaimed to his followers: 'The fortune of Han is ending, and a great sage has appeared. You should all follow Heaven's will and bring about great peace.' From every side the common people wrapped yellow turbans around their heads and joined Zhang Jue in rebellion — four or five hundred thousand of them. The rebels were so mighty that government troops crumbled at the sight of them. He Jin memorialized the emperor to issue urgent edicts ordering every region to prepare its defenses and win merit by suppressing the rebels, and he sent the colonels Lu Zhi, Huangfu Song, and Zhu Jun, each with picked troops, to attack along three routes.",
+   "alignedFrom": [],
+   "newlyTranslated": true
   },
   {
    "passageId": "pg-header-p018",
@@ -207,6 +243,12 @@
    ]
   },
   {
+   "passageId": "pg-header-p027",
+   "en": "Heroes show their edge this very day, one trying his spear, one trying his blade. At their first outing they display their might; in the tripartite realm their names shall be inscribed.",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
    "passageId": "pg-header-p028",
    "en": "Seeing their leader dead, the rebels threw down their weapons and fled. Xuande pursued; those who surrendered were beyond counting. They returned in triumph, and Liu Yan came out himself to welcome them and reward the troops. Next day Zou Jing led Xuande and his brothers toward Qingzhou, to lift a siege and relieve the beleaguered.",
    "alignedFrom": [
@@ -219,6 +261,24 @@
     0.85,
     0.25
    ]
+  },
+  {
+   "passageId": "pg-header-p029",
+   "en": "Next day Xuande and Zou Jing led their troops forward with drums and shouting. The rebels came out to fight, and Xuande's force fell back. The rebels pressed the pursuit, but once past the ridge, gongs sounded in Xuande's ranks, the troops hidden on both flanks rushed out together, and Xuande wheeled his men around to strike again. Caught in a three-sided attack, the rebels collapsed utterly. The pursuit ran straight to the walls of Qingzhou, where Prefect Gong Jing also led militia out of the city to join the battle. The rebels were routed and slaughtered in great numbers, and the siege of Qingzhou was lifted. Later generations have a poem in praise of Xuande:",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
+   "passageId": "pg-header-p030",
+   "en": "In stratagem and reckoning he works like a god; two tigers must yield to one dragon. At his first outing he achieves great deeds; in poverty still, he shall share the tripod of empire.",
+   "alignedFrom": [],
+   "newlyTranslated": true
+  },
+  {
+   "passageId": "pg-header-p031",
+   "en": "When Gong Jing had rewarded the troops, Zou Jing wished to return. Xuande said: 'I hear Colonel Lu Zhi is fighting the rebel chief Zhang Jue at Guangzong. I once studied under Lu Zhi, and I wish to go and help him.' So Zou Jing led his troops home, while Xuande, Guan Yu, and Zhang Fei took their own five hundred men to Guangzong. Entering Lu Zhi's camp, Xuande paid his respects in the tent and explained why he had come. Lu Zhi was delighted and kept him at headquarters to await orders.",
+   "alignedFrom": [],
+   "newlyTranslated": true
   },
   {
    "passageId": "pg-header-p032",
@@ -263,6 +323,12 @@
     0.65,
     0.35
    ]
+  },
+  {
+   "passageId": "pg-header-p035",
+   "en": "Meanwhile Xuande led Guan Yu and Zhang Fei to Yingchuan; hearing shouts of battle and seeing firelight light up the sky, they hurried their troops forward, but the rebels had already scattered in defeat. Xuande met Huangfu Song and Zhu Jun and told them Lu Zhi's purpose. Huangfu Song said: 'Zhang Liang and Zhang Bao, spent and desperate, will surely flee to Guangzong to join Zhang Jue. Xuande, go at once, traveling by night, to help there.'",
+   "alignedFrom": [],
+   "newlyTranslated": true
   },
   {
    "passageId": "pg-header-p036",
@@ -340,7 +406,21 @@
    "ch1-p052"
   ],
   "chapter1Paragraphs": 31,
-  "paragraphsWithEnglish": 20,
-  "paragraphsWithPinyin": 31
+  "paragraphsWithEnglish": 31,
+  "paragraphsWithPinyin": 31,
+  "newlyTranslated": [
+   "pg-header-p009",
+   "pg-header-p010",
+   "pg-header-p013",
+   "pg-header-p014",
+   "pg-header-p016",
+   "pg-header-p017",
+   "pg-header-p027",
+   "pg-header-p029",
+   "pg-header-p030",
+   "pg-header-p031",
+   "pg-header-p035"
+  ],
+  "newlyTranslatedCount": 11
  }
 }

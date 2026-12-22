@@ -29,6 +29,12 @@ for meta_path in sorted(glob.glob(os.path.join(ROOT,'*','meta.json'))):
         if not passages:  # plain <p id=...> books (Alice)
             for m in re.finditer(r"<p id='(ch\d+-p\d+)'>(.*?)</p>",doc,re.S):
                 passages.append({'id':m.group(1),'en':strip(m.group(2))})
+    if not passages and os.path.exists(os.path.join(ROOT,slug,'passages.json')):
+        # Imported-EPUB books (e.g. sanguo) carry passages.json instead of
+        # epub-src/; bundle the chapters declared in meta.json (reader scope).
+        allp=json.load(open(os.path.join(ROOT,slug,'passages.json')))['passages']
+        limit=sum(c.get('passages',0) for c in meta.get('chapters',[])) or len(allp)
+        passages=allp[:limit]
     views=[]
     vdir=os.path.join(ROOT,slug,'views')
     if os.path.isdir(vdir):
