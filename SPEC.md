@@ -69,6 +69,14 @@ Settings persist per-device; font/layout can override per book.
   {spineIndex, passageId, percent} — passage IDs are XHTML element ids, stable
   across renderers, and double as plugin anchors.
 - meta.json only for what EPUB metadata lacks: kind, language pair, theme hints.
+- **EPUB structure, HTML power:** chapters are XHTML documents, so anything HTML
+  can render is fair game inside a chapter — our zh/py/en groups, ruby, tables,
+  inline SVG, interactive figures. We use EPUB for what it's good at (package,
+  spine, nav/TOC, metadata, manifest, stable ids) and HTML for presentation.
+  Two tiers: (a) *portable* XHTML that also renders in Apple Books — the default
+  for book content; (b) *enhanced* chapters that use our reader's components/
+  scripts (interactive diagrams, plugin surfaces), declared in meta.json so
+  other readers degrade gracefully to the portable layer.
 - Library source v1: bundled + the books repo deployed site (fetch manifest).
   Later: import EPUB via Files/share sheet.
 - Progress: per book {chapter, passageIndex|page, percent, updatedAt} in App Group store.
