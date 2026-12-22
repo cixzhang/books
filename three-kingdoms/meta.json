@@ -14,7 +14,7 @@
   {
    "id": "ch1",
    "title": "第一回 宴桃园豪杰三结义",
-   "passages": 45
+   "passages": 74
   }
  ],
  "demoText": "话说天下大势，分久必合，合久必分。",
@@ -77,5 +77,5 @@
    ]
   }
  ],
- "version": 1
+ "version": 2
 }
