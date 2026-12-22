@@ -66,26 +66,34 @@ Settings persist per-device; font/layout can override per book.
   Later: import EPUB via Files/share sheet.
 - Progress: per book {chapter, passageIndex|page, percent, updatedAt} in App Group store.
 
-## Plugins (eventual — design for it now)
-A plugin system so reading tools compose instead of bloating the reader.
-**Plugin kinds**
-- **Annotation** — highlights, margin notes, drawings/sketches anchored to a passage;
-  notes live in a personal notebook that travels with the reader ("notes aside that
-  I keep with me"), exportable (Markdown) and syncable later.
-- **Entity extraction** — identify character/place names in the text (e.g. 刘备/关羽/张飞),
-  build a per-book cast list with first-appearance, aliases （字/号）, and counts;
-  tap a name in text → character card.
-- **Connections graph** — draw relationships between characters (sworn brothers,
-  lord/retainer, rivals); graph view per book, edges annotated with the passages
-  that establish them; auto-suggested from co-occurrence, confirmed by the reader.
-- **Reference** — dictionary lookup, maps, timelines pulled in beside the text.
-**Plugin contract**
-- Plugins declare: surfaces they extend (reader overlay, side panel, library, widget),
-  data they read (passages, progress, annotations), data they own (namespaced store).
-- Anchors are stable passage IDs (book/chapter/passage) so annotations survive
-  re-pagination, theme/font changes, and new chapter builds.
-- Built-in plugins first (annotations, characters, graph); third-party later.
-- Plugin settings live under Settings → Plugins; each can be toggled per book.
+## Plugins — capabilities the host must expose
+Don't spec plugins; spec the surfaces they plug into. A plugin is a bundle that
+registers against these capabilities, each independently:
+1. **Text pipeline** — tokenizers/parsers over book text (custom segmentation,
+   entity recognition, dictionary splitting). Input: passages; output: spans
+   with types + payloads, keyed by stable passage ID + offsets.
+2. **Inline renderers** — render a span type inline in the reader (highlight,
+   underline, ruby, badge, tap target) in both webview and EPUB readers.
+3. **Anchored overlays** — UI attached to a passage/span (popover, margin note,
+   sketch layer) that tracks its anchor through re-pagination and settings changes.
+4. **Full-view renderers** — a whole screen/panel keyed or referenced by line:
+   e.g. a view that takes a passage ID (or set of IDs) and renders graph, map,
+   timeline, notebook. Reachable from reader, library, or widget deep link.
+5. **Side panel / split view** — a companion surface beside the text (unfolded:
+   side-by-side; folded: sheet), synced to current passage.
+6. **Data store** — namespaced per-plugin storage, keyed by book/passage IDs,
+   exportable; annotations/notes are just one plugin's data.
+7. **Events** — passage viewed, selection made, bookmark moved, chapter finished;
+   plugins subscribe instead of polling.
+8. **Commands & toolbar** — plugin actions in reader toolbar / selection menu /
+   library context menu, with Astryx components so they theme with the app.
+9. **Widget providers** — plugin-supplied widget content (goal, passage, graph peek)
+   reading the shared App Group store.
+10. **Import/export** — file types a plugin can ingest (EPUB, Markdown notes,
+    character lists) and produce.
+Host rules: stable passage IDs everywhere; plugins never mutate book text, only
+annotate it; every capability is permissioned per book and toggleable in
+Settings → Plugins; built-in plugins use the same contract as future third-party ones.
 
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
