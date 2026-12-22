@@ -60,8 +60,15 @@ Data via App Group shared store (progress, goal, current passage) written by the
 Settings persist per-device; font/layout can override per book.
 
 ## Data model
-- Book = folder: `slug/{index.html|book.epub, cover.jpg, meta.json}`
-  meta.json: title, subtitle, author, kind (web|epub), language pair, chapters.
+- **EPUB is the canonical book format, even on the web.** A book folder holds
+  `slug/{book.epub, cover.jpg, meta.json}`; the web reader is generated from the
+  EPUB (spine → chapters, XHTML → passages), so web and native render the same
+  source. Our bilingual books are authored as EPUB first (zh/py/en line groups
+  as structured XHTML), then rendered to web + native.
+- Chapters/TOC come from the EPUB nav document; progress is
+  {spineIndex, passageId, percent} — passage IDs are XHTML element ids, stable
+  across renderers, and double as plugin anchors.
+- meta.json only for what EPUB metadata lacks: kind, language pair, theme hints.
 - Library source v1: bundled + the books repo deployed site (fetch manifest).
   Later: import EPUB via Files/share sheet.
 - Progress: per book {chapter, passageIndex|page, percent, updatedAt} in App Group store.
