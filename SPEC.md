@@ -235,6 +235,23 @@ gestures = `usePanGesture` / `useDragToSnapPoints`, reorder =
 "surface" generically it means an Astryx presentation surface (full screen,
 BottomSheet, Drawer, Popover, widget) chosen by the host.
 
+## Reader frame (the pattern)
+Every book renders inside one consistent reader frame — native or HTML, the
+frame is the host's, the content is the book's:
+- **Content only by default.** No always-visible buttons.
+- **Hover** (pointer devices) reveals minimal chrome: title + progress.
+  Settings is NOT in the toolbar.
+- **Context menu** (right-click / long-press) is the action surface:
+  passage actions, plugin commands, Settings.
+- **Settings = Drawer** panel, out of the way, summoned from context menu,
+  dismissed back to content. Practice/notes/plugin panels likewise Drawers.
+- **Span Popovers**: vocab/character/entity spans carry payload from the text,
+  anchored Astryx Popover on hover/tap.
+- **Plugins use distinct host capabilities** (text-pipeline, inline
+  renderers, Popover overlays, Drawer panels, data-store, export, events,
+  commands) — declared in meta.json, matching implementation.
+- Keyboard/focus fallback for every hover/long-press action.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
