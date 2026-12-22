@@ -362,6 +362,55 @@ novel" and anyone reading that EPUB installs it in one tap.
 - *Reading companion*: margin notes/overlays (3) the agent writes per
   chapter, synced to current passage via events (7).
 
+## Agent access model — tools are the interface (2026-12-22)
+
+How does an agent reach the app on the user's device? Through tools the
+host exposes — never raw files, never direct database access. Two lanes,
+same validation at the end of both.
+
+**In-app / trusted agent (live tools).** The app exposes a tool surface
+via MCP and/or App Intents (Shortcuts/Siri/agent frameworks call the same
+operations):
+
+- `list_books()` — library: slug/EPUB id, title, author, version,
+  progress, installed views.
+- `get_book_packet(book)` — metadata, spine/nav, passages with stable
+  IDs, spans, settings schema, current progress, and the view contract.
+  This is the agent's complete input for building a view.
+- `get_passages(book, range|ids)` — targeted text fetch without pulling
+  the whole book.
+- `install_view(book, viewPackage)` / `update_view(book, viewId, pkg)` —
+  submit a view definition + derived data; host validates (schema,
+  passage-ID existence, sandboxed `data()` dry-run, preview) before it
+  goes live. Agent proposes, host disposes.
+- `list_views(book)` — book-provided, user/agent-built, and shared views
+  in one registry, with source and enabled state.
+- `get_progress(book)` — spine index, passage ID, percent, practice /
+  annotation state the user has permitted.
+
+**Per-book permissions.** Agent access is granted per book by the user
+and revocable at any time (Settings → Agent access): *read text*,
+*install/update views*, *read annotations/progress* are separate grants.
+No grant, no tool results for that book. Revoking stops future calls;
+already-installed views keep running under the view sandbox (user can
+disable them separately). Every install/update is logged in-app so the
+user can see what their agent changed and roll back a view version.
+
+**External agents (packages, no live access).** Any agent the user
+trusts — on another device, another vendor — works package-in /
+package-out: user exports a book packet (EPUB + `passages.json` + view
+contract) from the app, the agent returns a view package (`view.json` +
+code + derived data), user installs by URL, QR, or file — the identical
+flow and validation as book install. No account, no server, no standing
+access; each exchange is user-initiated.
+
+**View runtime.** However a view arrived — book-provided, agent-built
+live, shared package — it runs in the same sandbox: ctx capabilities
+only (store, events, ui registrars, text spans), no network, no
+filesystem, no text mutation, declarative-first. Same validation, same
+kill switch, same per-book permissions display. Provenance is metadata,
+not privilege.
+
 ## Build order
 1. Expo + Astryx RN scaffold in books/native, library grid from manifest, webview reader.
 2. Settings + Astryx theme picker applied to chrome and webview.
@@ -370,6 +419,8 @@ novel" and anyone reading that EPUB installs it in one tap.
 5. TestFlight via existing Starlog pipeline pattern.
 6. Agent-built views: book packet export, view validation/sandbox, local
    per-book view registry, view package install by URL/QR.
+7. Agent access: MCP/App Intents tool surface, per-book permission
+   grants + install log/rollback, packet export for external agents.
 
 ## Open questions
 - Sync progress across devices? (iCloud KV vs none v1)
