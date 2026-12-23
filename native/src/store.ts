@@ -1,6 +1,7 @@
 // On-device only. No keys, no server, no demo mode.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {BookPackage} from './types';
+import {dedupeCatalogUrls} from './reader-tools';
 
 const INSTALLED = 'books.installed.v1'; // BookPackage[] installed by URL
 export const key = {
@@ -11,6 +12,7 @@ export const key = {
   theme: (slug: string) => `books.theme.${slug}`,
   bookmarks: (slug: string) => `books.bookmarks.${slug}`,
   highlights: (slug: string) => `books.highlights.${slug}`,
+  stats: (slug: string) => `books.stats.${slug}`,
 };
 export async function loadInstalled(): Promise<BookPackage[]> {
   try { return JSON.parse((await AsyncStorage.getItem(INSTALLED)) ?? '[]'); }
@@ -75,7 +77,7 @@ export async function checkUpdate(pkg: BookPackage): Promise<BookPackage | null>
   } catch { return null; }
 }
 
-export interface CatalogEntry { slug: string; title: string; subtitle?: string; url: string; }
+export interface CatalogEntry { slug: string; title: string; subtitle?: string; url: string; sourceUrl?: string; }
 /** A catalog is an install source, not bundled data: fetch its book list
  * (library.json: {books: [slug | {slug,title,subtitle,url}]}), resolve
  * titles from each book's meta.json. Nothing is installed until chosen. */
@@ -90,13 +92,40 @@ export async function fetchCatalog(catalogUrl: string): Promise<CatalogEntry[]> 
       const url = base + b + '/';
       try {
         const m = await (await fetch(url + 'meta.json')).json();
-        entries.push({slug: b, title: m.title ?? b, subtitle: m.subtitle ?? m.author, url});
-      } catch { entries.push({slug: b, title: b, url}); }
+        entries.push({slug: b, title: m.title ?? b, subtitle: m.subtitle ?? m.author, url, sourceUrl: catalogUrl});
+      } catch { entries.push({slug: b, title: b, url, sourceUrl: catalogUrl}); }
     } else if (b?.slug) {
       entries.push({slug: b.slug, title: b.title ?? b.slug,
-        subtitle: b.subtitle, url: b.url ?? base + b.slug + '/'});
+        subtitle: b.subtitle, url: b.url ?? base + b.slug + '/', sourceUrl: catalogUrl});
     }
   }
   return entries;
 }
 export const DEFAULT_CATALOG = 'https://books-coral-eight.vercel.app/library.json';
+
+/** User-configurable catalogs (build 11): the persisted list of
+ * catalog URLs the Add-book sheet reads. First run seeds the default
+ * catalog; after that the list is entirely the user's — removing
+ * every catalog (including the default) sticks. */
+const CATALOGS = 'books.catalogs.v1';
+export async function loadCatalogUrls(): Promise<string[]> {
+  const stored = await getJSON<string[] | null>(CATALOGS, null);
+  return stored === null ? [DEFAULT_CATALOG] : dedupeCatalogUrls(stored);
+}
+export async function saveCatalogUrls(urls: string[]) {
+  await setJSON(CATALOGS, dedupeCatalogUrls(urls));
+}
+export interface CatalogSource {
+  url: string; entries: CatalogEntry[]; error?: string;
+}
+/** Fetch every configured catalog; one bad catalog reports its own
+ * error and never blanks the others. */
+export async function fetchCatalogs(urls: string[]): Promise<CatalogSource[]> {
+  return Promise.all(urls.map(async url => {
+    try { return {url, entries: await fetchCatalog(url)}; }
+    catch (e) {
+      return {url, entries: [],
+        error: e instanceof Error ? e.message : String(e)};
+    }
+  }));
+}

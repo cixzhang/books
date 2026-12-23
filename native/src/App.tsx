@@ -8,21 +8,29 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   FlatList, Image, Modal, Pressable, ScrollView, StyleSheet,
-  Text as RNText, TextInput, View, useWindowDimensions,
+  Text as RNText, View, useWindowDimensions,
 } from 'react-native';
 import type {GestureResponderEvent, ScrollViewInstance} from 'react-native';
 import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
   Center, Citation, Divider, EmptyState, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
-  LayoutContent, List, ListItem, ProgressBar, SegmentedControl, SegmentedControlItem,
-  SafeAreaView, Selector, Slider, Switch, Text, VStack, HStack, useHostServices,
+  LayoutContent, List, ListItem, MetadataList, MetadataListItem, ProgressBar,
+  SearchInput, SegmentedControl, SegmentedControlItem,
+  SafeAreaView, Selector, Slider, Switch, Text, TextInput as AstryxTextInput,
+  VStack, HStack, useHostServices,
   useAstryx,
 } from '@astryxdesign/react-native';
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
-  DEFAULT_CATALOG, checkUpdate, fetchCatalog, fetchPackage, getJSON, key,
-  loadInstalled, saveInstalled, setJSON, type CatalogEntry,
+  checkUpdate, fetchCatalogs, fetchPackage, getJSON, key, loadCatalogUrls,
+  loadInstalled, saveCatalogUrls, saveInstalled, setJSON,
+  type CatalogSource,
 } from './store';
+import {
+  EMPTY_STATS, buildDictionary, buildSpeechQueue, catalogLabel,
+  findOccurrences, formatMinutes, formatSeconds, lookupDictionary,
+  mergeStats, normalizeCatalogUrl, readingMinutes, type ReadingStats,
+} from './reader-tools';
 import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
 import {
   anchoredPopoverLayout, chapterIndexAt, chapterRef, chapterStarts, humanRef, lineRef,
@@ -72,18 +80,47 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
   const [detail, setDetail] = useState<BookPackage | null>(null);
   const [perm, requestPerm] = useCameraPermissions();
   const [progress, setProgress] = useState<Record<string, number>>({});
-  const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
-  const [catalogError, setCatalogError] = useState('');
-  useEffect(() => { fetchCatalog(DEFAULT_CATALOG).then(setCatalog)
-    .catch(e => setCatalogError(e instanceof Error ? e.message : String(e))); }, []);
+  const [readSeconds, setReadSeconds] = useState<Record<string, number>>({});
+  // User-configurable catalogs: persisted URL list, each fetched
+  // independently (one bad catalog never blanks the others).
+  const [catalogUrls, setCatalogUrls] = useState<string[]>([]);
+  const [catalogSources, setCatalogSources] = useState<CatalogSource[]>([]);
+  const [catalogInput, setCatalogInput] = useState('');
+  const [catalogNotice, setCatalogNotice] = useState('');
+  const reloadCatalogs = useCallback((urls: string[]) => {
+    void fetchCatalogs(urls).then(setCatalogSources);
+  }, []);
+  useEffect(() => { void loadCatalogUrls().then(urls => {
+    setCatalogUrls(urls); reloadCatalogs(urls);
+  }); }, [reloadCatalogs]);
+  const addCatalog = () => {
+    const normalized = normalizeCatalogUrl(catalogInput);
+    if (!normalized) {
+      setCatalogNotice('That is not a catalog URL.'); return;
+    }
+    if (catalogUrls.includes(normalized)) {
+      setCatalogNotice('That catalog is already added.'); return;
+    }
+    const next = [...catalogUrls, normalized];
+    setCatalogUrls(next); setCatalogInput(''); setCatalogNotice('');
+    void saveCatalogUrls(next); reloadCatalogs(next);
+  };
+  const removeCatalog = (url: string) => {
+    const next = catalogUrls.filter(u => u !== url);
+    setCatalogUrls(next);
+    void saveCatalogUrls(next); reloadCatalogs(next);
+  };
   useEffect(() => { books.forEach(async b => {
     const p = await getJSON<{percent: number}>(key.progress(b.meta.slug), {percent: 0});
     setProgress(prev => ({...prev, [b.meta.slug]: p.percent}));
+    const st = await getJSON<ReadingStats>(key.stats(b.meta.slug), EMPTY_STATS);
+    setReadSeconds(prev => ({...prev, [b.meta.slug]: st.totalSeconds}));
   }); }, [books]);
   const pad = dims.width < 500 ? 20 : 32;
-  // Catalog shows only what isn't installed; edition subtitles live
-  // here (where variants must be told apart), not on the library page.
-  const available = catalog.filter(c => !books.some(b => b.meta.slug === c.slug));
+  // Catalogs show only what isn't installed; a book offered by two
+  // catalogs appears once (first catalog wins). Edition subtitles
+  // live here, not on the library page.
+  const offered = new Set<string>();
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)}>
@@ -146,6 +183,9 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
             <Text type="supporting" color="secondary">
               {`${Math.round(progress[detail.meta.slug])}% read`}</Text>
           </>}
+          {(readSeconds[detail.meta.slug] ?? 0) >= 60 &&
+            <Text type="supporting" color="secondary">
+              {`${formatSeconds(readSeconds[detail.meta.slug])} reading time`}</Text>}
           <HStack gap={2}>
             <Button label="Open" variant="primary"
               onPress={() => { const b = detail; setDetail(null); onOpen(b); }} />
@@ -166,31 +206,58 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
           <Heading level={3}>Add book</Heading>
           {!!notice && <Text type="supporting" color="secondary"
             maxFontSizeMultiplier={1.3}>{notice}</Text>}
-          {!!catalogError && <Text type="body" color="secondary">
-            {`Catalog unavailable: ${catalogError}`}</Text>}
-          {available.length === 0 && !catalogError
-            ? <EmptyState title="Everything in the catalog is installed" isCompact />
-            : available.map(c => (
-              <HStack key={c.slug} gap={3} vAlign="center">
+          {!!catalogNotice && <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>{catalogNotice}</Text>}
+          {catalogUrls.length === 0 &&
+            <EmptyState title="No catalogs" isCompact />}
+          {catalogSources.map(source => {
+            const entries = source.entries.filter(c =>
+              !books.some(b => b.meta.slug === c.slug)
+              && !offered.has(c.slug) && (offered.add(c.slug), true));
+            return (
+            <VStack key={source.url} gap={3}>
+              <HStack gap={2} vAlign="center">
                 <View style={{flex: 1, minWidth: 0}}>
-                  <VStack gap={0.5}>
-                    <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}
-                      maxLines={1}>{c.title}</Text>
-                    {!!c.subtitle && <Text type="supporting" color="secondary"
-                      maxFontSizeMultiplier={1.3} maxLines={2}>{c.subtitle}</Text>}
-                  </VStack>
+                  <Heading level={4}>{catalogLabel(source.url)}</Heading>
                 </View>
-                <View style={{width: 112, flexShrink: 0}}>
-                  <Button label="Install" variant="secondary"
-                    onPress={() => onInstall(c.url)} />
-                </View>
-              </HStack>))}
+                <Button label="Remove catalog" variant="destructive"
+                  icon="trash" size="sm"
+                  onPress={() => removeCatalog(source.url)} />
+              </HStack>
+              {!!source.error && <Text type="body" color="secondary">
+                {`Catalog unavailable: ${source.error}`}</Text>}
+              {!source.error && entries.length === 0 &&
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3}>
+                  Everything here is installed</Text>}
+              {entries.map(c => (
+                <HStack key={`${source.url}-${c.slug}`} gap={3} vAlign="center">
+                  <View style={{flex: 1, minWidth: 0}}>
+                    <VStack gap={0.5}>
+                      <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}
+                        maxLines={1}>{c.title}</Text>
+                      {!!c.subtitle && <Text type="supporting" color="secondary"
+                        maxFontSizeMultiplier={1.3} maxLines={2}>{c.subtitle}</Text>}
+                    </VStack>
+                  </View>
+                  <View style={{width: 112, flexShrink: 0}}>
+                    <Button label="Install" variant="secondary"
+                      onPress={() => onInstall(c.url)} />
+                  </View>
+                </HStack>))}
+            </VStack>);
+          })}
+          <VStack gap={2}>
+            <AstryxTextInput type="url" label="Catalog URL" isLabelHidden
+              placeholder="Catalog URL" value={catalogInput}
+              onChange={setCatalogInput} onEnter={addCatalog} />
+            <Button label="Add catalog" variant="secondary" icon="plus"
+              onPress={addCatalog} />
+          </VStack>
           <Divider />
           <VStack gap={2}>
-            <TextInput value={url} onChangeText={setUrl} autoCapitalize="none"
-              placeholder="Book URL" placeholderTextColor={tokens.color.textSecondary} accessibilityLabel="Book URL"
-              style={[styles.input, {color: tokens.color.textPrimary,
-                borderColor: tokens.color.border}]} />
+            <AstryxTextInput type="url" label="Book URL" isLabelHidden
+              placeholder="Book URL" value={url} onChange={setUrl} />
             <HStack gap={2}>
               <Button label="Install" variant="primary"
                 onPress={() => url.trim() && onInstall(url.trim())} />
@@ -214,7 +281,8 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
 }
 
 type Panel = 'none' | 'settings' | 'menu' | 'practice' | 'notes' |
-  'entities' | 'contents' | 'search' | 'bookmarks' | 'highlights';
+  'entities' | 'contents' | 'search' | 'bookmarks' | 'highlights' |
+  'dictionary' | 'stats';
 
 /** Trace pad: draw over a faint character (stroke practice). Custom —
  * Astryx has no drawing canvas. Points render as dots. */
@@ -300,6 +368,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [menuPassage, setMenuPassage] = useState<string | null>(null);
   const [themeChoice, setThemeChoice] = useState('auto');
   const [search, setSearch] = useState('');
+  const [lookup, setLookup] = useState('');
+  const [stats, setStats] = useState<ReadingStats>(EMPTY_STATS);
   const [drill, setDrill] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const anchorRef = useRef(0);
@@ -324,6 +394,46 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       setThemeChoice(choice);
       onTheme(choice === 'auto' ? bookTheme : choice);
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book]);
+  // Reading-time tracking: a session starts when the reader opens;
+  // elapsed time folds into persisted stats every 15s and on close.
+  // Furthest passage only moves forward (mergeStats).
+  const statsRef = useRef<ReadingStats>(EMPTY_STATS);
+  const furthestRef = useRef(0);
+  useEffect(() => {
+    let alive = true;
+    // Loaded-flag guard (build-11 validator NO-GO): until the stored
+    // stats resolve, statsRef is EMPTY_STATS — an interval/cleanup
+    // flush in that window would overwrite the persisted totals
+    // with near-zero. Flush is a no-op until loaded; a reader closed
+    // before load writes nothing (session uncounted, totals intact).
+    let statsLoaded = false;
+    let disposed = false;
+    let last = Date.now();
+    const flush = (newSession = false) => {
+      if (!statsLoaded) return;
+      const now = Date.now();
+      const add = (now - last) / 1000;
+      last = now;
+      statsRef.current = mergeStats(statsRef.current, add, now,
+        furthestRef.current, newSession);
+      if (alive) setStats(statsRef.current);
+      void setJSON(key.stats(book.meta.slug), statsRef.current);
+    };
+    void getJSON<ReadingStats>(key.stats(book.meta.slug), EMPTY_STATS)
+      .then(st => {
+        if (disposed) return; // closed before load: write nothing
+        statsRef.current = st;
+        furthestRef.current = Math.max(st.furthestIndex, anchorRef.current);
+        last = Date.now();
+        statsLoaded = true;
+        flush(true);
+      });
+    const timer = setInterval(() => flush(), 15000);
+    return () => {
+      alive = false; clearInterval(timer); flush(); disposed = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book]);
   const pickTheme = (slug: string) => {
@@ -354,7 +464,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     typeof settings.marginWidth === 'number' ? settings.marginWidth : 20));
   // Layout is automatic from available space — columns are not a setting.
   const layout = readerLayout(width, height, undefined,
-    {railInset: 76, headerHeight, footerHeight: 30, marginWidth});
+    {railInset: 76, headerHeight, footerHeight: 24, marginWidth});
   const pad = layout.pad;
   const sideBySide = layout.innerSideBySide;
   const spansFor = (pid: string) => book.spans.filter(sp => sp.passageId === pid);
@@ -382,7 +492,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     showEnglish: settings.showEnglish !== false,
     spanCount: spansFor(p.id).length,
     hasMargin: marginCount(lineRef(p.id)) > 0,
-    fontFactor: ['serif','songti'].includes(String(settings.font)) ? 1.08 : 1,
+    fontFactor: ['serif','songti'].includes(String(settings.font)) ? 1.12 : 1,
     marginHeight: marginHeightFor(lineRef(p.id)), lineSpacing,
   })), [merged, layout.columns, layout.columnWidth, layout.availableHeight,
     layout.innerSideBySide, textSize, fontScale, rawFontScale, lineSpacing,
@@ -420,6 +530,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const currentIndex = Math.max(0,
     merged.findIndex(p => p.id === currentRef));
   const currentChapter = chapterIndexAt(starts, currentIndex);
+  if (currentIndex > furthestRef.current) furthestRef.current = currentIndex;
   const chapterTitle = chapters[currentChapter]?.title ?? '';
   // Human ref for chrome/panels: Ch.N ¶n (chapter-local) on
   // multi-chapter books, plain ¶n otherwise; a stale ref whose
@@ -539,12 +650,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const railItems: {icon: string; label: string; panel: Panel}[] = [
     {icon: 'list', label: 'Contents', panel: 'contents' as Panel},
     {icon: 'search', label: 'Search', panel: 'search' as Panel},
+    {icon: 'fileText', label: 'Dictionary', panel: 'dictionary' as Panel},
     {icon: 'bookmark', label: 'Bookmarks', panel: 'bookmarks' as Panel},
     {icon: 'notebookText', label: 'Highlights', panel: 'highlights' as Panel},
     ...(book.meta.plugins ?? []).flatMap((pl): {icon: string; label: string; panel: Panel}[] => pl.rail
       ? [{icon: pl.rail.icon, label: pl.rail.label, panel: pl.rail.panel as Panel}] : []),
     ...(entities.length && !(book.meta.plugins ?? []).some(pl => pl.rail?.panel === 'entities')
       ? [{icon: 'users', label: 'Entity index', panel: 'entities' as Panel}] : []),
+    {icon: 'clock', label: 'Reading stats', panel: 'stats' as Panel},
     {icon: 'settings', label: 'Settings', panel: 'settings' as Panel},
   ].filter((item, i, arr) => arr.findIndex(x => x.panel === item.panel) === i);
   const demoPassage = merged[0];
@@ -552,6 +665,32 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     ? merged.filter(p => [p.zh, p.py, p.en].some(t => t?.toLowerCase().includes(search.toLowerCase())))
     : [];
   const searchResults = searchMatches.slice(0, 30);
+  // Dictionary beyond book spans: package vocab/entities first, then
+  // occurrences of any word in the text. No system-dictionary API
+  // exists in RN/Expo core — the panel says so, honestly.
+  const dictionary = useMemo(
+    () => buildDictionary(book.spans, entities), [book, entities]);
+  // Rank ALL matches, then cap for display (20 searching / 30
+  // browsing) so truncation is always labeled with the true total —
+  // lookupDictionary's default cap silently hid matches past 20
+  // (build-11 validator NO-GO).
+  const lookupMatches = lookup.trim()
+    ? lookupDictionary(lookup, dictionary, dictionary.length)
+    : dictionary;
+  const lookupEntries = lookupMatches.slice(0, lookup.trim() ? 20 : 30);
+  const lookupTotal = lookupMatches.length;
+  const occurrences = lookup.trim()
+    ? findOccurrences(lookup, merged) : {total: 0, shown: []};
+  // Time left from the current passage (chapter + whole book).
+  const chapterEnd = starts[currentChapter + 1] ?? merged.length;
+  const minutesLeftChapter = chapters.length > 1
+    ? readingMinutes(merged, currentIndex, chapterEnd) : null;
+  const minutesLeftBook = readingMinutes(merged, currentIndex);
+  const speechLang = (['auto', 'zh', 'en'].includes(String(settings.speechLang))
+    ? String(settings.speechLang) : 'auto') as 'auto' | 'zh' | 'en';
+  const speechRate = Math.min(1.5, Math.max(0.5,
+    typeof settings.speechRate === 'number' ? settings.speechRate : 1));
+  const speechQueue = buildSpeechQueue(merged, currentIndex, speechLang, 6);
   const toggleBookmark = (ref: string) => {
     const next = bookmarks.includes(ref)
       ? bookmarks.filter(b => b !== ref) : [...bookmarks, ref];
@@ -630,7 +769,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             </Center>
           </ScrollView>
         ) : (
-          <View style={{width, flex: 1, paddingTop: 16,
+          <View style={{width, flex: 1, paddingTop: 8,
             paddingLeft: Math.max(pad, (layout.contentWidth - layout.measure) / 2),
             paddingRight: layout.railInset}}>
             <View style={{width: layout.measure, flex: 1}}>
@@ -646,26 +785,35 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </View>
         )} />
 
-      {/* Glass segmented rail: Astryx GlassSurface, auto-height — it
-          hugs its buttons (build 7 stretched an opaque white View from
-          header to footer). maxHeight only caps pathological plugin
-          counts, scrolling inside the capsule. */}
+      {/* Glass segmented rail: Astryx GlassSurface capsule with an
+          explicit height from the item count (44dp glass buttons +
+          6dp gaps + 6dp padding) — it hugs its buttons exactly,
+          never stretches (build 7) and never depends on ScrollView
+          sizing inside an absolute capsule (build 10 white top
+          segment). The open panel's button is primary glass (accent
+          tint, same circle shape); isPressed is NOT used here — its
+          ToggleButton pressed fill layers an opaque white segment
+          over the glass circle. */}
       <GlassSurface cornerRadius="capsule"
-        style={[styles.rail, {top: headerHeight + 8,
-          maxHeight: Math.max(120, height - headerHeight - 46)}]}>
+        style={[styles.rail, {top: headerHeight + 8, width: 56,
+          height: Math.min(
+            railItems.length * 50 + 6,
+            Math.max(120, height - headerHeight - 40))}]}>
         <ScrollView showsVerticalScrollIndicator={false}
           contentContainerStyle={{gap: 6, alignItems: 'center'}}>
         {railItems.map(item => (
           <IconButton key={item.panel} icon={item.icon as never} label={item.label}
-            variant="secondary" surface="glass" size="sm"
-            isPressed={panel === item.panel}
+            accessibilityLabel={panel === item.panel
+              ? `${item.label}, open` : item.label}
+            variant={panel === item.panel ? 'primary' : 'secondary'}
+            surface="glass" size="sm"
             onPress={() => setPanel(panel === item.panel ? 'none' : item.panel)} />
         ))}
         </ScrollView>
       </GlassSurface>
       <View style={{paddingLeft: Math.max(pad, (layout.contentWidth - layout.measure) / 2),
         paddingRight: layout.railInset + Math.max(pad, (layout.contentWidth - layout.measure) / 2),
-        paddingBottom: 10, height: 30, justifyContent: 'center'}}>
+        paddingBottom: 4, height: 24, justifyContent: 'center'}}>
         <ProgressBar label="Reading progress" isLabelHidden value={percent} max={100} />
       </View>
       {/* Span card anchored to the tap (above/below, clamped, phi
@@ -691,6 +839,11 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 size="sm" onPress={() => setSpanAt(null)} />
             </HStack>
             {span && <SpanDetail span={span} />}
+            {span && (
+              <Button label="Look up" variant="secondary" icon="fileText"
+                onPress={() => {
+                  setLookup(span.text); setSpanAt(null); setPanel('dictionary');
+                }} />)}
             {plugins.has('character-practice') && span && (
               <Button label={practice.includes(span.text) ? 'Remove from practice' : 'Add to practice'}
                 variant="secondary" onPress={() => {
@@ -727,9 +880,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {entities.length > 0 &&
               <Button label="Entity index" variant="secondary" onPress={() => setPanel('entities')} />}
             {plugins.has('annotations') && (<>
-              <TextInput value={noteDraft} onChangeText={setNoteDraft}
-                placeholder="Annotation…" placeholderTextColor={tokens.color.textSecondary} accessibilityLabel="Annotation"
-                style={[styles.input, {color: tokens.color.textPrimary, borderColor: tokens.color.border}]} />
+              <AstryxTextInput label="Annotation" isLabelHidden
+                placeholder="Annotation…" value={noteDraft}
+                onChange={setNoteDraft} />
               <Button label="Save annotation" variant="primary" onPress={() => {
                 if (!menuPassage || !noteDraft.trim()) return;
                 const next = {...notes, [menuPassage]: noteDraft.trim()};
@@ -738,6 +891,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               }} />
               <Button label="Annotations" variant="secondary" onPress={() => setPanel('notes')} />
             </>)}
+            <Button label="Dictionary" variant="secondary" icon="fileText"
+              onPress={() => setPanel('dictionary')} />
             <Button label="Settings" variant="secondary" onPress={() => setPanel('settings')} />
             <Button label="Cancel" variant="secondary" onPress={() => { setPanel('none'); setMenuPassage(null); }} />
           </VStack>)}
@@ -809,6 +964,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 otherwise sit below the whole chapter list. */}
             <Button label="Bookmarks" variant="secondary" onPress={() => setPanel('bookmarks')} />
             <Button label="Highlights" variant="secondary" onPress={() => setPanel('highlights')} />
+            <Button label="Dictionary" variant="secondary" onPress={() => setPanel('dictionary')} />
+            <Button label="Reading stats" variant="secondary" onPress={() => setPanel('stats')} />
             {plugins.has('annotations') &&
               <Button label="Annotations" variant="secondary" onPress={() => setPanel('notes')} />}
             {entities.length > 0 &&
@@ -840,9 +997,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </VStack>)}
         {panel === 'search' && (
           <VStack gap={3}><Heading level={3}>Search</Heading>
-            <TextInput value={search} onChangeText={setSearch} autoCapitalize="none"
-              placeholder="Search this book" placeholderTextColor={tokens.color.textSecondary} accessibilityLabel="Search this book"
-              style={[styles.input, {color: tokens.color.textPrimary, borderColor: tokens.color.border}]} />
+            <SearchInput label="Search this book" placeholder="Search this book"
+              value={search} onChange={setSearch} hasCancel={false} />
             {!!search.trim() && searchResults.length === 0 && <EmptyState title="No results" isCompact />}
             {searchMatches.length > 0 && (
               <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
@@ -927,6 +1083,100 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                       onPress={() => toggleHighlight(ref)} />
                   </HStack>
                 </VStack></Card>))}
+          </VStack>)}
+        {panel === 'dictionary' && (
+          <VStack gap={3}><Heading level={3}>Dictionary</Heading>
+            <SearchInput label="Look up a word" placeholder="Look up a word"
+              value={lookup} onChange={setLookup} hasCancel={false} />
+            <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
+              {dictionary.length > 0
+                ? `${dictionary.length} entries in this book · system dictionary isn't available in this build`
+                : `Words in this book · system dictionary isn't available in this build`}
+            </Text>
+            {lookup.trim() && lookupEntries.length === 0 &&
+              occurrences.total === 0 &&
+              <EmptyState title="Not in this book" isCompact />}
+            {lookupEntries.map(e => (
+              <Card key={`${e.text}-${e.kind}`} padding={3}>
+                <SpanDetail span={{passageId: '', kind: e.kind,
+                  text: e.text, detail: e.detail}} />
+              </Card>))}
+            {lookupTotal > lookupEntries.length &&
+              <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
+                {`Showing ${lookupEntries.length} of ${lookupTotal} entries`}
+              </Text>}
+            {occurrences.total > 0 && <>
+              <Heading level={4}>
+                {`In this book · ${occurrences.total} passage${occurrences.total === 1 ? '' : 's'}`}
+              </Heading>
+              {occurrences.shown.map(o => (
+                <Pressable key={o.id} accessibilityLabel={displayRef(o.id)}
+                  onPress={() => {
+                    goToPassage(o.index); setMenuPassage(o.id); setPanel('none');
+                  }}>
+                  <Card padding={3}><VStack gap={1}>
+                    <Badge label={displayRef(o.id)} variant="neutral" />
+                    <Text type="body">{o.snippet}</Text>
+                  </VStack></Card>
+                </Pressable>))}
+              {occurrences.total > occurrences.shown.length &&
+                <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
+                  {`Showing ${occurrences.shown.length} of ${occurrences.total} passages`}
+                </Text>}
+            </>}
+          </VStack>)}
+        {panel === 'stats' && (
+          <VStack gap={4}><Heading level={3}>Reading stats</Heading>
+            <ProgressBar label="Reading progress" isLabelHidden
+              value={percent} max={100} />
+            <MetadataList>
+              <MetadataListItem label="Progress">
+                {`${percent}% · ${displayRef(currentRef)} of ${merged.length} passages`}
+              </MetadataListItem>
+              {minutesLeftChapter !== null &&
+                <MetadataListItem label="Left in chapter">
+                  {formatMinutes(minutesLeftChapter)}
+                </MetadataListItem>}
+              <MetadataListItem label="Left in book">
+                {formatMinutes(minutesLeftBook)}
+              </MetadataListItem>
+              <MetadataListItem label="Today">
+                {formatSeconds(stats.todaySeconds)}
+              </MetadataListItem>
+              <MetadataListItem label="Total reading time">
+                {formatSeconds(stats.totalSeconds)}
+              </MetadataListItem>
+              <MetadataListItem label="Sessions">
+                {String(stats.sessions)}
+              </MetadataListItem>
+            </MetadataList>
+            <Divider />
+            <Heading level={4}>Read aloud</Heading>
+            <SegmentedControl label="Language" layout="fill" value={speechLang}
+              onChange={(v: string) => update('speechLang', v)}>
+              <SegmentedControlItem value="auto" label="Auto" />
+              <SegmentedControlItem value="zh" label="中文" />
+              <SegmentedControlItem value="en" label="English" />
+            </SegmentedControl>
+            <Slider label="Rate" min={0.5} max={1.5} step={0.1}
+              value={speechRate} valueDisplay="text"
+              valueText={`${speechRate.toFixed(1)}×`}
+              onChange={(v: number) =>
+                update('speechRate', Math.round(v * 10) / 10)} />
+            <Card padding={3}><VStack gap={2}>
+              <Badge label="Not in this build" variant="warning" />
+              <Text type="body" color="secondary">
+                {`Speech isn't in this build yet — no speech engine ships with the app. This is the queue it will read, from ${displayRef(currentRef)}.`}
+              </Text>
+            </VStack></Card>
+            {speechQueue.map((c, i) => (
+              <Card key={`${c.id}-${i}`} padding={3}><VStack gap={1}>
+                <HStack gap={2} vAlign="center">
+                  <Badge label={displayRef(c.id)} variant="neutral" />
+                  <Badge label={c.language} variant="info" />
+                </HStack>
+                <Text type="body">{c.text}</Text>
+              </VStack></Card>))}
           </VStack>)}
         {panel === 'practice' && (
           <VStack gap={3}><Heading level={3}>Practice</Heading>
@@ -1073,7 +1323,6 @@ const styles = StyleSheet.create({
   bookMenu: {position: 'absolute', top: 6, right: 6},
   addSlot: {width: '100%', height: '100%', borderRadius: 8, borderWidth: 1.5,
     borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center'},
-  input: {borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 15},
   row: {flexDirection: 'row', gap: 20},
   col: {flex: 1},
   demo: {borderWidth: 1, borderRadius: 12, padding: 14, gap: 6},

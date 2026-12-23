@@ -58,3 +58,15 @@ checklist; record pass/fail + evidence per item, don't wave through.
       export share sheet markdown (¶ refs, no raw IDs), line-spacing
       85/130% + margins 12/40pt re-paginate with place kept, no cutoff
       at extremes (validate.py automated for math/export)
+- [ ] Build-11 candidate: Alice duo/folded columns fill ~85-90%
+      actual (not ~60%), progress footer not stranded at bottom,
+      rail selected segment is accent glass circle (no white
+      segment), rail capsule hugs buttons; dictionary lookup exact/
+      phrase/entity/any-word occurrences + jump, system-dictionary
+      absence labeled; add/remove catalog (incl. default), bad
+      catalog error isolated, install from user catalog, duplicate
+      slug offered once; stats time-left chapter/book, today/total
+      accumulate across sessions; read-aloud queue preview +
+      language/rate persist, no audio claimed (validate.py
+      automated for actual-fill sim, dictionary/catalog/stats/
+      speech-queue units; NO-GO round 1: discrete CJK cells + inner −14, actual-fill border/gap accurate incl. folded sanguo 14/24, dictionary Showing-X-of-Y searching+browsing, stats loaded-flag guard; NO-GO round 2: greedy Latin word-wrap estimateLines + Alice/TK folded margin-40 20/24pt actual-fill cells overflow 0, median ≥0.84; NO-GO round 3: short-height 852×393 landscape avail ~281 trilingual 24pt overflow 0 TK+sanguo (split when availableHeight>minChunk, not two min chunks; iterative + 512-chunk cap; median exempt there by min-chunk quantization, overflow zero-tolerance))

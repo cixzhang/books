@@ -20,7 +20,7 @@ app = open(os.path.join(NATIVE, 'src/App.tsx')).read()
 check('no BUNDLED import', 'BUNDLED' not in app and 'bundled' not in app.split('install-only')[0][-200:])
 
 # 2. Astryx usage
-for comp in ['Grid', 'Layout', 'Slider', 'Switch', 'SegmentedControl', 'BottomSheet', 'Card', 'Badge', 'AppHeader', 'EmptyState', 'Citation', 'IconButton', 'ProgressBar', 'Selector', 'List', 'ListItem']:
+for comp in ['Grid', 'Layout', 'Slider', 'Switch', 'SegmentedControl', 'BottomSheet', 'Card', 'Badge', 'AppHeader', 'EmptyState', 'Citation', 'IconButton', 'ProgressBar', 'Selector', 'List', 'ListItem', 'SearchInput', 'MetadataList', 'MetadataListItem', 'AstryxTextInput']:
     check(f'Astryx {comp} used', bool(re.search(rf'\b{comp}\b', app)))
 
 # 3. No hardcoded colors outside theme defs (src/themes.ts palettes)
@@ -73,7 +73,7 @@ check('no stray Up to date notice', 'Up to date' not in app)
 check('library minimalist: add slot, no Remove/progress/subtitle on page',
       'addSlot' in app and 'Add book' in app
       and app.count('label="Remove"') == 3)  # detail sheet + bookmarks + highlights panels
-check('catalog excludes installed', 'available = catalog.filter' in app)
+check('catalog excludes installed', '!books.some(b => b.meta.slug === c.slug)' in app and 'offered.has(c.slug)' in app)
 check('install button fixed width, text flexes', 'width: 112' in app and 'minWidth: 0' in app)
 check('book corner ... menu', 'moreHorizontal' in app and 'bookMenu' in app)
 check('bookmark add current', 'Bookmark ${displayRef(currentRef)}' in app)
@@ -244,19 +244,88 @@ check('span card anchored to tap (Popover cannot nest in Text)',
       and 'nativeEvent.pageX' in app and 'openSpan(mark, e)' in app
       and "alignSelf: 'center'" not in app.split('Span card anchored')[1][:900])
 
+# 4h. Build 11: dictionary / user catalogs / stats+TTS-partial /
+# Alice actual-fill + rail segment (Cindy build-10 screenshot).
+tools = open(os.path.join(NATIVE, 'src/reader-tools.ts')).read()
+check('dictionary panel discoverable (rail + contents + menu + span card)',
+      "label: 'Dictionary', panel: 'dictionary'" in app
+      and app.count('label="Dictionary"') >= 2
+      and 'label="Look up"' in app)
+check('dictionary beyond spans (vocab/entities + occurrences)',
+      'buildDictionary(book.spans, entities)' in app
+      and 'findOccurrences(lookup, merged)' in app
+      and 'lookupDictionary(lookup, dictionary, dictionary.length)' in app)
+check('system dictionary absence stated, not faked',
+      "system dictionary isn't available in this build" in app
+      and 'UIReferenceLibrary' in tools)
+check('user catalogs persisted add/remove, install from any',
+      'books.catalogs.v1' in store and 'loadCatalogUrls' in app
+      and 'saveCatalogUrls' in app and 'label="Add catalog"' in app
+      and 'label="Remove catalog"' in app
+      and 'fetchCatalogs(urls)' in app
+      and 'onInstall(c.url)' in app)
+check('catalog errors isolated per source',
+      'Catalog unavailable: ${source.error}' in app
+      and 'fetchCatalogs' in store)
+check('reading stats persisted + time-left chapter/book',
+      'books.stats.' in store and 'mergeStats' in app
+      and 'Left in chapter' in app and 'Left in book' in app
+      and 'readingMinutes(merged, currentIndex' in app)
+check('TTS honest partial (queue preview, no speech claim, no new dep)',
+      "Speech isn't in this build yet" in app
+      and 'buildSpeechQueue(merged, currentIndex, speechLang' in app
+      and 'expo-speech' not in open(os.path.join(NATIVE, 'package.json')).read())
+check('rail selected = primary glass, no pressed white segment',
+      "variant={panel === item.panel ? 'primary' : 'secondary'}" in app
+      and 'isPressed={panel === item.panel}' not in app
+      and 'railItems.length * 50 + 6' in app)
+check('chrome subtraction reduced (footer 24, breathing 8+8)',
+      'footerHeight: 24' in app and 'height - header - footer - 16' in pag
+      and 'paddingTop: 8' in app)
+check('fill-split threshold 10% + shrink-retry, per-script safety',
+      'availableHeight * 0.10' in pag and 'frac *= 0.82' in pag
+      and '1.65 * ls * 1.06' in pag and '1.45 * ls * 1.06' in pag
+      and '1.6 * ls * 1.08' in pag)
+# Build-11 validator NO-GO rounds: discrete CJK cells (continuous
+# model credited fractional glyphs/line), greedy Latin word-wrap
+# (continuous model ignored line-end waste: Alice/TK folded 24pt
+# margin 40 overflowed 9/19 + 5/63 columns), border in inner
+# width, dictionary search truncation labeled, stats flush
+# loaded-guarded.
+check('greedy wrap all scripts + inner -14 (border+padding)',
+      'Greedy word-wrap for EVERY script' in pag
+      and 'columnWidth - 14' in pag and 'columnWidth - 12' not in pag)
+check('dictionary truncation labeled searching + browsing',
+      'Showing ${lookupEntries.length} of ${lookupTotal} entries' in app
+      and 'lookupDictionary(lookup, dictionary, dictionary.length)' in app)
+check('stats flush loaded-flag guard (no EMPTY_STATS clobber)',
+      'let statsLoaded = false' in app and 'if (!statsLoaded) return' in app
+      and 'statsLoaded = true' in app and 'if (disposed) return' in app)
+# Build-11 validator NO-GO round 3: short-height (852x393 landscape,
+# availableHeight ~281) trilingual 24pt passages stayed unsplit
+# because splitPassage demanded room for two min chunks
+# (2 x ~148 = 296 > 281), overflowing most columns. Split whenever
+# one min chunk fits; iterative stack + chunk cap bound the split.
+check('split when one min chunk fits + chunk cap (NO-GO round 3)',
+      'layout.availableHeight <= minChunk' in pag
+      and 'minChunk * 2' not in pag
+      and 'MAX_SPLIT_CHUNKS = 512' in pag
+      and 'stack.push(tail, head)' in pag)
+check('build 11', _appjson['expo']['ios']['buildNumber'] == '11')
+
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
 check('ledger statuses present', all(w in led for w in ['done', 'partial', 'missing']))
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
     if r.returncode == 0:
         script = r'''
-const {paginate, readerLayout, typeSizes, estimatePassageHeight, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout} = require(process.argv[1] + '/paginate.js');
+const {paginate, readerLayout, typeSizes, estimatePassageHeight, estimateLines, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout, splitPassage, MAX_SPLIT_CHUNKS} = require(process.argv[1] + '/paginate.js');
 const fs = require('fs');
 const books = {};
 for (const slug of ['alice','three-kingdoms','sanguo']) {
@@ -326,13 +395,54 @@ const layout = readerLayout(912,669,'',{railInset:76,headerHeight:64,footerHeigh
 const n = ts => paginate(books['three-kingdoms'], layout, typeSizes(ts),
   () => ({showPinyin:true,showEnglish:true,spanCount:0,hasMargin:false})).length;
 if (!(n(24) > n(14))) { console.log('FAIL text-size reflow', n(14), n(24)); fail++; }
-// Boundary regression: AX margin floor near availableHeight must not crash
+// Boundary regression: AX margin floor near availableHeight must not
+// crash or explode. Round 3: availableHeight 193 > minChunk ~178 at
+// 30pt, so these now SPLIT into 1-line-per-layer chunks (2113
+// spreads for 31 passages) instead of staying whole — bounded by
+// MAX_SPLIT_CHUNKS per passage, text preserved, no crash. The old
+// <=200 bound encoded the two-min-chunk guard that overflowed
+// short-height columns; it is replaced by the per-passage cap.
 try {
   const l2 = {...readerLayout(393,309,'',{railInset:76,headerHeight:64,footerHeight:30}), availableHeight:193};
-  const sp2 = paginate(books['sanguo'].slice(0, 31), l2, typeSizes(30),
-    () => ({showPinyin:true,showEnglish:true,spanCount:0,hasMargin:true,marginHeight:174}));
-  if (sp2.length > 200) { console.log('FAIL split boundary chunk explosion', sp2.length); fail++; }
+  const opts2 = {showPinyin:true,showEnglish:true,spanCount:0,hasMargin:true,marginHeight:174};
+  const sp2 = paginate(books['sanguo'].slice(0, 31), l2, typeSizes(30), () => opts2);
+  const perPassage = books['sanguo'].slice(0, 31).map(p =>
+    splitPassage({...p}, l2, typeSizes(30), opts2).length);
+  if (Math.max(...perPassage) > MAX_SPLIT_CHUNKS) {
+    console.log('FAIL split boundary chunk cap', Math.max(...perPassage)); fail++; }
+  if (sp2.length > 31 * MAX_SPLIT_CHUNKS) {
+    console.log('FAIL split boundary chunk explosion', sp2.length); fail++; }
+  console.log('INFO split boundary spreads', sp2.length,
+    'max chunks/passage', Math.max(...perPassage));
 } catch (e) { console.log('FAIL split boundary crash', e.message); fail++; }
+// splitPassage guard + explosion cap (NO-GO round 3): at/below
+// minChunk a passage stays whole (column scrolls); just above it
+// splits into chunks that each fit; a pathological passage is
+// capped at MAX_SPLIT_CHUNKS with text preserved, no recursion.
+{
+  const base = readerLayout(852, 393, '', {railInset: 76, headerHeight: 72, footerHeight: 24});
+  const opts = {showPinyin: true, showEnglish: true, spanCount: 0, hasMargin: false};
+  // zh-only 24pt minChunk = 24*1.65*1.06 + 30 = 71.976
+  const minChunk = 24 * 1.65 * 1.06 + 30;
+  const whole = splitPassage({id: 'x-p001', zh: '字'.repeat(500)},
+    {...base, availableHeight: minChunk}, typeSizes(24), opts);
+  if (whole.length !== 1) {
+    console.log('FAIL split at minChunk should stay whole', whole.length); fail++; }
+  const justAbove = splitPassage({id: 'x-p001', zh: '字'.repeat(500)},
+    {...base, availableHeight: minChunk + 1}, typeSizes(24), opts);
+  if (!(justAbove.length > 1 && justAbove.every(c =>
+      estimatePassageHeight(c, {...base, availableHeight: minChunk + 1},
+        typeSizes(24), opts) <= minChunk + 1) &&
+      justAbove.map(c => c.zh).join('') === '字'.repeat(500))) {
+    console.log('FAIL split just above minChunk', justAbove.length); fail++; }
+  const huge = splitPassage({id: 'x-p001', zh: '字'.repeat(200000)},
+    {...base, availableHeight: minChunk + 1}, typeSizes(24), opts);
+  if (!(huge.length <= MAX_SPLIT_CHUNKS &&
+      huge.map(c => c.zh).join('').length === 200000)) {
+    console.log('FAIL split chunk cap', huge.length); fail++; }
+  console.log('INFO split guard minChunk', minChunk.toFixed(1),
+    'just-above chunks', justAbove.length, 'huge capped at', huge.length);
+}
 // Spacing/margins extremes: never overflow, geometry holds, re-flow
 for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
   for (const ts of [14,24]) for (const ls of [0.85,1.3])
@@ -467,6 +577,208 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
   const empty = buildMarkdownExport({title:'Alice',passages:ps,highlights:[],notes:{},bookmarks:[]});
   if (!empty.includes('No highlights')) { console.log('FAIL export empty'); fail++; }
   console.log('INFO export sample bytes', md.length);
+}
+// Build 11 reader-tools: dictionary / catalogs / stats / speech /
+// reading-time, on the real book packages.
+{
+  const rt = require(process.argv[1] + '/reader-tools.js');
+  const tk = JSON.parse(fs.readFileSync(process.argv[2] + '/three-kingdoms/passages.json'));
+  const aliceEnt = JSON.parse(fs.readFileSync(process.argv[2] + '/alice/views/entity-index.json')).entities;
+  const dict = rt.buildDictionary(tk.spans, aliceEnt);
+  if (!(dict.length >= 30)) { console.log('FAIL dict size', dict.length); fail++; }
+  const exact = rt.lookupDictionary('英雄', dict);
+  if (!(exact.length && exact[0].text === '英雄')) { console.log('FAIL dict exact zh', JSON.stringify(exact[0])); fail++; }
+  const inPhrase = rt.lookupDictionary('浪花淘尽英雄', dict);
+  if (!(inPhrase.some(e => e.text === '英雄'))) { console.log('FAIL dict headword-in-phrase'); fail++; }
+  const ent = rt.lookupDictionary('alice', dict);
+  if (!(ent.length && ent[0].source === 'entity')) { console.log('FAIL dict entity', JSON.stringify(ent[0])); fail++; }
+  const occ = rt.findOccurrences('rabbit', books['alice']);
+  if (!(occ.total >= 2 && occ.shown[0].snippet.toLowerCase().includes('rabbit'))) {
+    console.log('FAIL occurrences beyond spans', occ.total); fail++; }
+  const occZh = rt.findOccurrences('英雄', books['sanguo'], 5);
+  if (!(occZh.total > 20 && occZh.shown.length === 5)) {
+    console.log('FAIL occurrences zh cap', occZh.total, occZh.shown.length); fail++; }
+  if (rt.findOccurrences('zzzznope', books['alice']).total !== 0) {
+    console.log('FAIL occurrences none'); fail++; }
+  // Catalog URL normalization
+  const cases = [
+    ['example.com/books', 'https://example.com/books/library.json'],
+    ['https://example.com/books/', 'https://example.com/books/library.json'],
+    ['https://example.com/lib.json', 'https://example.com/lib.json'],
+    ['http://localhost:8080/x', 'http://localhost:8080/x/library.json'],
+    ['not a url', null], ['', null], ['https://nodot/x', null],
+  ];
+  for (const [inp, want] of cases)
+    if (rt.normalizeCatalogUrl(inp) !== want) {
+      console.log('FAIL catalog normalize', inp, rt.normalizeCatalogUrl(inp), want); fail++; }
+  if (rt.dedupeCatalogUrls(['example.com/a', 'https://example.com/a/', 'example.com/b']).length !== 2) {
+    console.log('FAIL catalog dedupe'); fail++; }
+  if (rt.catalogLabel('https://example.com/books/library.json') !== 'example.com/books') {
+    console.log('FAIL catalog label', rt.catalogLabel('https://example.com/books/library.json')); fail++; }
+  // Stats merge: today resets, furthest forward-only, sessions count
+  const day1 = new Date(2026, 11, 23, 10).getTime();
+  const day2 = new Date(2026, 11, 24, 10).getTime();
+  let st = rt.mergeStats(rt.EMPTY_STATS, 600, day1, 40, true);
+  st = rt.mergeStats(st, 300, day1 + 3600000, 30);
+  if (!(st.totalSeconds === 900 && st.todaySeconds === 900 &&
+        st.sessions === 1 && st.furthestIndex === 40)) {
+    console.log('FAIL stats same-day', JSON.stringify(st)); fail++; }
+  st = rt.mergeStats(st, 120, day2, 55, true);
+  if (!(st.todaySeconds === 120 && st.totalSeconds === 1020 &&
+        st.sessions === 2 && st.furthestIndex === 55)) {
+    console.log('FAIL stats next-day', JSON.stringify(st)); fail++; }
+  // Reading time: bilingual not double-counted, monotonic from index
+  const tkAll = rt.readingMinutes(books['three-kingdoms'], 0);
+  const tkHalf = rt.readingMinutes(books['three-kingdoms'], 37);
+  const aliceAll = rt.readingMinutes(books['alice'], 0);
+  if (!(tkAll > tkHalf && tkHalf > 0 && aliceAll > 2 && aliceAll < 60)) {
+    console.log('FAIL reading minutes', tkAll, tkHalf, aliceAll); fail++; }
+  if (!(rt.formatMinutes(0.4) === 'under a minute' &&
+        rt.formatMinutes(45) === '45 min' &&
+        rt.formatMinutes(125) === '2 h 5 min')) {
+    console.log('FAIL formatMinutes'); fail++; }
+  // Speech queue: chunk cap, language fallback past sanguo Ch.1 en
+  const q = rt.buildSpeechQueue(books['sanguo'], 100, 'en', 6);
+  if (!(q.length === 6 && q.every(c => c.text.length <= 180) &&
+        q[0].language === 'zh-CN' && q[0].index >= 100)) {
+    console.log('FAIL speech queue fallback', JSON.stringify(q[0])); fail++; }
+  const qEn = rt.buildSpeechQueue(books['alice'], 0, 'auto', 4);
+  if (!(qEn.length === 4 && qEn.every(c => c.language === 'en-US'))) {
+    console.log('FAIL speech queue en'); fail++; }
+  console.log('INFO dict entries', dict.length, 'rabbit passages', occ.total,
+    'alice minutes', aliceAll.toFixed(1), 'tk minutes', tkAll.toFixed(1));
+}
+// Discrete CJK cells (validator NO-GO round 1): 263dp at 24pt
+// fits floor(263/24)=10 glyphs/line — 11 glyphs must be 2 lines
+// (the continuous model said 1), 20 glyphs 2, 21 glyphs 3.
+{
+  const cases = [[10, 1], [11, 2], [20, 2], [21, 3]];
+  for (const [n, want] of cases) {
+    const got = estimateLines('字'.repeat(n), 24, 263);
+    if (got !== want) {
+      console.log('FAIL discrete CJK lines', n, got, 'want', want); fail++; }
+  }
+  if (estimateLines('字'.repeat(15), 17, 263) !== 1 ||
+      estimateLines('字'.repeat(16), 17, 263) !== 2) {
+    console.log('FAIL discrete CJK 17pt'); fail++; }
+  console.log('INFO discrete CJK 24pt/263dp glyphs-per-line',
+    Math.floor(263 / 24));
+}
+// Greedy Latin word-wrap (validator NO-GO round 2): words don't
+// split, so line-end waste counts. 'aaaa bbbb cccc' at 10pt in
+// 40dp (4em/line): each word+space is 2.28em, two never share a
+// line -> 3 lines (continuous model said ceil(6.56/4)=2). Same
+// shape at 50dp with 6-char words. A word wider than the line
+// still breaks mid-word; explicit breaks still start new lines.
+{
+  if (estimateLines('aaaa bbbb cccc', 10, 40) !== 3 ||
+      estimateLines('aaaaaa bbbbbb cccccc', 10, 50) !== 3) {
+    console.log('FAIL greedy Latin wrap',
+      estimateLines('aaaa bbbb cccc', 10, 40),
+      estimateLines('aaaaaa bbbbbb cccccc', 10, 50)); fail++; }
+  if (estimateLines('a'.repeat(20), 10, 40) !== 3 ||
+      estimateLines('aaaa\nbbbb', 10, 40) !== 2 ||
+      estimateLines('', 17, 263) !== 0) {
+    console.log('FAIL greedy Latin edges'); fail++; }
+  console.log('INFO greedy Latin aaaa-bbbb-cccc lines',
+    estimateLines('aaaa bbbb cccc', 10, 40));
+}
+// Actual-fill simulation (build 11, Cindy Alice screenshot): model
+// rendered height independently of the estimator — greedy word/char
+// wrap at measured font widths (typical Latin = estimator table
+// x1.01, i.e. ~0.462em/char on Alice; CJK exact discrete cells) —
+// and assert columns actually fill 85-90%+ without overflowing.
+// Estimator-only fill reported 0.94 while actual columns ended
+// ~60-75%. Geometry is border/gap accurate (validator NO-GO):
+// text width = columnWidth - 14 (border 1+1, padding 6+6),
+// passage height = body + 14, VStack gap 16 BETWEEN passages only
+// (no trailing gap after the last). Folded sanguo runs the full
+// 14/17/20/24 size range — discrete-cell loss peaks at 24pt
+// folded (~10 glyphs/line), where the continuous model lied most.
+// Alice + three-kingdoms folded margin-40 (validator NO-GO
+// round 2): narrowest Latin measure (inner 223dp) at 20/24pt,
+// where continuous Latin undercounted lines 12-19% and columns
+// overflowed 9/19 (Alice 24pt, median actual 1.01) + 5/63 (TK).
+{
+  const {textUnits} = require(process.argv[1] + '/paginate.js');
+  const actualLines = (text, fs_, w, factor) => {
+    if (!text) return 0;
+    const tokens = text.match(/[\u2e80-\uffff]|[^\s\u2e80-\uffff]+\s*/g) || [];
+    let lines = 1, cur = 0;
+    for (const t of tokens) {
+      const tw = textUnits(t) * factor * fs_;
+      if (cur > 0 && cur + tw > w) { lines++; cur = tw; } else cur += tw;
+      while (cur > w) { lines++; cur -= w; }
+    }
+    return lines;
+  };
+  const actualHeight = (p, layout, sizes, factor) => {
+    const inner = layout.columnWidth - 14; // border 1+1 + padding 6+6
+    const w = layout.innerSideBySide && p.zh && p.en ? (inner - 20) / 2 : inner;
+    const zh = p.zh ? actualLines(p.zh, sizes.zh, w, 1) * sizes.zh * 1.65 : 0;
+    const py = p.py ? actualLines(p.py, sizes.py, w, factor) * sizes.py * 1.45 + 4 : 0;
+    const en = p.en ? actualLines(p.en, sizes.en, w, factor) * sizes.en * 1.6 : 0;
+    return (layout.innerSideBySide && p.zh && p.en
+      ? Math.max(zh + py, en) : zh + py + en) + 14; // border+padding
+  };
+  for (const [slug, w, h, label, sizes, mw] of [
+      ['alice', 912, 669, 'duo', [17, 20], undefined],
+      ['alice', 393, 852, 'folded', [17, 20], undefined],
+      ['alice', 393, 852, 'folded-m40', [20, 24], 40],
+      ['three-kingdoms', 912, 669, 'duo', [17, 20], undefined],
+      ['three-kingdoms', 393, 852, 'folded-m40', [20, 24], 40],
+      ['sanguo', 912, 669, 'duo', [17, 20], undefined],
+      ['sanguo', 393, 852, 'folded', [14, 17, 20, 24], undefined],
+      // Short-height landscape (NO-GO round 3): 852x393, header 72 +
+      // footer 24 + breathing 16 => availableHeight 281, 2 columns.
+      // Trilingual 24pt minChunk ~148: the old two-min-chunk guard
+      // (296 > 281) left TK passages unsplit (61/74 columns actually
+      // overflowing) and sanguo Ch.1 too (30 columns). Zero actual
+      // overflow is the gate here; median fill is exempt (below)
+      // because a 148dp min chunk quantizes a 281dp column to a
+      // single chunk — fill cannot reach the tall-column median.
+      ['three-kingdoms', 852, 393, 'short-852x393', [24], undefined],
+      ['sanguo', 852, 393, 'short-852x393', [24], undefined]]) {
+    for (const ts of sizes) {
+      const layout = readerLayout(w, h, '',
+        {railInset: 76, headerHeight: 72, footerHeight: 24, marginWidth: mw});
+      const spreads = paginate(books[slug], layout, typeSizes(ts),
+        () => ({showPinyin: true, showEnglish: true, spanCount: 0, hasMargin: false}));
+      const fills = []; let over = 0, cols = 0;
+      spreads.forEach((sp, si) => sp.columns.forEach(col => {
+        cols++;
+        // VStack gap={4} = 16dp between passages, none trailing.
+        const used = col.reduce((n, p) =>
+          n + actualHeight(p, layout, typeSizes(ts), 1.01), 0)
+          + 16 * Math.max(0, col.length - 1);
+        if (used > layout.availableHeight + 1) over++;
+        if (si < spreads.length - 1 && col.length)
+          fills.push(used / layout.availableHeight);
+      }));
+      fills.sort((a, b) => a - b);
+      const med = fills[Math.floor(fills.length / 2)];
+      const p10 = fills[Math.floor(fills.length / 10)];
+      console.log('INFO actual-fill', slug, label, ts,
+        'avail', Math.round(layout.availableHeight),
+        'median', med.toFixed(2), 'p10', p10.toFixed(2),
+        'overflow', over + '/' + cols);
+      if (label === 'short-852x393' &&
+          !(layout.availableHeight >= 275 && layout.availableHeight <= 290 &&
+            layout.columns === 2)) {
+        console.log('FAIL short-height geometry', slug,
+          layout.availableHeight, layout.columns); fail++; }
+      // Median gate exempt at short height (see table comment):
+      // min-chunk quantization caps fill there; overflow stays
+      // zero-tolerance in every cell including short-852x393.
+      if (label !== 'short-852x393' && !(med >= 0.84)) {
+        console.log('FAIL actual underfill', slug, label, ts, med.toFixed(2)); fail++; }
+      // Zero tolerance (round 2): every cell currently renders
+      // overflow-free; the old <=2-or-3% allowance would have
+      // waved through the folded-m40 Latin regression in part.
+      if (over !== 0) {
+        console.log('FAIL actual overflow', slug, label, ts, over, cols); fail++; }
+    }
+  }
 }
 console.log(fail ? 'PAGINATION FAILURES ' + fail : 'PAGINATION OK');
 process.exit(fail ? 1 : 0);
