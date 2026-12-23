@@ -1,0 +1,461 @@
+// Shape guards for untrusted package/catalog JSON (build 12
+// NO-GO round 5). library.json, meta.json, passages.json, and
+// views/*.json are fetched from catalogs/packages the user points
+// at, so every value read out of them is checked before use —
+// the same rule OPDS 2.0 got in round 4, applied to the package
+// formats that still cast `any` and dereferenced. Null/non-object
+// roots and structurally wrong core fields fail with a named
+// error; malformed optional fields and entries are dropped or
+// defaulted so valid content still installs; counts and text
+// sizes are capped (package passages get the same bounds EPUB
+// import already had — the folder-package path bypassed them).
+// Pure module: validate.py compiles and fixture-checks it.
+import {MAX_PASSAGES, MAX_PASSAGE_CHARS} from './epub';
+import {MAX_CATALOG_ENTRIES} from './download';
+import type {
+  BookMeta, Passage, PluginDef, SettingDef, Span, ViewPackage,
+} from './types';
+
+export const MAX_PACKAGE_PASSAGES = MAX_PASSAGES;
+export const MAX_PACKAGE_PASSAGE_CHARS = MAX_PASSAGE_CHARS;
+// One passage field: EPUB import splits blocks at 1500 chars and
+// the longest real package field is 1277; 20000 is generous while
+// keeping pagination/segment rendering per passage bounded. Past
+// it the package is rejected by name, never truncated (content
+// is never cut off silently).
+export const MAX_PASSAGE_FIELD_CHARS = 20000;
+export const MAX_PACKAGE_SPANS = 100000;
+export const MAX_VIEW_ENTITIES = 50000;
+export const MAX_VIEW_AUGMENTATIONS = MAX_PASSAGES;
+// Aggregate caps across ALL view files + meta (NO-GO round 7):
+// per-view caps alone allowed 64 views x 50k entities = 3.2M
+// entities / 4096 settings in a legal package, hanging reader
+// mount, dictionary build, and the settings sheet. Totals are
+// what the reader actually renders/scans, so totals are capped.
+export const MAX_TOTAL_ENTITIES = 50000;
+export const MAX_TOTAL_AUGMENTATIONS = MAX_PASSAGES;
+export const MAX_TOTAL_SETTINGS = 128;
+export const MAX_TOTAL_SETTING_OPTIONS = 512;
+export const MAX_TOTAL_ENTITY_NAME_CHARS = 500000;
+export const MAX_ENTITY_NAME_CHARS = 200;
+export const MAX_META_CHAPTERS = 10000;
+const MAX_SETTINGS = 64;
+const MAX_PLUGINS = 64;
+
+type JsonRecord = Record<string, unknown>;
+function isRecord(v: unknown): v is JsonRecord {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+function stringOf(v: unknown, max: number): string | undefined {
+  return typeof v === 'string' && v ? v.slice(0, max) : undefined;
+}
+function stringList(v: unknown, maxItems: number, maxLen: number):
+    string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.filter((x): x is string => typeof x === 'string')
+    .slice(0, maxItems).map(x => x.slice(0, maxLen));
+  return out.length ? out : undefined;
+}
+function finiteOf(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+/** http/https only: catalog/package URLs a feed hands us must
+ * never become javascript:/file:/data: fetches or image sources. */
+export function httpUrlOf(v: unknown, base?: string): string | undefined {
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+  try {
+    const u = new URL(v.trim(), base);
+    return u.protocol === 'http:' || u.protocol === 'https:'
+      ? u.toString() : undefined;
+  } catch { return undefined; }
+}
+
+function guardSettings(v: unknown): SettingDef[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: SettingDef[] = [];
+  for (const raw of v.slice(0, MAX_SETTINGS)) {
+    if (!isRecord(raw)) continue;
+    const id = stringOf(raw.id, 100);
+    const label = stringOf(raw.label, 200);
+    const type = raw.type;
+    if (!id || !label ||
+        (type !== 'toggle' && type !== 'slider' &&
+         type !== 'segmented' && type !== 'picker')) continue;
+    const options = stringList(raw.options, 64, 200);
+    // Defaults/ranges are type-checked per control kind: a slider
+    // with min > max or a 1e308 default, a segmented default
+    // outside its options, or a non-boolean toggle default is
+    // dropped/defaulted, never handed to the control.
+    let min = finiteOf(raw.min);
+    let max = finiteOf(raw.max);
+    if (min !== undefined) min = Math.max(-10000, Math.min(10000, min));
+    if (max !== undefined) max = Math.max(-10000, Math.min(10000, max));
+    if (min !== undefined && max !== undefined && min >= max) {
+      min = undefined; max = undefined;
+    }
+    let def: boolean | number | string | undefined;
+    if (type === 'toggle' && typeof raw.default === 'boolean')
+      def = raw.default;
+    else if (type === 'slider' && finiteOf(raw.default) !== undefined)
+      def = Math.max(min ?? -10000,
+        Math.min(max ?? 10000, finiteOf(raw.default)!));
+    else if ((type === 'segmented' || type === 'picker') &&
+        typeof raw.default === 'string' &&
+        (!options || options.includes(raw.default)))
+      def = raw.default.slice(0, 500);
+    out.push({id, label, type,
+      ...(def !== undefined ? {default: def} : {}),
+      ...(min !== undefined ? {min} : {}),
+      ...(max !== undefined ? {max} : {}),
+      ...(options ? {options} : {})});
+  }
+  return out.length ? out : undefined;
+}
+
+function guardPlugins(v: unknown): PluginDef[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: PluginDef[] = [];
+  for (const raw of v.slice(0, MAX_PLUGINS)) {
+    if (!isRecord(raw)) continue;
+    const id = stringOf(raw.id, 100);
+    if (!id) continue;
+    const rail = isRecord(raw.rail) ? raw.rail : null;
+    const icon = rail && stringOf(rail.icon, 100);
+    const label = rail && stringOf(rail.label, 100);
+    const panel = rail && stringOf(rail.panel, 100);
+    // Rail buttons open reader panels by name and render an
+    // Astryx icon by name: both are allowlisted shapes, so a
+    // package cannot mint a button to a nonexistent panel/icon.
+    const PANELS = new Set(['settings', 'menu', 'practice', 'notes',
+      'entities', 'contents', 'search', 'bookmarks', 'highlights',
+      'dictionary', 'stats', 'phrase']);
+    const railOk = icon && label && panel && PANELS.has(panel) &&
+      /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(icon);
+    out.push({id,
+      capabilities: stringList(raw.capabilities, 64, 100) ?? [],
+      // params is arbitrary plugin JSON the reader never reads;
+      // dropping it keeps untrusted nesting out of storage.
+      ...(railOk ? {rail: {icon: icon!, label: label!, panel: panel!}} : {})});
+  }
+  return out.length ? out : undefined;
+}
+
+/** meta.json: slug/title are the identity core (named error when
+ * missing or non-string, as before); everything else is dropped
+ * or defaulted when malformed instead of crashing the reader. */
+export function guardMeta(raw: unknown): BookMeta {
+  // Meta alone must respect aggregate caps (NO-GO round 9):
+  // 64 settings x 64 options passed when no views existed.
+  const metaSettings = isRecord(raw)
+    ? guardSettings(raw.settings) : undefined;
+  if (metaSettings &&
+      settingOptionCount(metaSettings) > MAX_TOTAL_SETTING_OPTIONS)
+    throw new Error(
+      `meta.json: too many setting options ` +
+      `(cap ${MAX_TOTAL_SETTING_OPTIONS})`);
+  if (!isRecord(raw) ||
+      typeof raw.slug !== 'string' || !raw.slug ||
+      raw.slug.length > 200 || /[/\\\u0000-\u001f]/.test(raw.slug) ||
+      typeof raw.title !== 'string' || !raw.title)
+    throw new Error('Invalid meta.json: slug/title required');
+  let chapters: BookMeta['chapters'];
+  if (Array.isArray(raw.chapters)) {
+    if (raw.chapters.length > MAX_META_CHAPTERS)
+      throw new Error(
+        `meta.json: too many chapters (cap ${MAX_META_CHAPTERS})`);
+    chapters = [];
+    for (const c of raw.chapters) {
+      if (!isRecord(c)) continue;
+      const passages = finiteOf(c.passages);
+      if (passages === undefined || passages < 0) continue;
+      chapters.push({
+        id: stringOf(c.id, 200) ?? `ch${chapters.length + 1}`,
+        title: stringOf(c.title, 300) ??
+          `Chapter ${chapters.length + 1}`,
+        passages: Math.floor(passages),
+        ...(stringOf(c.note, 300) ? {note: stringOf(c.note, 300)} : {}),
+      });
+    }
+    if (!chapters.length) chapters = undefined;
+  }
+  return {
+    slug: raw.slug,
+    title: raw.title.slice(0, 300),
+    ...(stringOf(raw.subtitle, 200)
+      ? {subtitle: stringOf(raw.subtitle, 200)} : {}),
+    ...(stringOf(raw.author, 200)
+      ? {author: stringOf(raw.author, 200)} : {}),
+    kind: stringOf(raw.kind, 100) ?? 'package',
+    ...(typeof raw.enhanced === 'boolean'
+      ? {enhanced: raw.enhanced} : {}),
+    ...(stringList(raw.languagePair, 8, 35)
+      ? {languagePair: stringList(raw.languagePair, 8, 35)} : {}),
+    ...(stringOf(raw.theme, 64) ? {theme: stringOf(raw.theme, 64)} : {}),
+    ...(stringOf(raw.demoText, 500)
+      ? {demoText: stringOf(raw.demoText, 500)} : {}),
+    ...(finiteOf(raw.version) !== undefined
+      ? {version: finiteOf(raw.version)} : {}),
+    ...(chapters ? {chapters} : {}),
+    ...(metaSettings ? {settings: metaSettings} : {}),
+    ...(guardPlugins(raw.plugins)
+      ? {plugins: guardPlugins(raw.plugins)} : {}),
+    ...(stringOf(raw.note, 2000) ? {note: stringOf(raw.note, 2000)} : {}),
+  };
+}
+
+function passageField(v: unknown, label: string): string | undefined {
+  if (typeof v !== 'string' || !v) return undefined;
+  if (v.length > MAX_PASSAGE_FIELD_CHARS)
+    throw new Error(
+      `${label}: passage field too large ` +
+      `(cap ${MAX_PASSAGE_FIELD_CHARS} characters)`);
+  return v;
+}
+
+/** passages.json: root/passages/spans structure is a named error
+ * when wrong; malformed entries are dropped (valid passages
+ * still install), duplicate passage ids keep the first, and the
+ * EPUB import caps apply — count, total characters, and a
+ * per-field bound — counted before storing. */
+export function guardPassages(raw: unknown):
+    {passages: Passage[]; spans: Span[]} {
+  if (!isRecord(raw) || !Array.isArray(raw.passages))
+    throw new Error(
+      'passages.json: malformed package passages ' +
+      '(expected an object with a passages list)');
+  if (raw.passages.length > MAX_PACKAGE_PASSAGES)
+    throw new Error(
+      `passages.json: too many passages (cap ${MAX_PACKAGE_PASSAGES})`);
+  if (raw.spans !== undefined && !Array.isArray(raw.spans))
+    throw new Error(
+      'passages.json: malformed package spans (expected a list)');
+  const rawSpans = Array.isArray(raw.spans) ? raw.spans : [];
+  if (rawSpans.length > MAX_PACKAGE_SPANS)
+    throw new Error(
+      `passages.json: too many spans (cap ${MAX_PACKAGE_SPANS})`);
+  const passages: Passage[] = [];
+  const seenIds = new Set<string>();
+  let totalChars = 0;
+  for (const entry of raw.passages) {
+    if (!isRecord(entry)) continue;
+    const id = stringOf(entry.id, 500);
+    if (!id || seenIds.has(id)) continue;
+    const zh = passageField(entry.zh, 'passages.json');
+    const py = passageField(entry.py, 'passages.json');
+    const en = passageField(entry.en, 'passages.json');
+    if (!zh && !py && !en) continue;
+    totalChars += (zh?.length ?? 0) + (py?.length ?? 0) +
+      (en?.length ?? 0);
+    if (totalChars > MAX_PACKAGE_PASSAGE_CHARS)
+      throw new Error(
+        `passages.json: book text too large ` +
+        `(cap ${MAX_PACKAGE_PASSAGE_CHARS} passage characters)`);
+    seenIds.add(id);
+    passages.push({id,
+      ...(zh ? {zh} : {}), ...(py ? {py} : {}), ...(en ? {en} : {})});
+  }
+  const spans: Span[] = [];
+  let spanChars = 0;
+  for (const entry of rawSpans) {
+    if (!isRecord(entry)) continue;
+    const passageId = stringOf(entry.passageId, 500);
+    const text = typeof entry.text === 'string' ? entry.text : '';
+    const detail = typeof entry.detail === 'string' ? entry.detail : '';
+    if (!passageId || !text) continue;
+    if (text.length > 2000 || detail.length > MAX_PASSAGE_FIELD_CHARS)
+      throw new Error(
+        `passages.json: span text too large ` +
+        `(cap 2000/${MAX_PASSAGE_FIELD_CHARS} characters)`);
+    spanChars += text.length + detail.length;
+    if (spanChars > MAX_PACKAGE_PASSAGE_CHARS)
+      throw new Error(
+        `passages.json: span text too large in total ` +
+        `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters)`);
+    spans.push({passageId,
+      kind: stringOf(entry.kind, 100) ?? 'span', text, detail});
+  }
+  return {passages, spans};
+}
+
+/** views/index.json: the file list itself; names are validated
+ * by the caller (no '..', no absolute paths) as before. */
+export function guardViewsIndex(raw: unknown): unknown[] {
+  if (!isRecord(raw) || !Array.isArray(raw.views))
+    throw new Error(
+      'views/index.json: malformed view index ' +
+      '(expected an object with a views list)');
+  return raw.views;
+}
+
+/** One views/*.json plugin package. id/title are core (named
+ * error); augmentations/entities/settings/layout entries are
+ * dropped when malformed, counts and text sizes capped.
+ * `textChars` lets the caller bound view text in aggregate
+ * across all view files, not just per file. */
+export function guardView(raw: unknown, label: string):
+    {view: ViewPackage; textChars: number; entities: number;
+     augmentations: number; settings: number; settingOptions: number;
+     entityNameChars: number} {
+  if (!isRecord(raw) ||
+      typeof raw.id !== 'string' || !raw.id ||
+      typeof raw.title !== 'string' || !raw.title)
+    throw new Error(`${label}: malformed view (id/title required)`);
+  let textChars = 0;
+  let augmentations: ViewPackage['augmentations'];
+  if (raw.augmentations !== undefined) {
+    if (!Array.isArray(raw.augmentations))
+      throw new Error(`${label}: malformed view augmentations`);
+    if (raw.augmentations.length > MAX_VIEW_AUGMENTATIONS)
+      throw new Error(
+        `${label}: too many augmentations ` +
+        `(cap ${MAX_VIEW_AUGMENTATIONS})`);
+    augmentations = [];
+    for (const entry of raw.augmentations) {
+      if (!isRecord(entry)) continue;
+      const passageId = stringOf(entry.passageId, 500);
+      if (!passageId) continue;
+      const zh = passageField(entry.zh, label);
+      const py = passageField(entry.py, label);
+      const en = passageField(entry.en, label);
+      if (!zh && !py && !en) continue;
+      textChars += (zh?.length ?? 0) + (py?.length ?? 0) +
+        (en?.length ?? 0);
+      if (textChars > MAX_PACKAGE_PASSAGE_CHARS)
+        throw new Error(
+          `${label}: view text too large ` +
+          `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters)`);
+      augmentations.push({passageId,
+        ...(zh ? {zh} : {}), ...(py ? {py} : {}),
+        ...(en ? {en} : {})});
+    }
+    if (!augmentations.length) augmentations = undefined;
+  }
+  let entities: ViewPackage['entities'];
+  if (raw.entities !== undefined) {
+    if (!Array.isArray(raw.entities))
+      throw new Error(`${label}: malformed view entities`);
+    if (raw.entities.length > MAX_VIEW_ENTITIES)
+      throw new Error(
+        `${label}: too many entities (cap ${MAX_VIEW_ENTITIES})`);
+    entities = [];
+    for (const entry of raw.entities) {
+      if (!isRecord(entry)) continue;
+      const name = typeof entry.name === 'string' ? entry.name : '';
+      const detail = typeof entry.detail === 'string'
+        ? entry.detail : '';
+      if (!name) continue;
+      if (name.length > MAX_ENTITY_NAME_CHARS || detail.length > MAX_PASSAGE_FIELD_CHARS)
+        throw new Error(
+          `${label}: entity text too large ` +
+          `(cap ${MAX_ENTITY_NAME_CHARS}/${MAX_PASSAGE_FIELD_CHARS} characters)`);
+      textChars += name.length + detail.length;
+      if (textChars > MAX_PACKAGE_PASSAGE_CHARS)
+        throw new Error(
+          `${label}: view text too large ` +
+          `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters)`);
+      entities.push({name,
+        kind: stringOf(entry.kind, 100) ?? 'entity', detail});
+    }
+    if (!entities.length) entities = undefined;
+  }
+  let layout: ViewPackage['layout'];
+  if (isRecord(raw.layout)) {
+    const columns = Array.isArray(raw.layout.columns)
+      ? raw.layout.columns.slice(0, 8).flatMap(c => {
+          if (!isRecord(c)) return [];
+          const field = stringOf(c.field, 100);
+          if (!field) return [];
+          return [{field,
+            ...(stringOf(c.lang, 35) ? {lang: stringOf(c.lang, 35)} : {}),
+            ...(stringOf(c.font, 100)
+              ? {font: stringOf(c.font, 100)} : {}),
+            ...(finiteOf(c.size) !== undefined
+              ? {size: finiteOf(c.size)} : {}),
+            ...(stringOf(c.style, 100)
+              ? {style: stringOf(c.style, 100)} : {}),
+            ...(finiteOf(c.opacity) !== undefined
+              ? {opacity: finiteOf(c.opacity)} : {})}];
+        })
+      : undefined;
+    layout = {...(columns?.length ? {columns} : {}),
+      ...(stringOf(raw.layout.mode, 100)
+        ? {mode: stringOf(raw.layout.mode, 100)} : {})};
+    if (!layout.columns && !layout.mode) layout = undefined;
+  }
+  const settings = guardSettings(raw.settings);
+  return {textChars,
+    entities: entities?.length ?? 0,
+    augmentations: augmentations?.length ?? 0,
+    settings: settings?.length ?? 0,
+    settingOptions: (settings ?? []).reduce(
+      (n, x) => n + (x.options?.length ?? 0), 0),
+    entityNameChars: (entities ?? []).reduce(
+      (n, e) => n + e.name.length, 0),
+    view: {
+    id: raw.id.slice(0, 200),
+    title: raw.title.slice(0, 300),
+    ...(stringOf(raw.surface, 100)
+      ? {surface: stringOf(raw.surface, 100)} : {}),
+    ...(stringOf(raw.source, 100)
+      ? {source: stringOf(raw.source, 100)} : {}),
+    ...(stringList(raw.capabilities, 64, 100)
+      ? {capabilities: stringList(raw.capabilities, 64, 100)} : {}),
+    ...(settings ? {settings} : {}),
+    ...(layout ? {layout} : {}),
+    ...(augmentations ? {augmentations} : {}),
+    ...(entities ? {entities} : {}),
+  }};
+}
+
+export function settingOptionCount(
+  settings: SettingDef[] | undefined,
+): number {
+  return (settings ?? []).reduce(
+    (n, x) => n + (x.options?.length ?? 0), 0);
+}
+export type LibraryEntry =
+  | {kind: 'slug'; slug: string}
+  | {kind: 'entry'; slug: string; title: string;
+     subtitle?: string; url: string};
+
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+/** library.json catalog: root/books structure and the per-page
+ * entry cap are named errors; malformed entries are dropped,
+ * slugs must be path-safe (a slug becomes a URL path segment),
+ * and entry URLs resolve against the catalog and must be
+ * http/https — a catalog never hands the installer a
+ * javascript:/file: URL. */
+export function guardLibrary(raw: unknown, catalogUrl: string):
+    LibraryEntry[] {
+  if (!isRecord(raw) || !Array.isArray(raw.books))
+    throw new Error(
+      'catalog: malformed library.json ' +
+      '(expected an object with a books list)');
+  if (raw.books.length > MAX_CATALOG_ENTRIES)
+    throw new Error(
+      `catalog: too many entries (${raw.books.length}, ` +
+      `cap ${MAX_CATALOG_ENTRIES})`);
+  const base = catalogUrl.replace(/[^/]+$/, '');
+  const out: LibraryEntry[] = [];
+  for (const entry of raw.books) {
+    if (typeof entry === 'string') {
+      if (SLUG.test(entry) && !entry.includes('..'))
+        out.push({kind: 'slug', slug: entry});
+      continue;
+    }
+    if (!isRecord(entry)) continue;
+    const slug = typeof entry.slug === 'string' ? entry.slug : '';
+    if (!SLUG.test(slug) || slug.includes('..')) continue;
+    const url = entry.url === undefined
+      ? httpUrlOf(`${base}${slug}/`)
+      : httpUrlOf(entry.url, base);
+    if (!url) continue;
+    out.push({kind: 'entry', slug,
+      title: stringOf(entry.title, 300) ?? slug,
+      ...(stringOf(entry.subtitle, 200)
+        ? {subtitle: stringOf(entry.subtitle, 200)} : {}),
+      url});
+  }
+  return out;
+}

@@ -23,8 +23,17 @@ export interface BookMeta {
    * pinyin + English) so contents never implies it book-wide. */
   chapters?: { id: string; title: string; passages: number; note?: string }[];
   settings?: SettingDef[]; plugins?: PluginDef[];
+  note?: string; // package/importer note (description, coverage labels)
 }
-export interface Passage { id: string; zh?: string; py?: string; en?: string; }
+export interface Passage {
+  id: string; zh?: string; py?: string; en?: string;
+  /** Pagination-internal (never package data, never persisted —
+   * package-guard constructs passages without it): for a
+   * continuation chunk, each field's character offset in the
+   * original passage, so phrase highlights tint by exact range
+   * intersection instead of searching the chunk text. */
+  offsets?: {zh?: number; py?: number; en?: number};
+}
 export interface Span { passageId: string; kind: string; text: string; detail: string; }
 export interface ViewPackage {
   id: string; title: string; surface?: string; source?: string;
@@ -36,6 +45,10 @@ export interface ViewPackage {
 export interface BookPackage {
   meta: BookMeta; passages: Passage[]; spans: Span[]; views?: ViewPackage[];
   source: string; // install URL (update checks go here)
+  /** 'epub' = imported from a single .epub (URL/QR/OPDS/file): no
+   * meta.json to poll, so update checks skip it instead of
+   * re-downloading the whole book. Absent = folder package. */
+  sourceKind?: 'package' | 'epub';
   coverUrl?: string;
 }
 export type SettingsValues = Record<string, boolean | number | string>;

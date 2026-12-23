@@ -20,7 +20,7 @@ app = open(os.path.join(NATIVE, 'src/App.tsx')).read()
 check('no BUNDLED import', 'BUNDLED' not in app and 'bundled' not in app.split('install-only')[0][-200:])
 
 # 2. Astryx usage
-for comp in ['Grid', 'Layout', 'Slider', 'Switch', 'SegmentedControl', 'BottomSheet', 'Card', 'Badge', 'AppHeader', 'EmptyState', 'Citation', 'IconButton', 'ProgressBar', 'Selector', 'List', 'ListItem', 'SearchInput', 'MetadataList', 'MetadataListItem', 'AstryxTextInput']:
+for comp in ['Grid', 'Layout', 'Slider', 'Switch', 'SegmentedControl', 'BottomSheet', 'Card', 'Badge', 'AppHeader', 'EmptyState', 'Citation', 'IconButton', 'ProgressBar', 'Selector', 'List', 'ListItem', 'SearchInput', 'MetadataList', 'MetadataListItem', 'AstryxTextInput', 'FileInput', 'ToggleButton']:
     check(f'Astryx {comp} used', bool(re.search(rf'\b{comp}\b', app)))
 
 # 3. No hardcoded colors outside theme defs (src/themes.ts palettes)
@@ -43,7 +43,9 @@ check('alice entities occur in text', all(e['name'] in text for e in alice['enti
 # 4b. Design-feedback guardrails (2026-12-22 screen review)
 check('no ghost buttons', "variant=\"ghost\"" not in app and "variant='ghost'" not in app)
 # surfaces: library detail, add-book, passage menu, practice, highlights export
-check('one primary max per surface (<=5 total)', app.count('variant="primary"') <= 5, str(app.count('variant="primary"')))
+# surfaces: detail Open, add-book Install, save annotation, export,
+# practice Got-it, save phrase highlight (build 12)
+check('one primary max per surface (<=6 total)', app.count('variant="primary"') <= 6, str(app.count('variant="primary"')))
 check('AppHeader nav frame', 'AppHeader' in app and 'TopBar' in app)
 check('refresh top-right', 'icon="refresh"' in app)
 check('EmptyState not card', 'EmptyState' in app)
@@ -72,8 +74,8 @@ check('footer does not duplicate header', app.count('chapterTitle,') == 1)
 check('no stray Up to date notice', 'Up to date' not in app)
 check('library minimalist: add slot, no Remove/progress/subtitle on page',
       'addSlot' in app and 'Add book' in app
-      and app.count('label="Remove"') == 3)  # detail sheet + bookmarks + highlights panels
-check('catalog excludes installed', '!books.some(b => b.meta.slug === c.slug)' in app and 'offered.has(c.slug)' in app)
+      and app.count('label="Remove"') == 4)  # detail + bookmarks + highlights + phrase highlights
+check('catalog excludes installed', 'installedSlugs.has(c.slug)' in app and 'offered.has(c.url)' in app)
 check('install button fixed width, text flexes', 'width: 112' in app and 'minWidth: 0' in app)
 check('book corner ... menu', 'moreHorizontal' in app and 'bookMenu' in app)
 check('bookmark add current', 'Bookmark ${displayRef(currentRef)}' in app)
@@ -121,7 +123,8 @@ check('spacing/margins feed pagination', 'lineSpacing' in pag
 # estimator. Old capped formulas must be gone, not just bypassed.
 check('margin floor derived, uncapped, one value x3 uses',
       'marginFloorHeight' in pag and 'rawFontScale = Math.max(1, window.fontScale' in app
-      and 'marginHeight: marginHeightFor(lineRef(p.id))' in app
+      and 'm.set(ref, marginHeightFor(ref))' in app
+      and 'marginHeight: marginMap.get' in app
       and 'minHeight: marginHeightFor(ref)' in app
       and 'styles.marginWidgets, {height: marginHeightFor(ref)}' in app
       and '48 * Math.min(3.5' not in app and '40 * fontScale' not in app)
@@ -234,8 +237,8 @@ check('chapter-qualified refs in header/panels/export (multi-chapter)',
       and 'chapterRef(i, starts)' in open(os.path.join(NATIVE, 'src/export.ts')).read()
       and 'Ch.${ci + 1} ¶' in pag)
 check('search truncation counted, not silent',
-      'searchMatches' in app
-      and 'Showing ${searchResults.length} of ${searchMatches.length} results' in app)
+      'searchTotal' in app
+      and 'Showing ${searchResults.length} of ${searchTotal} results' in app)
 check('contents scrolls to current chapter on open',
       'panelScrollRef' in app and 'scrollContentsToCurrent' in app
       and 'panelScrollRef.current?.scrollTo' in app)
@@ -253,8 +256,8 @@ check('dictionary panel discoverable (rail + contents + menu + span card)',
       and 'label="Look up"' in app)
 check('dictionary beyond spans (vocab/entities + occurrences)',
       'buildDictionary(book.spans, entities)' in app
-      and 'findOccurrences(lookup, merged)' in app
-      and 'lookupDictionary(lookup, dictionary, dictionary.length)' in app)
+      and 'findOccurrences(lookup, merged, 20, searchIdx)' in app
+      and 'lookupDictionaryWithTotal(lookup, dictionary, 20)' in app)
 check('system dictionary absence stated, not faked',
       "system dictionary isn't available in this build" in app
       and 'UIReferenceLibrary' in tools)
@@ -262,15 +265,15 @@ check('user catalogs persisted add/remove, install from any',
       'books.catalogs.v1' in store and 'loadCatalogUrls' in app
       and 'saveCatalogUrls' in app and 'label="Add catalog"' in app
       and 'label="Remove catalog"' in app
-      and 'fetchCatalogs(urls)' in app
-      and 'onInstall(c.url)' in app)
+      and 'fetchCatalogs(urls, ctl.signal)' in app
+      and 'onInstall(entry.url, entry.kind)' in app)
 check('catalog errors isolated per source',
       'Catalog unavailable: ${source.error}' in app
       and 'fetchCatalogs' in store)
 check('reading stats persisted + time-left chapter/book',
       'books.stats.' in store and 'mergeStats' in app
       and 'Left in chapter' in app and 'Left in book' in app
-      and 'readingMinutes(merged, currentIndex' in app)
+      and 'readingMinutesBetween(minutesPrefix, currentIndex' in app)
 check('TTS honest partial (queue preview, no speech claim, no new dep)',
       "Speech isn't in this build yet" in app
       and 'buildSpeechQueue(merged, currentIndex, speechLang' in app
@@ -297,7 +300,7 @@ check('greedy wrap all scripts + inner -14 (border+padding)',
       and 'columnWidth - 14' in pag and 'columnWidth - 12' not in pag)
 check('dictionary truncation labeled searching + browsing',
       'Showing ${lookupEntries.length} of ${lookupTotal} entries' in app
-      and 'lookupDictionary(lookup, dictionary, dictionary.length)' in app)
+      and 'lookupDictionaryWithTotal(lookup, dictionary, 20)' in app)
 check('stats flush loaded-flag guard (no EMPTY_STATS clobber)',
       'let statsLoaded = false' in app and 'if (!statsLoaded) return' in app
       and 'statsLoaded = true' in app and 'if (disposed) return' in app)
@@ -311,7 +314,198 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 11', _appjson['expo']['ios']['buildNumber'] == '11')
+check('build 12', _appjson['expo']['ios']['buildNumber'] == '12')
+
+# 4i. Build 12: in-app EPUB import / OPDS / phrase highlights.
+# No new dependency (native or JS): unzip/inflate/XML are pure TS in
+# src/epub.ts + src/opds.ts; document picking is Astryx FileInput
+# (platform picker where linked, self-announced unavailable where
+# not — capabilities list is unchanged, so picker availability is
+# NOT device-verified and the ledger says partial).
+_deps = set(_pkgjson['dependencies'])
+check('no new dependencies for epub/opds/phrase (build 12)',
+      _deps == {'@astryxdesign/react-native',
+                '@astryxdesign/react-native-expo',
+                '@react-native-async-storage/async-storage',
+                'babel-preset-expo', 'expo', 'expo-camera',
+                'react', 'react-native'}, str(sorted(_deps)))
+_epub = open(os.path.join(NATIVE, 'src/epub.ts')).read()
+_opds = open(os.path.join(NATIVE, 'src/opds.ts')).read()
+check('epub import pure TS (zip+inflate+OPF/spine/XHTML)',
+      all(x in _epub for x in ['export function unzip',
+          'export function inflate', 'export function parseEpub',
+          'META-INF/container.xml', 'crc32'])
+      and 'react-native' not in _epub and 'react-native' not in _opds)
+check('epub install paths (URL/QR sniff, folder book.epub, OPDS, file)',
+      'isEpubBytes' in store and "base + 'book.epub'" in store
+      and 'EPUB-only install not yet supported' not in store
+      and 'FileInput' in app and 'accept=".epub,application/epub+zip"' in app
+      and 'importEpubBytes' in app and 'onPickFailure' in app)
+check('epub update check skips re-download',
+      "pkg.sourceKind === 'epub'" in store)
+check('opds catalogs (atom+json sniff, browse stack, next page)',
+      'parseOpds' in store and 'parseOpdsAtom' in _opds
+      and 'parseOpdsJson' in _opds and 'openBrowse' in app
+      and 'backBrowse' in app and 'label="Browse"' in app
+      and 'label="More"' in app
+      and 'placeholder="Catalog or OPDS URL"' in app)
+check('phrase highlights (picker, range store, inline tint, export)',
+      'books.rangeHighlights.' in store
+      and 'label="Highlight phrase"' in app
+      and 'label="Save phrase highlight"' in app
+      and 'tokenizeForSelection' in app and 'buildSegments' in app
+      and 'addRangeHighlight' in app
+      and 'rangeHighlights' in open(os.path.join(NATIVE, 'src/export.ts')).read())
+_dl = open(os.path.join(NATIVE, 'src/download.ts')).read()
+check('inflate budget abort, preallocated at declared size',
+      'new Uint8Array(expectedSize !== undefined' in _epub
+      and 'deflate output exceeds declared entry size' in _epub
+      and 'ensure(len); // budget abort before the back-reference copy' in _epub
+      and 'const out: number[]' not in _epub)
+check('streaming download caps + catalog cap (build 12 NO-GO)',
+      all(x in _dl for x in ['MAX_CATALOG_BYTES = 4 * 1024 * 1024',
+          'MAX_CATALOG_ENTRIES = 500', 'getReader', 'reader.cancel()',
+          'onprogress', 'xhr.abort()', 'content-length'])
+      and 'fetchCapped' in store and 'MAX_CATALOG_BYTES' in store
+      and 'MAX_CATALOG_ENTRIES' in store
+      and 'await fetch(' not in store and '.arrayBuffer()' not in store
+      and 'fetchCapped(file.uri, MAX_EPUB_BYTES' in app)
+check('encryption.xml DRM check, font obfuscation allowed',
+      'META-INF/encryption.xml' in _epub
+      and 'META-INF/rights.xml' in _epub
+      and 'http://www.idpf.org/2008/embedding' in _epub
+      and 'DRM-protected' in _epub)
+check('zip/inflate bounds fail with named errors',
+      'corrupt ZIP (${what}' in _epub
+      and 'truncated deflate stored block' in _epub
+      and 'oversubscribed deflate' in _epub
+      and 'code-length repeat with no previous length' in _epub)
+check('linear tag scanning + raw occurrence caps (NO-GO round 2)',
+      'boundRawTagOccurrences' in _epub and 'pairedTagBlocks' in _epub
+      and 'pairedTagBlocks' in _opds
+      and 'MAX_TOC_ENTRIES = 10000' in _epub
+      and 'MAX_ENCRYPTED_ENTRIES = 4096' in _epub
+      and 'MAX_METADATA_BYTES = 16 * 1024 * 1024' in _epub
+      # No lazy-quantifier tag pairing left in either parser (the
+      # one mention in epub.ts is the warning comment, not a regex).
+      and _epub.count('[\\s\\S]*?') == 1 and '[\\s\\S]*?' not in _opds
+      and 'matchAll' not in _epub and 'matchAll' not in _opds)
+check('case-insensitive epub entry lookup is O(1) map (NO-GO round 3)',
+      'filesByLowerCase' in _epub
+      and 'filesByLowerCase.get(name.toLowerCase())' in _epub
+      and '[...files.entries()].find' not in _epub)
+check('spine/passage bounds + opds null guard (NO-GO round 4)',
+      'MAX_SPINE_PROCESSED_BYTES = 64 * 1024 * 1024' in _epub
+      and 'MAX_PASSAGE_CHARS = 16 * 1024 * 1024' in _epub
+      and 'spineProcessedBytes += raw.length' in _epub
+      and 'totalPassageChars += text.length' in _epub
+      and 'repeatedBlocks' in _epub
+      and 'isRecord' in _opds and 'linksOf' in _opds
+      and 'recordOf' in _opds
+      and "typeof body !== 'string'" in _opds)
+_rt = open(os.path.join(NATIVE, 'src/reader-tools.ts')).read()
+_guard = open(os.path.join(NATIVE, 'src/package-guard.ts')).read()
+check('inflate cache+bounds, segments linear, package guards, '
+      'opds schemes (NO-GO round 5)',
+      'fixedHuffman' in _epub and 'fixedTables' in _epub
+      and 'MAX_EMPTY_DEFLATE_BLOCKS = 1024' in _epub
+      and 'too many deflate blocks for declared entry size' in _epub
+      and 'too many deflate symbols for declared entry size' in _epub
+      and 'too many dynamic deflate blocks' in _epub
+      and 'markSpans.some(' not in _rt and 'ranges.some(' not in _rt
+      and 'markSpans.find(' not in _rt
+      and 'MAX_SELECT_TOKENS = 2000' in _rt
+      and 'phraseTooLong' in app and 'MAX_SELECT_TOKENS' in app
+      and all(x in _guard for x in ['guardMeta', 'guardPassages',
+          'guardView', 'guardViewsIndex', 'guardLibrary',
+          'MAX_PASSAGE_FIELD_CHARS = 20000'])
+      and all(x in store for x in ['guardMeta(', 'guardPassages(',
+          'guardView(', 'guardViewsIndex(', 'guardLibrary('])
+      and "u.protocol === 'http:'" in _opds
+      and 'return href' not in _opds)
+check('round 6: indexes, memo, probe, timeouts, concurrency, '
+      'serialized mutations, xml noise, pending ids, slug hash, '
+      'opds typeless, phrase offsets',
+      'indexSpansByPassage' in app and 'spansByPassage.get(pid)' in app
+      and 'book.spans.filter(sp => sp.passageId' not in app
+      and 'entityPassageCounts' in app and 'entityPassageCounts' in _rt
+      and 'const aug = useMemo' in app
+      and 'readingMinutesPrefix' in app and 'minutesPrefix' in app
+      and 'readingMinutes(merged' not in app
+      and 'probePackageUpdate' in store
+      and 'fetchPackage(pkg.source' not in store
+      and 'packageMetaUrl' in _rt
+      and 'DOWNLOAD_TIMEOUT_MS = 30000' in _dl
+      and 'LARGE_DOWNLOAD_TIMEOUT_MS = 120000' in _dl
+      and 'ontimeout' in _dl and 'AbortController' in _dl
+      and 'download timed out after' in _dl
+      and 'mapWithConcurrency' in store
+      and 'MAX_CATALOG_CONCURRENCY' in store
+      and 'MAX_META_CONCURRENCY' in store
+      and 'Promise.all(urls.map' not in store
+      and 'createSerialQueue' in app and 'mutateLibrary' in app
+      and 'applyPackageUpdates' in app and 'installedRef' in app
+      and 'catalogGen' in app and 'browseGen' in app
+      and 'markupAt' in _epub and 'Pending anchor ids' in _epub
+      and 'contentHashOf' in _epub
+      and 'isEpubLink' in _opds and 'isNavigationLink' in _opds
+      and 'rangeInChunk' in app and 'indexOf(h.text)' not in app
+      and 'tail.offsets[f]' in pag)
+check('FileInput maxSize + aggregate views cap (NO-GO round 2)',
+      'maxSize={MAX_EPUB_BYTES}' in app
+      and 'file.size > MAX_EPUB_BYTES' in app
+      and 'MAX_VIEWS_TOTAL_BYTES = 32 * 1024 * 1024' in _dl
+      and 'MAX_VIEWS_TOTAL_BYTES' in store
+      and 'total size past aggregate cap' in store)
+check('no drag-selection claim (RN has no selection-range API)',
+      'no selection-range API' in app or 'no\n                selection-range' in app
+      or 'selection-range callback' in app)
+
+check('round 7: aggregate caps, user guards, indexes, list caps, '
+      'save-then-commit, abort/dedupe, trace/decode bounds',
+      'MAX_TOTAL_ENTITIES = 50000' in _guard
+      and 'MAX_TOTAL_AUGMENTATIONS' in _guard
+      and 'MAX_TOTAL_SETTINGS = 128' in _guard
+      and 'too many entities in total' in store
+      and 'guardStringList' in _rt and 'guardRangeHighlights' in _rt
+      and 'guardStats' in _rt and 'MAX_USER_MARKS = 10000' in _rt
+      and 'dirtyRef' in app and 'guardSettingsValues' in app
+      and 'indexMarks' in app and 'marksInText' in app
+      and 'marks.some(m => text.includes' not in app
+      and 'buildSearchIndex' in app and 'search.toLowerCase()' not in app
+      and 'MAX_QUERY_CHARS' in app
+      and 'bookmarkSet' in app and 'heightCacheRef' in app
+      and 'pageSettings' in app
+      and 'Showing 100 of' in app and 'Showing 50 of' in app
+      and 'libraryWithinCaps' in app
+      and 'await saveInstalled(next);' in app
+      and app.index('await saveInstalled(next);') <
+          app.index('installedRef.current = next;',
+                    app.index('await saveInstalled(next);'))
+      and 'MAX_CONCURRENT_DOWNLOADS = 8' in _dl
+      and 'DownloadAborted' in _dl and 'catalogAbort' in app
+      and 'installsInFlight' in app and 'removedAt' in app
+      and 'prev.length >= 2000' in app
+      and 'AppState' in app
+      and 'String.fromCharCode(...units)' in _epub
+      and 'dict: number' in _rt)
+
+check('round 8: AC marks, cover/options/name caps, incremental '
+      'repagination, lazy indexes, export cap, showing labels',
+      'buildAc' in _rt and 'scanAc' in _rt
+      and 'byTrigram' not in _rt
+      and 'pkg.coverUrl?.length' in _rt
+      and 'MAX_TOTAL_SETTING_OPTIONS = 512' in _guard
+      and 'MAX_TOTAL_ENTITY_NAME_CHARS = 500000' in _guard
+      and 'too many setting options in total' in store
+      and 'entity names too large in total' in store
+      and 'marginMap' in app and 'repaginateSuffix' in app
+      and "panel === 'dictionary'" in app
+      and 'lookupDictionaryWithTotal' in app
+      and 'Showing 50 of ${practice.length}' in app
+      and 'Showing 100 of ${Object.keys(notes).length}' in app
+      and 'Export capped' in open(os.path.join(
+          NATIVE, 'src/export.ts')).read())
 
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
@@ -319,7 +513,7 @@ check('ledger statuses present', all(w in led for w in ['done', 'partial', 'miss
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -648,6 +842,1049 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
   console.log('INFO dict entries', dict.length, 'rabbit passages', occ.total,
     'alice minutes', aliceAll.toFixed(1), 'tk minutes', tkAll.toFixed(1));
 }
+
+// Build 12: EPUB import / OPDS / phrase highlights, pure modules
+// compiled above. Synthetic EPUBs are zipped here (stored + deflate
+// entries, CRCs from the module under test's own crc32 — cross-
+// checked against zlib by the real book.epub files below).
+{
+  const zlib = require('zlib');
+  const epub = require(process.argv[1] + '/epub.js');
+  const opds = require(process.argv[1] + '/opds.js');
+  const rt2 = require(process.argv[1] + '/reader-tools.js');
+  const zip = entries => {
+    const locals = [], centrals = [];
+    let offset = 0;
+    for (const [name, text, method, opts = {}] of entries) {
+      const raw = Buffer.from(text, 'utf8');
+      const comp = method === 8 ? zlib.deflateRawSync(raw) : raw;
+      const nameBuf = Buffer.from(name, 'utf8');
+      const crc = epub.crc32(new Uint8Array(raw));
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(method, 8); lh.writeUInt32LE(crc, 14);
+      lh.writeUInt32LE(opts.compSize ?? comp.length, 18); lh.writeUInt32LE(opts.declaredSize ?? raw.length, 22);
+      lh.writeUInt16LE(nameBuf.length, 26);
+      locals.push(lh, nameBuf, comp);
+      const ch = Buffer.alloc(46);
+      ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4);
+      ch.writeUInt16LE(20, 6); ch.writeUInt16LE(method, 10);
+      ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(opts.compSize ?? comp.length, 20);
+      ch.writeUInt32LE(opts.declaredSize ?? raw.length, 24);
+      ch.writeUInt16LE(nameBuf.length, 28);
+      ch.writeUInt32LE(offset, 42);
+      centrals.push(ch, nameBuf);
+      offset += lh.length + nameBuf.length + comp.length;
+    }
+    const cd = Buffer.concat(centrals);
+    const eo = Buffer.alloc(22);
+    eo.writeUInt32LE(0x06054b50, 0);
+    eo.writeUInt16LE(entries.length, 8);
+    eo.writeUInt16LE(entries.length, 10);
+    eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(offset, 16);
+    return new Uint8Array(Buffer.concat([...locals, cd, eo]));
+  };
+  const container = '<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>';
+  const opf = `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:isbn:9780000000001</dc:identifier><dc:title>Test &amp; Tales</dc:title><dc:creator>Ann Author</dc:creator><dc:language>en</dc:language><meta name="cover" content="cov"/></metadata><manifest><item id="cov" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="nav"/><itemref idref="c1"/><itemref idref="c2"/></spine></package>`;
+  const nav = '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml#start">Chapter One</a></li><li><a href="ch2.xhtml">Chapter Two</a></li></ol></nav></body></html>';
+  const ch1 = '<html><head><title>x</title><style>p{}</style></head><body><h1 id="start">Chapter One</h1><p>It was a &ldquo;bright&rdquo; day &#8212; the <em>best</em> day.</p><p>Second paragraph here.</p></body></html>';
+  const ch2 = '<html><body><h1>Chapter Two</h1><p>Another &amp; final chapter.</p><ul><li>List item one</li></ul></body></html>';
+  const bytes = zip([['mimetype', 'application/epub+zip', 0],
+    ['META-INF/container.xml', container, 8],
+    ['OEBPS/content.opf', opf, 8], ['OEBPS/nav.xhtml', nav, 8],
+    ['OEBPS/ch1.xhtml', ch1, 8], ['OEBPS/ch2.xhtml', ch2, 0],
+    ['OEBPS/cover.jpg', 'JPEGDATA', 0]]);
+  const pkg = epub.parseEpub(bytes, 'https://example.com/test.epub');
+  if (!(pkg.meta.title === 'Test & Tales' && pkg.meta.author === 'Ann Author' &&
+        pkg.sourceKind === 'epub' && pkg.passages.length === 6 &&
+        pkg.meta.chapters.length === 2 &&
+        pkg.meta.chapters[0].title === 'Chapter One' &&
+        pkg.meta.chapters[0].passages === 3 &&
+        pkg.meta.chapters[1].passages === 3 &&
+        pkg.passages[1].en.includes('“bright” day — the best day.') &&
+        pkg.coverUrl.startsWith('data:image/jpeg;base64,'))) {
+    console.log('FAIL epub synthetic', JSON.stringify(pkg.meta),
+      pkg.passages.length); fail++; }
+  const again = epub.parseEpub(bytes, 'file:///tmp/other.epub');
+  if (again.meta.slug !== pkg.meta.slug) {
+    console.log('FAIL epub slug not stable', again.meta.slug, pkg.meta.slug); fail++; }
+  // Corrupt + non-epub inputs reject with named errors, never crash
+  const corrupt = Uint8Array.from(bytes);
+  // Flip a central-directory CRC byte: unzip must reject, not import.
+  const cdAt = new DataView(corrupt.buffer)
+    .getUint32(corrupt.length - 22 + 16, true);
+  corrupt[cdAt + 16] ^= 0xff;
+  for (const [label, input] of [['corrupt', corrupt],
+      ['notzip', new Uint8Array([1, 2, 3])],
+      ['empty', new Uint8Array(0)]]) {
+    let threw = false;
+    try { epub.parseEpub(input, 'x'); } catch (e) { threw = /EPUB|Not an EPUB/.test(e.message); }
+    if (!threw) { console.log('FAIL epub rejects', label); fail++; }
+  }
+  // Validator NO-GO fixtures: inflate budget / bounds / DRM.
+  const namedThrow = (label, fn, re) => {
+    try { fn(); } catch (e) {
+      if (re.test(e.message) && !(e instanceof RangeError)) return;
+      console.log('FAIL named throw', label, e.constructor.name, e.message);
+      fail++; return;
+    }
+    console.log('FAIL named throw (no throw)', label); fail++;
+  };
+  { // Lying declared size: stream expands far past the preallocated
+    // budget and must abort by name, not allocate then mismatch.
+    const comp = new Uint8Array(zlib.deflateRawSync(Buffer.alloc(100000, 97)));
+    if (epub.inflate(comp, 100000).length !== 100000) {
+      console.log('FAIL inflate exact budget'); fail++; }
+    namedThrow('inflate budget abort', () => epub.inflate(comp, 100),
+      /deflate output exceeds declared entry size \(budget 100 bytes\)/);
+    const lying = zip([['mimetype', 'application/epub+zip', 0],
+      ['META-INF/container.xml', container, 8],
+      ['OEBPS/content.opf', opf, 8], ['OEBPS/nav.xhtml', nav, 8],
+      ['OEBPS/ch1.xhtml', '<html><body><p>' + 'word '.repeat(4000) +
+        '</p></body></html>', 8, {declaredSize: 64}],
+      ['OEBPS/ch2.xhtml', ch2, 0]]);
+    namedThrow('zip lying declared size', () => epub.parseEpub(lying, 'x'),
+      /deflate output exceeds declared entry size/);
+    // Stored entry whose compressed size disagrees with declared.
+    const storedLie = zip([['mimetype', 'application/epub+zip', 0],
+      ['META-INF/container.xml', container, 0, {declaredSize: 5}]]);
+    namedThrow('stored size mismatch', () => epub.unzip(storedLie),
+      /stored entry size mismatch/);
+    // Stored deflate block: truncated + bad NLEN, named not garbage.
+    namedThrow('stored block truncated',
+      () => epub.inflate(new Uint8Array([1, 10, 0, 245, 255, 65, 66]), 10),
+      /truncated deflate stored block/);
+    namedThrow('stored block NLEN',
+      () => epub.inflate(new Uint8Array([1, 2, 0, 0, 0, 65, 66]), 2),
+      /stored block length check/);
+    namedThrow('stored block budget',
+      () => epub.inflate(new Uint8Array([1, 4, 0, 251, 255, 65, 66, 67, 68]), 2),
+      /deflate output exceeds declared entry size/);
+  }
+  { // Bounds: truncations and patched offsets/lengths all fail named.
+    for (const cut of [0, 10, 21, 40, bytes.length >> 1,
+        bytes.length - 23, bytes.length - 10])
+      namedThrow('truncated ' + cut,
+        () => epub.parseEpub(bytes.slice(0, cut), 'x'), /EPUB|Not an EPUB/);
+    const patch = (label, fn, re) => {
+      const b = Uint8Array.from(bytes);
+      fn(new DataView(b.buffer), b);
+      namedThrow(label, () => epub.parseEpub(b, 'x'), re);
+    };
+    const cdAt = new DataView(bytes.buffer, bytes.byteOffset)
+      .getUint32(bytes.length - 22 + 16, true);
+    patch('cd offset past EOF', dv =>
+      dv.setUint32(bytes.length - 22 + 16, bytes.length + 1000, true),
+      /corrupt ZIP \(ZIP central directory/);
+    patch('cd size past EOF', dv =>
+      dv.setUint32(bytes.length - 22 + 12, bytes.length, true),
+      /corrupt ZIP/);
+    patch('entry name length huge', dv =>
+      dv.setUint16(cdAt + 28, 60000, true), /corrupt ZIP/);
+    patch('entry comp size huge', dv =>
+      dv.setUint32(cdAt + 20, bytes.length + 1000, true),
+      /corrupt ZIP \(ZIP entry data/);
+    patch('local offset past EOF', dv =>
+      dv.setUint32(cdAt + 42, bytes.length + 100, true),
+      /corrupt ZIP \(ZIP local header/);
+    patch('multi-disk', dv =>
+      dv.setUint16(bytes.length - 22 + 4, 1, true), /multi-disk/);
+  }
+  { // DRM: encryption.xml over content rejects; font obfuscation
+    // and only font obfuscation imports; rights.xml rejects.
+    const enc = (uri, alg) => '<?xml version="1.0"?>' +
+      '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" ' +
+      'xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData>' +
+      `<enc:EncryptionMethod Algorithm="${alg}"/>` +
+      `<enc:CipherData><enc:CipherReference URI="${uri}"/>` +
+      '</enc:CipherData></enc:EncryptedData></encryption>';
+    const base = [['mimetype', 'application/epub+zip', 0],
+      ['META-INF/container.xml', container, 8],
+      ['OEBPS/content.opf', opf, 8], ['OEBPS/nav.xhtml', nav, 8],
+      ['OEBPS/ch1.xhtml', ch1, 8], ['OEBPS/ch2.xhtml', ch2, 0],
+      ['OEBPS/cover.jpg', 'JPEGDATA', 0]];
+    namedThrow('encryption.xml content DRM', () => epub.parseEpub(zip(
+      [...base, ['META-INF/encryption.xml',
+        enc('OEBPS/ch1.xhtml', 'http://www.w3.org/2001/04/xmlenc#aes256-cbc'), 0]]), 'x'),
+      /DRM-protected \(encrypted OEBPS\/ch1\.xhtml/);
+    namedThrow('encryption.xml unknown algorithm on font', () => epub.parseEpub(zip(
+      [...base, ['META-INF/encryption.xml',
+        enc('OEBPS/fonts/x.ttf', 'http://example.com/drm'), 0]]), 'x'),
+      /DRM-protected/);
+    const fontOk = epub.parseEpub(zip([...base,
+      ['META-INF/encryption.xml',
+        enc('OEBPS/fonts/x.ttf', 'http://www.idpf.org/2008/embedding'), 0]]), 'x');
+    if (fontOk.passages.length !== 6) {
+      console.log('FAIL font obfuscation import', fontOk.passages.length);
+      fail++; }
+    namedThrow('rights.xml DRM', () => epub.parseEpub(zip(
+      [...base, ['META-INF/rights.xml', '<rights/>', 0]]), 'x'),
+      /DRM-protected \(META-INF\/rights\.xml\)/);
+  }
+  // Real repo EPUBs (deflate-heavy Gutenberg + stored package epub)
+  for (const [slug, minPassages, minChapters] of
+      [['sanguo', 3000, 50], ['three-kingdoms', 100, 2]]) {
+    const real = epub.parseEpub(new Uint8Array(
+      fs.readFileSync(process.argv[2] + '/' + slug + '/book.epub')), slug);
+    const sum = real.meta.chapters.reduce((n, c) => n + c.passages, 0);
+    if (!(real.passages.length >= minPassages &&
+          real.meta.chapters.length >= minChapters &&
+          sum === real.passages.length &&
+          real.passages.every(x => x.zh) && real.coverUrl)) {
+      console.log('FAIL epub real', slug, real.passages.length,
+        real.meta.chapters.length, sum); fail++; }
+    console.log('INFO epub real', slug, real.passages.length, 'passages',
+      real.meta.chapters.length, 'chapters', real.meta.slug);
+  }
+  // OPDS 1.x Atom: navigation + epub acquisition + pdf-only dropped
+  const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog"><title>Library</title><link rel="next" href="/opds?page=2"/><entry><title>Fiction</title><id>urn:1</id><link rel="subsection" href="fiction" type="application/atom+xml;profile=opds-catalog"/></entry><entry><title>A Novel</title><id>urn:2</id><author><name>Bob</name></author><summary>Great.</summary><link rel="http://opds-spec.org/image" href="/covers/2.jpg" type="image/jpeg"/><link rel="http://opds-spec.org/acquisition" href="/books/2.epub" type="application/epub+zip"/></entry><entry><title>PDF Only</title><id>urn:3</id><link rel="http://opds-spec.org/acquisition" href="/books/3.pdf" type="application/pdf"/></entry></feed>`;
+  const feed = opds.parseOpds(atom, 'https://example.com/opds');
+  if (!(feed && feed.title === 'Library' && feed.entries.length === 2 &&
+        feed.entries[0].navigationUrl === 'https://example.com/fiction' &&
+        feed.entries[1].epubUrl === 'https://example.com/books/2.epub' &&
+        feed.entries[1].author === 'Bob' &&
+        feed.entries[1].coverUrl === 'https://example.com/covers/2.jpg' &&
+        feed.nextUrl === 'https://example.com/opds?page=2')) {
+    console.log('FAIL opds atom', JSON.stringify(feed)); fail++; }
+  const feed2 = opds.parseOpds(JSON.stringify({
+    metadata: {title: 'OPDS2'},
+    publications: [{metadata: {title: 'Book', author: {name: 'Cid'},
+      identifier: 'urn:9'},
+      links: [{rel: 'http://opds-spec.org/acquisition',
+        href: 'b.epub', type: 'application/epub+zip'}],
+      images: [{href: 'b.jpg', type: 'image/jpeg'}]}],
+    navigation: [{title: 'Browse', links: [{href: 'nav',
+      type: 'application/opds+json'}]}],
+    links: [{rel: 'next', href: 'page2'}]}),
+    'https://example.com/opds2/');
+  if (!(feed2 && feed2.entries.length === 2 &&
+        feed2.entries[0].epubUrl === 'https://example.com/opds2/b.epub' &&
+        feed2.entries[1].navigationUrl === 'https://example.com/opds2/nav' &&
+        feed2.nextUrl === 'https://example.com/opds2/page2')) {
+    console.log('FAIL opds json', JSON.stringify(feed2)); fail++; }
+  { // Catalog entry cap: an OPDS page past the cap fails named,
+    // it does not render an unbounded list.
+    const many = '<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title>' +
+      Array.from({length: 501}, (_, i) =>
+        `<entry><title>B${i}</title><id>urn:${i}</id>` +
+        `<link rel="http://opds-spec.org/acquisition" href="/${i}.epub" ` +
+        'type="application/epub+zip"/></entry>').join('') + '</feed>';
+    let threw = false;
+    try { opds.parseOpds(many, 'https://example.com/opds'); }
+    catch (e) { threw = /catalog: too many entries \(cap 500/.test(e.message); }
+    if (!threw) { console.log('FAIL opds entry cap'); fail++; }
+  }
+  { // NO-GO round 2: adversarial tag floods fail FAST with named
+    // errors (raw occurrence caps + linear paired scanning). Every
+    // input below hung the old lazy-regex parsers quadratically;
+    // the 2s budget is generous for the linear scan (ms in practice)
+    // and unreachable for a rescan-per-tag parser.
+    const fastThrow = (label, fn, re) => {
+      const t0 = Date.now();
+      try { fn(); } catch (e) {
+        const ms = Date.now() - t0;
+        if (re.test(e.message) && ms < 2000) return;
+        console.log('FAIL fast throw', label, ms + 'ms', e.message);
+        fail++; return;
+      }
+      console.log('FAIL fast throw (no throw)', label); fail++;
+    };
+    const fastOk = (label, fn, ok) => {
+      const t0 = Date.now();
+      const r = fn();
+      const ms = Date.now() - t0;
+      if (!(ok(r) && ms < 2000)) {
+        console.log('FAIL fast ok', label, ms + 'ms'); fail++; }
+    };
+    const feed = inner =>
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title>' +
+      inner + '</feed>';
+    // OPDS entry: raw flood past cap, unclosed under cap, no-'>' tags.
+    fastThrow('opds entry flood', () => opds.parseOpds(
+      feed('<entry><title>x</title>'.repeat(20000)), 'https://e.com/'),
+      /catalog: too many entries \(cap 500/);
+    fastThrow('opds entry unclosed', () => opds.parseOpds(
+      feed('<entry><title>x</title>'.repeat(400)), 'https://e.com/'),
+      /catalog: malformed OPDS feed \(unclosed <entry>\)/);
+    fastThrow('opds entry no gt', () => opds.parseOpds(
+      feed('<entry '.repeat(400)), 'https://e.com/'),
+      /catalog: malformed OPDS feed \(unclosed <entry>( tag)?\)/);
+    fastThrow('opds link flood', () => opds.parseOpds(
+      feed('<entry><title>x</title>' + '<link '.repeat(20000) +
+        '</entry>'), 'https://e.com/'),
+      /catalog: too many <link> occurrences \(cap 10000/);
+    fastOk('opds title cdata flood', () => opds.parseOpds(
+      feed('<entry><title>' + '<![CDATA['.repeat(10000) + '</title>' +
+        '<link rel="http://opds-spec.org/acquisition" href="/x.epub" ' +
+        'type="application/epub+zip"/></entry>'), 'https://e.com/'),
+      r => r.entries.length === 0);
+    // OPDS 2.0: raw count bound applies to dropped entries too, and
+    // the cap error is not swallowed by the format sniff.
+    fastThrow('opds2 raw dropped flood', () => opds.parseOpds(
+      JSON.stringify({publications: Array.from({length: 501}, (_, i) =>
+        ({metadata: {title: 'B' + i},
+          links: [{href: 'x.pdf', type: 'application/pdf'}]}))}),
+      'https://e.com/'), /catalog: too many entries \(cap 500/);
+    // EPUB metadata floods: encryption.xml, nav <a>, NCX navPoint.
+    const epubWith = extra => zip([
+      ['mimetype', 'application/epub+zip', 0],
+      ['META-INF/container.xml', container, 8],
+      ['OEBPS/content.opf', extra.opf ?? opf, 8],
+      ['OEBPS/nav.xhtml', extra.nav ?? nav, 8],
+      ['OEBPS/ch1.xhtml', extra.ch1 ?? ch1, 8],
+      ['OEBPS/ch2.xhtml', ch2, 0],
+      ['OEBPS/cover.jpg', 'JPEGDATA', 0],
+      ...(extra.files ?? [])]);
+    fastThrow('encryption EncryptedData flood', () =>
+      epub.parseEpub(epubWith({files: [['META-INF/encryption.xml',
+        '<encryption>' + '<enc:EncryptedData>'.repeat(20000), 8]]}), 'x'),
+      /too many EncryptedData entries.*\(cap 4096\)/);
+    fastThrow('encryption EncryptedData unclosed', () =>
+      epub.parseEpub(epubWith({files: [['META-INF/encryption.xml',
+        '<encryption>' + '<enc:EncryptedData>'.repeat(100), 8]]}), 'x'),
+      /malformed META-INF\/encryption\.xml \(unclosed <EncryptedData>\)/);
+    fastThrow('nav a flood', () => epub.parseEpub(epubWith({nav:
+      '<html><body><nav epub:type="toc">' +
+      '<a href="ch1.xhtml">x'.repeat(20000) + '</nav></body></html>'}), 'x'),
+      /table of contents too large \(cap 10000 entries\)/);
+    fastThrow('nav a unclosed', () => epub.parseEpub(epubWith({nav:
+      '<html><body><nav epub:type="toc">' +
+      '<a href="ch1.xhtml">x'.repeat(100) + '</nav></body></html>'}), 'x'),
+      /malformed navigation document \(unclosed <a>\)/);
+    const opfNcx = opf
+      .replace('<item id="nav" href="nav.xhtml" ' +
+        'media-type="application/xhtml+xml" properties="nav"/>',
+        '<item id="ncx" href="toc.ncx" ' +
+        'media-type="application/x-dtbncx+xml"/>')
+      .replace('<spine>', '<spine toc="ncx">')
+      .replace('<itemref idref="nav"/>', '');
+    const ncxBook = ncx => epubWith({opf: opfNcx,
+      files: [['OEBPS/toc.ncx', ncx, 8]]});
+    fastThrow('ncx navPoint flood', () => epub.parseEpub(ncxBook(
+      '<ncx><navMap>' +
+      '<navPoint><navLabel><text>Ch</text></navLabel>'.repeat(20000) +
+      '</navMap></ncx>'), 'x'),
+      /table of contents too large \(cap 10000 entries\)/);
+    fastOk('ncx navPoint no content under cap', () =>
+      epub.parseEpub(ncxBook('<ncx><navMap>' +
+        '<navPoint><navLabel><text>Ch</text></navLabel>'.repeat(5000) +
+        '</navMap></ncx>'), 'x'),
+      r => r.passages.length === 6);
+    // Nested NCX still extracts every point in document order.
+    fastOk('ncx nested valid', () => epub.parseEpub(ncxBook(
+      '<ncx><navMap><navPoint id="n1"><navLabel><text>Chapter One</text>' +
+      '</navLabel><content src="ch1.xhtml#start"/>' +
+      '<navPoint id="n2"><navLabel><text>Chapter Two</text></navLabel>' +
+      '<content src="ch2.xhtml"/></navPoint></navPoint>' +
+      '</navMap></ncx>'), 'x'),
+      r => r.meta.chapters.length === 2 &&
+        r.meta.chapters[0].title === 'Chapter One' &&
+        r.meta.chapters[1].title === 'Chapter Two');
+    // Chapter XHTML scan: unterminated constructs never rescan.
+    fastOk('xhtml unterminated tag flood', () =>
+      epub.xhtmlBlocks('<body>' + '<span '.repeat(50000)),
+      r => r.length === 1);
+    fastOk('xhtml unclosed comment flood', () =>
+      epub.xhtmlBlocks('<body><p>hi</p>' + '<!--'.repeat(50000)),
+      r => r.length >= 1);
+    fastOk('xhtml unclosed cdata flood', () =>
+      epub.xhtmlBlocks('<body>' + '<![CDATA['.repeat(50000)),
+      r => Array.isArray(r));
+    // One megabyte-scale paragraph: splitLong is index-based.
+    fastOk('epub long paragraph split', () => epub.parseEpub(
+      epubWith({ch1: '<html><body><h1 id="start">Chapter One</h1><p>' +
+        'word '.repeat(400000) + '</p></body></html>'}), 'x'),
+      r => r.passages.length > 1000);
+    // NO-GO round 3: missing-spine flood. Entry lookup used to
+    // fall back to scanning (and re-lowercasing) every ZIP entry
+    // on every get(), so a spine of missing files was quadratic:
+    // 8000 missing itemrefs (under the 8192 OPF tag cap) against
+    // 4000 stored entries (under the 4096 entry cap) with long
+    // names took ~4.5s. The lowercase map built once in parseEpub
+    // makes each get O(1); the one real chapter still imports and
+    // the missing spine items are skipped, not fatal.
+    {
+      const pad = 'x'.repeat(160);
+      let manifest = '<item id="c1" href="ch1.xhtml" ' +
+        'media-type="application/xhtml+xml"/>';
+      let spine = '<itemref idref="c1"/>';
+      for (let i = 0; i < 8000; i++) {
+        manifest += `<item id="m${i}" href="missing-${pad}-${i}.xhtml" ` +
+          'media-type="application/xhtml+xml"/>';
+        spine += `<itemref idref="m${i}"/>`;
+      }
+      const floodOpf = '<?xml version="1.0"?><package><metadata ' +
+        'xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+        '<dc:identifier>urn:flood</dc:identifier>' +
+        '<dc:title>Flood</dc:title><dc:language>en</dc:language>' +
+        `</metadata><manifest>${manifest}</manifest>` +
+        `<spine>${spine}</spine></package>`;
+      const floodEntries = [['mimetype', 'application/epub+zip', 0],
+        ['META-INF/container.xml', container, 8],
+        ['OEBPS/content.opf', floodOpf, 8],
+        ['OEBPS/ch1.xhtml', ch1, 8]];
+      for (let i = 0; i < 4000; i++)
+        floodEntries.push([`OEBPS/dummy-${pad}-${i}.bin`, 'x', 0]);
+      const floodBytes = zip(floodEntries);
+      fastOk('epub missing-spine flood', () =>
+        epub.parseEpub(floodBytes, 'x'),
+        r => r.meta.title === 'Flood' && r.passages.length === 3);
+    }
+    // The O(1) fallback must still hit when stored entry case
+    // differs from every reference (container, OPF, nav, chapters,
+    // cover). Among case variants with no exact match, the first
+    // stored entry wins (the old linear find's semantics), so the
+    // decoy second variant of ch1 must not be read.
+    {
+      const caseBytes = zip([['mimetype', 'application/epub+zip', 0],
+        ['meta-inf/CONTAINER.XML', container, 8],
+        ['oebps/CONTENT.OPF', opf, 8], ['OEBPS/NAV.XHTML', nav, 8],
+        ['OEBPS/CH1.XHTML', ch1, 8],
+        ['OEBPS/ch1.Xhtml',
+          '<html><body><p>Decoy wrong case variant.</p></body></html>', 8],
+        ['OEBPS/CH2.XHTML', ch2, 0], ['OEBPS/COVER.JPG', 'JPEGDATA', 0]]);
+      fastOk('epub case-insensitive entry hit', () =>
+        epub.parseEpub(caseBytes, 'x'),
+        r => r.passages.length === 6 && r.meta.chapters.length === 2 &&
+          r.passages[1].en.includes('“bright” day') &&
+          !r.passages.some(p => (p.en ?? '').includes('Decoy')) &&
+          r.coverUrl.startsWith('data:image/jpeg;base64,'));
+    }
+    // NO-GO round 4: spine amplification. Per-entry/total caps
+    // did not bound spine processing: one chapter repeated by
+    // thousands of itemrefs was decoded/scanned/emitted per
+    // repeat, and emitted passage text was unbounded in total.
+    // Now cumulative spine bytes (repeats counted, checked before
+    // decoding) and cumulative passage characters fail by name;
+    // a repeated document is parsed once (dedupe by resolved
+    // entry identity) but its content is still emitted per spine
+    // occurrence within the caps — never silently dropped.
+    {
+      const spineOpf = refs => opf.replace(
+        '<spine><itemref idref="nav"/><itemref idref="c1"/>' +
+        '<itemref idref="c2"/></spine>',
+        '<spine>' + refs + '</spine>');
+      const repeat8000 = '<itemref idref="c1"/>'.repeat(8000);
+      // Markup-heavy chapter (~1 MB, almost no text): the spine
+      // byte cap is the bound that fires, at ~66 repeats, and
+      // dedupe means the 1 MB scan happens once, not 66 times.
+      fastThrow('epub repeated spine markup flood', () =>
+        epub.parseEpub(epubWith({opf: spineOpf(repeat8000),
+          ch1: '<html><body><h1>Chapter One</h1><p>hi</p>' +
+            ('<span title="' + 'x'.repeat(1000) + '"></span>')
+              .repeat(1000) + '</body></html>'}), 'x'),
+        /spine documents too large \(cap 64 MB processed, repeats counted\)/);
+      // Text-dense chapter (~1M passage chars per repeat): the
+      // passage-char cap fires first, at ~17 repeats, well under
+      // the spine byte cap.
+      fastThrow('epub repeated spine text flood', () =>
+        epub.parseEpub(epubWith({opf: spineOpf(repeat8000),
+          ch1: '<html><body><h1>Chapter One</h1><p>' +
+            'word '.repeat(200000) + '</p></body></html>'}), 'x'),
+        /book text too large \(cap 16777216 passage characters\)/);
+      // Tiny-block amplification in a single document: millions
+      // of <p>a</p> blocks fail while scanning, not after every
+      // block object is built.
+      fastThrow('epub tiny block flood', () =>
+        epub.parseEpub(epubWith({opf: spineOpf('<itemref idref="c1"/>'),
+          ch1: '<html><body>' + '<p>a</p>'.repeat(300000) +
+            '</body></html>'}), 'x'),
+        /too many passages \(cap 250000\)/);
+      // Dedupe is parse-only: the same chapter reached by direct,
+      // ./-aliased, case-variant, and percent-encoded manifest
+      // items emits its passages four times (4 chapters), within
+      // the caps; a nav document reached by alias is still the
+      // TOC doc and emits nothing.
+      const aliasOpf = spineOpf(
+        '<itemref idref="nava"/><itemref idref="c1"/>' +
+        '<itemref idref="c1a"/><itemref idref="c1b"/>' +
+        '<itemref idref="c1c"/>')
+        .replace('<item id="c2"',
+          '<item id="nava" href="./nav.xhtml" ' +
+          'media-type="application/xhtml+xml"/>' +
+          '<item id="c1a" href="./ch1.xhtml" ' +
+          'media-type="application/xhtml+xml"/>' +
+          '<item id="c1b" href="CH1.XHTML" ' +
+          'media-type="application/xhtml+xml"/>' +
+          '<item id="c1c" href="%63h1.xhtml" ' +
+          'media-type="application/xhtml+xml"/><item id="c2"');
+      fastOk('epub repeated spine content kept', () =>
+        epub.parseEpub(epubWith({opf: aliasOpf}), 'x'),
+        r => r.passages.length === 12 && r.meta.chapters.length === 4 &&
+          r.meta.chapters.every(c => c.title === 'Chapter One' &&
+            c.passages === 3));
+    }
+    // NO-GO round 4: OPDS 2.0 null shapes. Untrusted JSON with
+    // null/non-object publications, navigation, links, images,
+    // metadata, and authors used to crash with a TypeError
+    // (links:[null] dereferenced l.href); now they are dropped
+    // or defaulted and the valid entries still parse.
+    fastOk('opds2 null shapes', () => opds.parseOpds(JSON.stringify({
+      metadata: null,
+      publications: [null, 'x', {metadata: null, links: [null]},
+        {metadata: {title: 'Real', identifier: 123, description: null,
+            author: [null, {name: null}, 'Ann', 42]},
+          links: [null, {href: null}, {href: 42, type: null},
+            {rel: 'http://opds-spec.org/acquisition', href: 'real.epub',
+              type: 'application/epub+zip'}],
+          images: [null, {href: null}, {href: 'real.jpg'}]}],
+      navigation: [null, {title: null, links: null},
+        {title: 'Browse', links: [null,
+          {href: 'nav', type: 'application/opds+json'}]}],
+      links: [null, {rel: 'next', href: null},
+        {rel: ['next'], href: 'page2'}],
+    }), 'https://e.com/opds/'),
+      r => r.title === 'OPDS catalog' && r.entries.length === 2 &&
+        r.entries[0].title === 'Real' && r.entries[0].id === '123' &&
+        r.entries[0].author === 'Ann, 42' &&
+        r.entries[0].epubUrl === 'https://e.com/opds/real.epub' &&
+        r.entries[0].coverUrl === 'https://e.com/opds/real.jpg' &&
+        r.entries[1].navigationUrl === 'https://e.com/opds/nav' &&
+        r.nextUrl === 'https://e.com/opds/page2');
+    fastOk('opds null root and body', () => [
+      opds.parseOpdsJson(null, 'https://e.com/'),
+      opds.parseOpdsJson('x', 'https://e.com/'),
+      opds.parseOpds(null, 'https://e.com/'),
+      opds.parseOpdsJson({metadata: 'x', publications: 'x',
+        navigation: {}, links: 'x'}, 'https://e.com/')],
+      r => r[0].entries.length === 0 && r[0].title === 'OPDS catalog' &&
+        r[1].entries.length === 0 && r[2] === null &&
+        r[3].entries.length === 0);
+    fastThrow('opds atom null body', () =>
+      opds.parseOpdsAtom(null, 'https://e.com/'),
+      /catalog: malformed OPDS feed/);
+    // NO-GO round 5: inflate block/symbol floods. Fixed Huffman
+    // tables are cached (built once), and blocks/symbols/empty
+    // blocks/dynamic blocks are bounded against the declared
+    // output — empty/tiny-block streams that produce little or
+    // no output used to burn unbounded CPU under the byte budget
+    // (each fixed block rebuilt 288+32 Huffman entries).
+    const bitWriter = () => {
+      const bits = [];
+      return {
+        push(v, n) { for (let i = 0; i < n; i++) bits.push((v >> i) & 1); },
+        code(c, n) { for (let i = n - 1; i >= 0; i--) bits.push((c >> i) & 1); },
+        bytes() {
+          const out = new Uint8Array(Math.ceil(bits.length / 8));
+          bits.forEach((b, i) => { out[i >> 3] |= b << (i & 7); });
+          return out;
+        },
+      };
+    };
+    const fixedFlood = (n, byte) => {
+      const w = bitWriter();
+      for (let b = 0; b < n; b++) {
+        w.push(b === n - 1 ? 1 : 0, 1); w.push(1, 2); // fixed block
+        if (byte !== undefined) w.code(0x30 + byte, 8); // literal
+        w.code(0, 7); // end-of-block
+      }
+      return w.bytes();
+    };
+    fastThrow('inflate empty fixed flood, declared 0', () =>
+      epub.inflate(fixedFlood(200000), 0),
+      /too many empty deflate blocks \(cap 1024\)/);
+    fastThrow('inflate empty fixed flood, declared huge', () =>
+      epub.inflate(fixedFlood(200000), 10000000),
+      /too many empty deflate blocks \(cap 1024\)/);
+    fastThrow('inflate 1-byte fixed block symbol flood', () =>
+      epub.inflate(fixedFlood(200000, 65), 200000),
+      /too many deflate symbols for declared entry size/);
+    fastOk('inflate many fixed blocks within bound', () =>
+      epub.inflate(fixedFlood(5000, 65), 5000),
+      r => r.length === 5000 && r.every(b => b === 65));
+    { // Empty stored blocks: 5 bytes each, no output.
+      const stored = new Uint8Array(200000 * 5);
+      for (let i = 0; i < 200000; i++)
+        stored.set([i === 199999 ? 1 : 0, 0, 0, 255, 255], i * 5);
+      fastThrow('inflate empty stored flood', () =>
+        epub.inflate(stored, 0),
+        /too many empty deflate blocks \(cap 1024\)/);
+    }
+    { // Dynamic blocks each emitting 1 byte: header table rebuild
+      // per block is the expensive kind, bounded vs declared size.
+      // Code-length code: symbols 0/1/17/18 at length 2
+      // (canonical codes 00/01/10/11); lit code: 'A' and EOB at
+      // length 1 (codes 0/1); distance code empty.
+      const dynBlock = (w, final) => {
+        w.push(final ? 1 : 0, 1); w.push(2, 2); // dynamic
+        w.push(0, 5); w.push(0, 5); w.push(14, 4); // hlit/hdist/hclen
+        const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12,
+          3, 13, 2, 14, 1, 15];
+        for (let i = 0; i < 18; i++)
+          w.push([0, 1, 17, 18].includes(order[i]) ? 2 : 0, 3);
+        w.code(3, 2); w.push(54, 7); // 65 zero lengths (11+54)
+        w.code(1, 2); // length 1 for 'A' (symbol 65)
+        w.code(3, 2); w.push(127, 7); // 138 zeros
+        w.code(3, 2); w.push(41, 7); // 52 zeros -> symbol 256 next
+        w.code(1, 2); // length 1 for end-of-block
+        w.code(0, 2); // distance length 0
+        w.code(0, 1); // literal 'A'
+        w.code(1, 1); // end-of-block
+      };
+      const one = bitWriter(); dynBlock(one, true);
+      fastOk('inflate dynamic block fixture is valid', () =>
+        epub.inflate(one.bytes(), 1),
+        r => r.length === 1 && r[0] === 65);
+      const w = bitWriter();
+      for (let b = 0; b < 5000; b++) dynBlock(w, b === 4999);
+      fastThrow('inflate dynamic block flood', () =>
+        epub.inflate(w.bytes(), 5000),
+        /too many dynamic deflate blocks for declared entry size/);
+    }
+    // NO-GO round 5: buildSegments linear + picker token cap.
+    fastOk('buildSegments many ranges+marks', () =>
+      rt2.buildSegments('a '.repeat(100000),
+        Array.from({length: 50000}, (_, i) =>
+          ({start: i * 4, end: i * 4 + 1})), [{text: 'a'}]),
+      r => r.map(x => x.text).join('') === 'a '.repeat(100000) &&
+        r.filter(x => x.mark === 0).length === 100000);
+    fastOk('buildSegments many absent marks', () =>
+      rt2.buildSegments('word '.repeat(40000), [],
+        Array.from({length: 20000}, (_, i) => ({text: 'word' + i}))
+          .concat([{text: 'word'}])),
+      r => r.filter(x => x.mark === 20000).length === 40000);
+    fastOk('buildSegments duplicate marks', () =>
+      rt2.buildSegments('alice '.repeat(20000), [],
+        Array.from({length: 50000}, () => ({text: 'alice'}))),
+      r => r.filter(x => x.mark === 0).length === 20000);
+    fastThrow('picker token cap', () =>
+      rt2.tokenizeForSelection('字'.repeat(1000000)),
+      /passage too long for the picker \(cap 2000 tokens\)/);
+    fastOk('picker tokens at cap', () =>
+      rt2.tokenizeForSelection('字'.repeat(2000)),
+      r => r.length === 2000);
+    // NO-GO round 5: OPDS href scheme allowlist (atom + json,
+    // acquisition/navigation/cover/next, entity-encoded and
+    // whitespace/case-disguised schemes, valid fallback wins).
+    fastOk('opds atom href schemes', () => opds.parseOpds(
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>L</title>' +
+      '<link rel="next" href="javascript:alert(1)"/>' +
+      '<link rel="next" href="/page2"/>' +
+      '<entry><title>NavFallback</title><id>1</id>' +
+      '<link rel="http://opds-spec.org/acquisition" ' +
+      'href="javascript&#58;alert(1)" type="application/epub+zip"/>' +
+      '<link rel="subsection" href="fiction" ' +
+      'type="application/atom+xml"/></entry>' +
+      '<entry><title>Good</title><id>2</id>' +
+      '<link rel="http://opds-spec.org/image" ' +
+      'href="data:image/png;base64,AAAA"/>' +
+      '<link rel="http://opds-spec.org/acquisition" ' +
+      'href="file:///etc/passwd" type="application/epub+zip"/>' +
+      '<link rel="http://opds-spec.org/acquisition" href="/b.epub" ' +
+      'type="application/epub+zip"/></entry>' +
+      '<entry><title>OnlyBad</title><id>3</id>' +
+      '<link rel="http://opds-spec.org/acquisition" ' +
+      'href=" JaVaScRiPt:alert(1)" type="application/epub+zip"/>' +
+      '</entry></feed>', 'https://e.com/opds'),
+      r => r.nextUrl === 'https://e.com/page2' &&
+        r.entries.length === 2 &&
+        r.entries[0].navigationUrl === 'https://e.com/fiction' &&
+        !r.entries[0].epubUrl &&
+        r.entries[1].epubUrl === 'https://e.com/b.epub' &&
+        !r.entries[1].coverUrl);
+    fastOk('opds2 href schemes', () => opds.parseOpds(JSON.stringify({
+      metadata: {title: 'F'},
+      links: [{rel: 'next', href: 'data:text/html,x'},
+        {rel: 'next', href: 'page2'}],
+      publications: [
+        {metadata: {title: 'BadThenGood'}, links: [
+          {rel: 'http://opds-spec.org/acquisition',
+            href: 'javascript:alert(1)', type: 'application/epub+zip'},
+          {rel: 'http://opds-spec.org/acquisition', href: 'good.epub',
+            type: 'application/epub+zip'}],
+         images: [{href: 'file:///x.jpg'}, {href: 'cover.jpg'}]},
+        {metadata: {title: 'NavFallback'}, links: [
+          {rel: 'http://opds-spec.org/acquisition',
+            href: 'blob:https://e.com/x', type: 'application/epub+zip'},
+          {rel: 'subsection', href: 'nav',
+            type: 'application/opds+json'}]},
+      ]}), 'https://e.com/opds/'),
+      r => r.nextUrl === 'https://e.com/opds/page2' &&
+        r.entries.length === 2 &&
+        r.entries[0].epubUrl === 'https://e.com/opds/good.epub' &&
+        r.entries[0].coverUrl === 'https://e.com/opds/cover.jpg' &&
+        r.entries[1].navigationUrl === 'https://e.com/opds/nav' &&
+        !r.entries[1].epubUrl);
+    // NO-GO round 5: library/meta/passages/views shape guards +
+    // package passage caps. Malformed shapes fail by name or drop
+    // the bad entry/field; valid content still parses.
+    const guard = require(process.argv[1] + '/package-guard.js');
+    fastOk('guard meta malformed optionals', () => guard.guardMeta({
+      slug: 'x', title: 'T', chapters: 'no', version: 'v2',
+      settings: [null, {id: 'a', label: 'A', type: 'toggle',
+        default: true}, {id: 'b', label: 'B', type: 'bogus'}],
+      plugins: [{id: 'p', capabilities: 'no',
+        rail: {icon: 'i', label: 'L', panel: 'notes'}}, null]}),
+      r => r.slug === 'x' && r.kind === 'package' &&
+        r.chapters === undefined && r.version === undefined &&
+        r.settings.length === 1 && r.plugins.length === 1 &&
+        r.plugins[0].rail.panel === 'notes');
+    fastThrow('guard meta null', () => guard.guardMeta(null),
+      /Invalid meta\.json: slug\/title required/);
+    fastThrow('guard meta chapters cap', () => guard.guardMeta({
+      slug: 'x', title: 'T',
+      chapters: Array.from({length: 10001}, () =>
+        ({id: 'c', title: 'C', passages: 1}))}),
+      /meta\.json: too many chapters \(cap 10000\)/);
+    fastOk('guard passages malformed entries', () =>
+      guard.guardPassages({passages: [null, 'x',
+        {id: 'a', en: 'hi'}, {id: 'a', en: 'dup'},
+        {id: 'b', zh: {x: 1}, en: 'yo'}, {id: 'c'}],
+        spans: [null, {passageId: 'a', text: 'hi', detail: 'd'}]}),
+      r => r.passages.length === 2 && r.passages[0].en === 'hi' &&
+        r.passages[1].en === 'yo' && r.spans.length === 1);
+    fastThrow('guard passages root shape', () =>
+      guard.guardPassages([]), /passages\.json: malformed/);
+    fastThrow('guard passages count cap', () =>
+      guard.guardPassages({passages: new Array(250001).fill(null)}),
+      /passages\.json: too many passages \(cap 250000\)/);
+    fastThrow('guard passage field cap', () =>
+      guard.guardPassages({passages: [{id: 'a',
+        en: 'x'.repeat(20001)}]}),
+      /passage field too large \(cap 20000 characters\)/);
+    { const big = 'x'.repeat(20000);
+      fastThrow('guard passage total chars cap', () =>
+        guard.guardPassages({passages: Array.from({length: 900},
+          (_, i) => ({id: 'p' + i, en: big}))}),
+        /book text too large \(cap 16777216 passage characters\)/);
+    }
+    fastOk('guard view malformed entries', () =>
+      guard.guardView({id: 'v', title: 'V',
+        augmentations: [null, {passageId: 'a', py: 'pin'}],
+        entities: [null, {name: 'Alice', kind: 'person',
+          detail: 'd'}],
+        settings: 'no'}, 'views/v.json'),
+      r => r.view.augmentations.length === 1 &&
+        r.view.entities.length === 1 && r.textChars > 0);
+    fastThrow('guard view null', () =>
+      guard.guardView(null, 'views/x.json'),
+      /views\/x\.json: malformed view \(id\/title required\)/);
+    fastThrow('guard view entities cap', () =>
+      guard.guardView({id: 'v', title: 'V',
+        entities: new Array(50001).fill(null)}, 'views/v.json'),
+      /too many entities \(cap 50000\)/);
+    fastThrow('guard views index shape', () =>
+      guard.guardViewsIndex({views: 'x'}),
+      /views\/index\.json: malformed view index/);
+    fastOk('guard library malformed entries + schemes', () =>
+      guard.guardLibrary({books: ['alice', '../etc', null, 42,
+        {slug: 'b', title: {}, url: 'javascript:alert(1)'},
+        {slug: 'c', url: 'c/'}, {slug: 'd'}]},
+        'https://e.com/lib/library.json'),
+      r => r.length === 3 && r[0].slug === 'alice' &&
+        r[1].url === 'https://e.com/lib/c/' &&
+        r[2].url === 'https://e.com/lib/d/');
+    fastThrow('guard library root shape', () =>
+      guard.guardLibrary({books: 'x'}, 'https://e.com/library.json'),
+      /catalog: malformed library\.json/);
+    fastThrow('guard library entry cap', () =>
+      guard.guardLibrary({books: new Array(501).fill('a')},
+        'https://e.com/library.json'),
+      /catalog: too many entries \(501, cap 500\)/);
+    // Real repo packages pass the guards unchanged in count.
+    fastOk('guard real packages', () => {
+      const out = {};
+      for (const slug of ['alice', 'three-kingdoms', 'sanguo']) {
+        const dir = process.argv[2] + '/' + slug;
+        const meta = guard.guardMeta(JSON.parse(
+          fs.readFileSync(dir + '/meta.json')));
+        const {passages, spans} = guard.guardPassages(JSON.parse(
+          fs.readFileSync(dir + '/passages.json')));
+        const idx = guard.guardViewsIndex(JSON.parse(
+          fs.readFileSync(dir + '/views/index.json')));
+        const views = idx.map(f => guard.guardView(JSON.parse(
+          fs.readFileSync(dir + '/views/' + f)), 'views/' + f).view);
+        out[slug] = [meta.slug, passages.length, spans.length,
+          views.length];
+      }
+      return out;
+    }, r => r.alice[1] === 12 && r.sanguo[1] === 3694 &&
+      r['three-kingdoms'][2] === 34);
+    // NO-GO round 6: spans index map + entity counts single pass
+    // + memoized stats prefix. Timed at package-cap scale: the
+    // old per-passage span filter / per-entity book filter were
+    // quadratic here.
+    fastOk('spans index map at cap scale', () => {
+      const spans = Array.from({length: 100000}, (_, i) => ({
+        passageId: 'p' + (i % 1000), kind: 'vocab',
+        text: 'w' + i, detail: ''}));
+      const index = rt2.indexSpansByPassage(spans);
+      let total = 0;
+      for (let i = 0; i < 250000; i++)
+        total += (index.get('p' + (i % 1000)) ?? []).length;
+      return {size: index.size, total,
+        first: index.get('p7')[0].text,
+        missing: index.get('nope')};
+    }, r => r.size === 1000 && r.total === 25000000 &&
+      r.first === 'w7' && r.missing === undefined);
+    fastOk('entity counts single pass (suffix/dup/empty)', () => {
+      const entities = [{name: 'Alice'}, {name: 'lice'},
+        {name: 'Alice'}, {name: 'Bob'}, {name: ''}];
+      const passages = [{id: 'a', en: 'Alice met Alice'},
+        {id: 'b', en: 'Bob and Alice'}, {id: 'c', zh: '爱丽丝'}];
+      return rt2.entityPassageCounts(entities, passages);
+    }, r => JSON.stringify(r) === JSON.stringify([2, 2, 2, 1, 3]));
+    fastOk('entity counts at cap scale', () => {
+      const entities = Array.from({length: 10000}, (_, i) =>
+        ({name: 'Entity' + i + 'Name'}));
+      const passages = Array.from({length: 10000}, (_, i) => ({
+        id: 'p' + i,
+        en: 'some prose Entity123Name and Entity9999Name here ' + i}));
+      const counts = rt2.entityPassageCounts(entities, passages);
+      return [counts[123], counts[9999], counts[0],
+        counts.reduce((n, c) => n + c, 0)];
+    }, r => JSON.stringify(r) === JSON.stringify(
+      [10000, 10000, 0, 20000]));
+    fastOk('reading minutes prefix sums', () => {
+      const passages = Array.from({length: 50000}, (_, i) => ({
+        id: 'p' + i, en: 'one two three four five six seven'}));
+      const prefix = rt2.readingMinutesPrefix(passages);
+      let acc = 0;
+      for (let i = 0; i < 50000; i++)
+        acc += rt2.readingMinutesBetween(prefix, i, i + 1);
+      return {acc, whole: rt2.readingMinutes(passages),
+        slice: rt2.readingMinutesBetween(prefix, 10, 20),
+        direct: rt2.readingMinutes(passages, 10, 20)};
+    }, r => Math.abs(r.acc - r.whole) < 1e-6 &&
+      Math.abs(r.slice - r.direct) < 1e-9);
+    // NO-GO round 6: XML comments/CDATA in metadata scanning.
+    // Commented entries do not count toward the cap, CDATA title
+    // text is not markup, comment text does not leak into fields.
+    fastOk('opds comments/CDATA not markup', () => opds.parseOpds(
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>L</title>' +
+      '<!-- <entry><title>Fake</title></entry> -->'.repeat(600) +
+      '<entry><title><![CDATA[Real </title><entry>fake]]></title>' +
+      '<id>1</id><summary>Hi <!-- secret > stuff --> there</summary>' +
+      '<!-- <link rel="http://opds-spec.org/acquisition" ' +
+      'href="/fake.epub" type="application/epub+zip"/> -->' +
+      '<link rel="http://opds-spec.org/acquisition" href="/real.epub" ' +
+      'type="application/epub+zip"/></entry></feed>',
+      'https://e.com/opds'),
+      r => r.entries.length === 1 &&
+        r.entries[0].title === 'Real </title><entry>fake' &&
+        r.entries[0].summary === 'Hi there' &&
+        r.entries[0].epubUrl === 'https://e.com/real.epub');
+    fastOk('epub commented rootfile/title/item + encryption', () => {
+      const commentedContainer = container.replace('<rootfiles>',
+        '<rootfiles><!-- <rootfile full-path="OEBPS/fake.opf"/> -->');
+      const commentedOpf = opf
+        .replace('<dc:title>', '<!-- <dc:title>Fake</dc:title> --><dc:title>')
+        .replace('<item id="c2"',
+          '<!-- <item id="cX" href="fake.xhtml" ' +
+          'media-type="application/xhtml+xml"/> --><item id="c2"');
+      const encryption = '<?xml version="1.0"?><encryption ' +
+        'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+        '<!-- <EncryptedData><EncryptionMethod Algorithm="x"/>' +
+        '<CipherReference URI="OEBPS/ch1.xhtml"/></EncryptedData> -->' +
+        '<![CDATA[<EncryptedData>not real</EncryptedData>]]>' +
+        '</encryption>';
+      return epub.parseEpub(zip([['mimetype', 'application/epub+zip', 0],
+        ['META-INF/container.xml', commentedContainer, 8],
+        ['META-INF/encryption.xml', encryption, 8],
+        ['OEBPS/content.opf', commentedOpf, 8],
+        ['OEBPS/nav.xhtml', nav, 8], ['OEBPS/ch1.xhtml', ch1, 8],
+        ['OEBPS/ch2.xhtml', ch2, 0], ['OEBPS/cover.jpg', 'JPEGDATA', 0]]),
+        'x');
+    }, r => r.meta.title === 'Test & Tales' && r.passages.length === 6);
+    fastOk('stripTags comment/PI/CDATA', () =>
+      epub.stripTags('a <!-- x > y --> b <?pi <b>?> ' +
+        '<![CDATA[<keep>]]> <span title="1>2">c</span>'),
+      r => r === 'a b <keep> c');
+    fastOk('xml comment flood linear', () => opds.parseOpds(
+      '<feed><title>T</title>' +
+      '<!-- <entry><link href="x"/> -->'.repeat(20000) +
+      '<entry><title>Real</title><id>1</id>' +
+      '<link rel="subsection" href="nav"/></entry></feed>',
+      'https://e.com/'),
+      r => r.entries.length === 1 &&
+        r.entries[0].navigationUrl === 'https://e.com/nav');
+    // NO-GO round 6: TOC anchor pending ids — an id on an empty
+    // element belongs to the next text block.
+    fastOk('xhtml pending anchor ids', () => epub.xhtmlBlocks(
+      '<section id="s"><h1>Head</h1><p>body text</p></section>' +
+      '<div id="x"></div><p>next para</p>' +
+      '<p><a id="y"></a></p><p>last para</p>'),
+      r => JSON.stringify(r.map(b => [b.text, b.heading, b.ids])) ===
+        JSON.stringify([['Head', 1, ['s']], ['body text', 0, []],
+          ['next para', 0, ['x']], ['last para', 0, ['y']]]));
+    fastOk('epub TOC anchor on empty element starts chapter', () => {
+      const doc = '<html><body><p>Intro text here.</p>' +
+        '<div id="part2"></div><p>Second part begins.</p>' +
+        '<p>More second part.</p></body></html>';
+      const tocNav = '<html><body><nav epub:type="toc"><ol>' +
+        '<li><a href="ch1.xhtml">Part One</a></li>' +
+        '<li><a href="ch1.xhtml#part2">Part Two</a></li>' +
+        '</ol></nav></body></html>';
+      return epub.parseEpub(zip([['mimetype', 'application/epub+zip', 0],
+        ['META-INF/container.xml', container, 8],
+        ['OEBPS/content.opf', opf, 8], ['OEBPS/nav.xhtml', tocNav, 8],
+        ['OEBPS/ch1.xhtml', doc, 8], ['OEBPS/ch2.xhtml', ch2, 0]]), 'x');
+    }, r => r.meta.chapters.length === 3 &&
+      r.meta.chapters[1].title === 'Part Two' &&
+      r.meta.chapters[1].passages === 2);
+    // NO-GO round 6: slug content hash — same title+identifier,
+    // different text = different book; same text, any source =
+    // same slug (progress kept on re-import).
+    fastOk('epub slug content hash', () => {
+      const other = zip([['mimetype', 'application/epub+zip', 0],
+        ['META-INF/container.xml', container, 8],
+        ['OEBPS/content.opf', opf, 8], ['OEBPS/nav.xhtml', nav, 8],
+        ['OEBPS/ch1.xhtml', ch1, 8],
+        ['OEBPS/ch2.xhtml',
+          '<html><body><h1>Chapter Two</h1>' +
+          '<p>Completely different ending.</p></body></html>', 0],
+        ['OEBPS/cover.jpg', 'JPEGDATA', 0]]);
+      const a = epub.parseEpub(bytes, 'https://a.example/x.epub');
+      const b = epub.parseEpub(other, 'https://a.example/x.epub');
+      const c = epub.parseEpub(bytes, 'file:///elsewhere.epub');
+      return [a.meta.slug, b.meta.slug, c.meta.slug];
+    }, r => r[0] !== r[1] && r[0] === r[2] &&
+      r[0].startsWith('epub-test-tales-'));
+    // NO-GO round 6: OPDS typeless links (atom + json).
+    fastOk('opds atom typeless links', () => opds.parseOpds(
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>L</title>' +
+      '<entry><title>TypelessEpub</title><id>1</id>' +
+      '<link rel="http://opds-spec.org/acquisition" href="/a.epub"/></entry>' +
+      '<entry><title>BareEpubHref</title><id>2</id>' +
+      '<link href="/b.epub"/></entry>' +
+      '<entry><title>TypelessPdf</title><id>3</id>' +
+      '<link rel="http://opds-spec.org/acquisition" href="/c.pdf"/></entry>' +
+      '<entry><title>TypedPdf</title><id>4</id>' +
+      '<link rel="http://opds-spec.org/acquisition" href="/d" ' +
+      'type="application/pdf"/></entry>' +
+      '<entry><title>TypelessNav</title><id>5</id>' +
+      '<link rel="subsection" href="fiction"/></entry>' +
+      '<entry><title>UpperType</title><id>6</id>' +
+      '<link rel="http://opds-spec.org/acquisition" href="/e" ' +
+      'type="APPLICATION/EPUB+ZIP"/></entry></feed>',
+      'https://e.com/opds'),
+      r => r.entries.length === 4 &&
+        r.entries[0].epubUrl === 'https://e.com/a.epub' &&
+        r.entries[1].epubUrl === 'https://e.com/b.epub' &&
+        r.entries[2].navigationUrl === 'https://e.com/fiction' &&
+        r.entries[3].epubUrl === 'https://e.com/e');
+    fastOk('opds2 typeless links', () => opds.parseOpds(JSON.stringify({
+      metadata: {title: 'F'},
+      publications: [
+        {metadata: {title: 'TypelessAcq'}, links: [
+          {rel: 'http://opds-spec.org/acquisition', href: 'a.epub'}]},
+        {metadata: {title: 'BareEpub'}, links: [{href: 'b.epub'}]},
+        {metadata: {title: 'TypelessPdf'}, links: [
+          {rel: 'http://opds-spec.org/acquisition', href: 'c.pdf'}]},
+      ],
+      navigation: [
+        {title: 'TypelessNav', links: [{href: 'fiction'}]},
+        {title: 'RelNav', links: [{rel: 'subsection', href: 'more'}]},
+      ]}), 'https://e.com/opds/'),
+      r => r.entries.length === 4 &&
+        r.entries[0].epubUrl === 'https://e.com/opds/a.epub' &&
+        r.entries[1].epubUrl === 'https://e.com/opds/b.epub' &&
+        r.entries[2].navigationUrl === 'https://e.com/opds/fiction' &&
+        r.entries[3].navigationUrl === 'https://e.com/opds/more');
+    // NO-GO round 6: phrase continuation offsets — chunks carry
+    // exact field offsets; a repeated phrase tints the picked
+    // occurrence and a boundary-spanning phrase tints both parts.
+    fastOk('phrase continuation offsets', () => {
+      const pag = require(process.argv[1] + '/paginate.js');
+      const layout = pag.readerLayout(393, 420, '',
+        {railInset: 76, headerHeight: 64, footerHeight: 24});
+      const sentence = 'alpha beta gamma delta epsilon zeta. ';
+      const passage = {id: 'ch1-p001', en: sentence.repeat(30)};
+      const opts = {showPinyin: true, showEnglish: true,
+        spanCount: 0, hasMargin: false};
+      const chunks = pag.splitPassage(passage, layout,
+        pag.typeSizes(17), opts);
+      const joined = chunks.map(c => c.en).join('');
+      let cumulative = 0;
+      const offsetsOk = chunks.every(c => {
+        const ok = (c.offsets?.en ?? 0) === cumulative;
+        cumulative += c.en.length;
+        return ok;
+      });
+      // Second occurrence of 'beta' overall.
+      const firstBeta = passage.en.indexOf('beta');
+      const secondBeta = passage.en.indexOf('beta', firstBeta + 1);
+      const picked = {start: secondBeta, end: secondBeta + 4};
+      const tinted = chunks.flatMap(c => {
+        const local = rt2.rangeInChunk(
+          picked, c.offsets?.en ?? 0, c.en.length);
+        return local ? [c.en.slice(local.start, local.end)] : [];
+      });
+      // Phrase spanning the first chunk boundary.
+      const boundary = chunks[0].en.length;
+      const spanning = {start: boundary - 3, end: boundary + 4};
+      const parts = chunks.flatMap(c => {
+        const local = rt2.rangeInChunk(
+          spanning, c.offsets?.en ?? 0, c.en.length);
+        return local ? [c.en.slice(local.start, local.end)] : [];
+      });
+      // Fill-split path (paginate) carries offsets too.
+      const spreads = pag.paginate(
+        [{id: 'ch1-p000', en: 'Short intro passage here.'}, passage],
+        layout, pag.typeSizes(17), () => opts);
+      const pagedChunks = spreads.flatMap(sp => sp.columns.flat())
+        .filter(c => pag.lineRef(c.id) === 'ch1-p001');
+      return {joinedOk: joined === passage.en, offsetsOk,
+        chunkCount: chunks.length, tinted, parts,
+        wantSpan: passage.en.slice(spanning.start, spanning.end),
+        pagedJoined: pagedChunks.map(c => c.en).join(''),
+        pagedOffsets: pagedChunks.map(c => c.offsets?.en ?? 0)};
+    }, r => r.joinedOk && r.offsetsOk && r.chunkCount > 1 &&
+      JSON.stringify(r.tinted) === JSON.stringify(['beta']) &&
+      r.parts.join('') === r.wantSpan && r.parts.length === 2 &&
+      r.pagedJoined.length > 0 &&
+      r.pagedOffsets.every((o, i) => i === 0 || o > r.pagedOffsets[i - 1]));
+  }
+  if (opds.parseOpds('{"books":["alice"]}', 'https://x.example/library.json') !== null) {
+    console.log('FAIL opds sniff library.json'); fail++; }
+  for (const [inp, want] of [
+      ['example.com/opds', 'https://example.com/opds'],
+      ['https://example.com/opds/books', 'https://example.com/opds/books'],
+      ['https://example.com/feed.xml', 'https://example.com/feed.xml']])
+    if (rt2.normalizeCatalogUrl(inp) !== want) {
+      console.log('FAIL catalog normalize opds', inp,
+        rt2.normalizeCatalogUrl(inp)); fail++; }
+  // Phrase highlights: tokenizer offsets, range, merge, segments
+  const text = 'Alice was beginning to get very tired.';
+  const toks = rt2.tokenizeForSelection(text);
+  if (!(toks.map(t => t.text).join('') === text &&
+        toks.filter(t => t.selectable).length === 7)) {
+    console.log('FAIL phrase tokens en', JSON.stringify(toks)); fail++; }
+  const sel = toks.map((t, i) => [t, i]).filter(([t]) => t.selectable);
+  const hl = rt2.rangeFromTokens('ch1-p001', 'en', text, toks,
+    sel[1][1], sel[3][1]);
+  if (hl.text !== 'was beginning to' || hl.start !== 6) {
+    console.log('FAIL phrase range', JSON.stringify(hl)); fail++; }
+  const zhText = '话说天下大势，分久必合。';
+  const zhToks = rt2.tokenizeForSelection(zhText);
+  const zhHl = rt2.rangeFromTokens('ch1-p001', 'zh', zhText, zhToks, 2, 5);
+  if (zhHl.text !== '天下大势') {
+    console.log('FAIL phrase range zh', JSON.stringify(zhHl)); fail++; }
+  let ranges = rt2.addRangeHighlight([], hl, text);
+  ranges = rt2.addRangeHighlight(ranges,
+    rt2.rangeFromTokens('ch1-p001', 'en', text, toks, sel[3][1], sel[4][1]),
+    text);
+  if (!(ranges.length === 1 && ranges[0].text === 'was beginning to get')) {
+    console.log('FAIL phrase merge', JSON.stringify(ranges)); fail++; }
+  const segs = rt2.buildSegments(text, ranges, [{text: 'Alice'}]);
+  if (!(segs.map(x => x.text).join('') === text &&
+        segs.filter(x => x.highlighted).map(x => x.text).join('') ===
+          'was beginning to get' &&
+        segs.some(x => x.mark === 0 && x.text === 'Alice'))) {
+    console.log('FAIL phrase segments', JSON.stringify(segs)); fail++; }
+  const {buildMarkdownExport: bme, exportCount: ec} =
+    require(process.argv[1] + '/export.js');
+  const md = bme({title: 'Alice', passages: books['alice'].slice(0, 3),
+    highlights: [], rangeHighlights: [{ref: books['alice'][0].id,
+      text: 'was beginning'}], notes: {}, bookmarks: []});
+  if (!(md.includes('## Highlights') && md.includes('> was beginning') &&
+        ec({title: 'x', passages: [], highlights: [],
+          rangeHighlights: [{ref: 'a', text: 'b'}], notes: {},
+          bookmarks: []}) === 1)) {
+    console.log('FAIL phrase export', md); fail++; }
+  console.log('INFO epub/opds/phrase units ok, synthetic slug', pkg.meta.slug);
+}
+
 // Discrete CJK cells (validator NO-GO round 1): 263dp at 24pt
 // fits floor(263/24)=10 glyphs/line — 11 glyphs must be 2 lines
 // (the continuous model said 1), 20 glyphs 2, 21 glyphs 3.
@@ -786,6 +2023,526 @@ process.exit(fail ? 1 : 0);
         r = subprocess.run(['node', '-e', script, td, ROOT], capture_output=True, text=True)
         print(r.stdout, r.stderr[-500:])
         check('pagination math', r.returncode == 0)
+        # Streaming download caps (async): fetch-reader path and
+        # XHR-progress path (the React Native device path) must both
+        # abort mid-download past the cap, by name.
+        dl_script = r"""
+const dl = require(process.argv[1] + '/download.js');
+let fail = 0;
+const expectCap = async (label, promise) => {
+  try { await promise; console.log('FAIL cap no throw', label); fail++; }
+  catch (e) { if (!/download larger than .* cap/.test(e.message)) {
+    console.log('FAIL cap message', label, e.message); fail++; } }
+};
+(async () => {
+  if (!(dl.MAX_CATALOG_BYTES === 4 * 1024 * 1024 &&
+        dl.MAX_CATALOG_ENTRIES === 500)) {
+    console.log('FAIL catalog cap constants'); fail++; }
+  // fetch reader: chunks past cap -> cancel + named abort
+  let cancelled = false;
+  const chunks = [new Uint8Array(600), new Uint8Array(600), new Uint8Array(600)];
+  global.fetch = async () => ({status: 200, ok: true,
+    headers: {get: () => null},
+    body: {getReader: () => ({read: async () => chunks.length
+      ? {done: false, value: chunks.shift()} : {done: true},
+      cancel: async () => { cancelled = true; }})},
+    arrayBuffer: async () => new ArrayBuffer(0)});
+  await expectCap('reader over cap',
+    dl.fetchCapped('https://x.example/feed', 1000, 'catalog'));
+  if (!cancelled) { console.log('FAIL reader not cancelled'); fail++; }
+  // content-length past cap: abort before reading the body
+  let read = false;
+  global.fetch = async () => ({status: 200, ok: true,
+    headers: {get: () => '5000'},
+    body: {getReader: () => ({read: async () => { read = true;
+      return {done: true}; }, cancel: async () => {}}),
+      cancel: async () => {}},
+    arrayBuffer: async () => new ArrayBuffer(0)});
+  await expectCap('content-length over cap',
+    dl.fetchCapped('https://x.example/feed', 1000, 'catalog'));
+  if (read) { console.log('FAIL body read past content-length cap'); fail++; }
+  // under cap: bytes concatenate intact
+  const parts = [new Uint8Array([1, 2]), new Uint8Array([3])];
+  global.fetch = async () => ({status: 200, ok: true,
+    headers: {get: () => '3'},
+    body: {getReader: () => ({read: async () => parts.length
+      ? {done: false, value: parts.shift()} : {done: true},
+      cancel: async () => {}})},
+    arrayBuffer: async () => new ArrayBuffer(0)});
+  const okDl = await dl.fetchCapped('https://x.example/feed', 1000, 'catalog');
+  if (!(okDl.bytes.length === 3 && okDl.bytes[2] === 3)) {
+    console.log('FAIL reader under cap'); fail++; }
+  // no-reader fallback still enforces the cap
+  global.fetch = async () => ({status: 200, ok: true,
+    headers: {get: () => null}, body: null,
+    arrayBuffer: async () => new ArrayBuffer(2000)});
+  await expectCap('fallback over cap',
+    dl.fetchCapped('file:///tmp/book.epub', 1000, 'EPUB file'));
+  // XHR path (device): progress past cap aborts the request
+  let aborted = false;
+  global.XMLHttpRequest = class {
+    open() {} getResponseHeader() { return null; }
+    abort() { aborted = true; if (this.onabort) this.onabort(); }
+    send() { this.readyState = 3;
+      this.onprogress({loaded: 600, total: 1800});
+      this.onprogress({loaded: 1200, total: 1800}); }
+  };
+  await expectCap('xhr progress over cap',
+    dl.fetchCapped('https://x.example/book.epub', 1000, 'EPUB'));
+  if (!aborted) { console.log('FAIL xhr not aborted'); fail++; }
+  // XHR declared content-length past cap aborts at headers
+  aborted = false;
+  global.XMLHttpRequest = class {
+    open() {} getResponseHeader() { return '5000'; }
+    abort() { aborted = true; if (this.onabort) this.onabort(); }
+    send() { this.readyState = 2; this.onreadystatechange(); }
+  };
+  await expectCap('xhr content-length over cap',
+    dl.fetchCapped('https://x.example/feed', 1000, 'catalog'));
+  if (!aborted) { console.log('FAIL xhr headers not aborted'); fail++; }
+  // XHR under cap resolves with status + bytes
+  global.XMLHttpRequest = class {
+    open() {} getResponseHeader() { return '3'; }
+    abort() {}
+    send() { this.readyState = 2; this.onreadystatechange();
+      this.onprogress({loaded: 3, total: 3});
+      this.status = 200; this.response = new Uint8Array([9, 8, 7]).buffer;
+      this.onload(); }
+  };
+  const xhrOk = await dl.fetchCapped('https://x.example/feed', 1000, 'catalog');
+  if (!(xhrOk.ok && xhrOk.bytes.length === 3 && xhrOk.bytes[0] === 9)) {
+    console.log('FAIL xhr under cap'); fail++; }
+  // Capped JSON: a 404 body is not parsed (optional-file fallback
+  // signal), a 200 with invalid JSON is a named error.
+  delete global.XMLHttpRequest;
+  global.fetch = async () => ({status: 404, ok: false,
+    headers: {get: () => null}, body: null,
+    arrayBuffer: async () => new TextEncoder().encode('<html>no</html>').buffer});
+  const missing = await dl.fetchCappedJson(
+    'https://x.example/passages.json', 1000, 'passages.json');
+  if (!(!missing.ok && missing.status === 404 && missing.json === undefined)) {
+    console.log('FAIL capped json 404'); fail++; }
+  global.fetch = async () => ({status: 200, ok: true,
+    headers: {get: () => null}, body: null,
+    arrayBuffer: async () => new TextEncoder().encode('{nope').buffer});
+  try {
+    await dl.fetchCappedJson('https://x.example/meta.json', 1000, 'meta.json');
+    console.log('FAIL capped json invalid no throw'); fail++;
+  } catch (e) {
+    if (!/meta\.json: invalid JSON/.test(e.message)) {
+      console.log('FAIL capped json invalid message', e.message); fail++; }
+  }
+  // NO-GO round 6: download timeouts — a stalled server fails by
+  // name in bounded time on every path (fetch, reader, XHR).
+  const expectTimeout = async (label, promise) => {
+    const t0 = Date.now();
+    try { await promise; console.log('FAIL timeout no throw', label); fail++; }
+    catch (e) {
+      if (!/download timed out after/.test(e.message) ||
+          Date.now() - t0 > 2000) {
+        console.log('FAIL timeout', label, Date.now() - t0, e.message);
+        fail++;
+      }
+    }
+  };
+  delete global.XMLHttpRequest;
+  global.fetch = () => new Promise(() => {}); // never responds
+  await expectTimeout('fetch stall',
+    dl.fetchCapped('https://x.example/feed', 1000, 'catalog',
+      {timeoutMs: 50}));
+  let readerCancelled = false;
+  global.fetch = async () => ({status: 200, ok: true,
+    headers: {get: () => null},
+    body: {getReader: () => ({
+      read: () => new Promise(() => {}), // body stalls mid-stream
+      cancel: async () => { readerCancelled = true; }})},
+    arrayBuffer: async () => new ArrayBuffer(0)});
+  await expectTimeout('reader stall',
+    dl.fetchCapped('https://x.example/feed', 1000, 'catalog',
+      {timeoutMs: 50}));
+  if (!readerCancelled) {
+    console.log('FAIL reader not cancelled on timeout'); fail++; }
+  let xhrAborted = false;
+  global.XMLHttpRequest = class {
+    open() {} getResponseHeader() { return null; }
+    abort() { xhrAborted = true; if (this.onabort) this.onabort(); }
+    send() {} // never responds
+  };
+  await expectTimeout('xhr stall',
+    dl.fetchCapped('https://x.example/book.epub', 1000, 'EPUB',
+      {timeoutMs: 50}));
+  if (!xhrAborted) { console.log('FAIL xhr not aborted on timeout'); fail++; }
+  delete global.XMLHttpRequest;
+  if (!(dl.DOWNLOAD_TIMEOUT_MS === 30000 &&
+        dl.LARGE_DOWNLOAD_TIMEOUT_MS === 120000)) {
+    console.log('FAIL timeout constants'); fail++; }
+  // NO-GO round 6: catalog concurrency bound + serialized library
+  // mutations + meta-only update probe + generation guard.
+  const rt = require(process.argv[1] + '/reader-tools.js');
+  {
+    let inFlight = 0; let maxInFlight = 0;
+    const t0 = Date.now();
+    const out = await rt.mapWithConcurrency(
+      Array.from({length: 20}, (_, i) => i), 4, async i => {
+        inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(r => setTimeout(r, 20));
+        inFlight--;
+        return i * 2;
+      });
+    const ms = Date.now() - t0;
+    if (!(maxInFlight <= 4 && maxInFlight >= 2 && ms < 300 &&
+          out.every((v, i) => v === i * 2))) {
+      console.log('FAIL mapWithConcurrency', maxInFlight, ms); fail++; }
+    console.log('INFO concurrency max in-flight', maxInFlight, ms + 'ms');
+  }
+  {
+    const queue = rt.createSerialQueue();
+    const order = [];
+    const slow = queue.enqueue(async () => {
+      await new Promise(r => setTimeout(r, 40)); order.push('slow');
+    });
+    const fast = queue.enqueue(async () => { order.push('fast'); });
+    const bad = queue.enqueue(async () => { throw new Error('boom'); })
+      .catch(e => order.push('bad:' + e.message));
+    const after = queue.enqueue(async () => { order.push('after'); });
+    await Promise.all([slow, fast, bad, after]);
+    if (JSON.stringify(order) !==
+        JSON.stringify(['slow', 'fast', 'bad:boom', 'after'])) {
+      console.log('FAIL serial queue order', JSON.stringify(order));
+      fail++; }
+  }
+  {
+    const pkg = slug => ({meta: {slug, title: slug, version: 1},
+      passages: [], spans: [], source: 'https://e.com/' + slug + '/'});
+    let list = [pkg('a'), pkg('b')];
+    list = rt.upsertPackage(list, pkg('c'));
+    list = rt.removePackage(list, 'b');
+    // Update probed for b before its removal must not resurrect it;
+    // a's update applies; c (installed mid-probe) is untouched.
+    const updA = pkg('a'); updA.meta.version = 2;
+    const updB = pkg('b'); updB.meta.version = 2;
+    const merged = rt.applyPackageUpdates(list, [
+      {pkg: updA, baseVersion: 1}, {pkg: updB, baseVersion: 1}]);
+    if (!(merged.applied === 1 &&
+          merged.list.map(b => b.meta.slug).join(',') === 'a,c' &&
+          merged.list[0].meta.version === 2)) {
+      console.log('FAIL applyPackageUpdates generation guard',
+        JSON.stringify(merged.list.map(b => b.meta.slug))); fail++; }
+    // Stale probe against a since-updated copy is skipped.
+    const stale = rt.applyPackageUpdates(merged.list,
+      [{pkg: updA, baseVersion: 1}]);
+    if (stale.applied !== 0 || stale.list !== merged.list) {
+      console.log('FAIL applyPackageUpdates stale base'); fail++; }
+  }
+  {
+    const installed = {meta: {slug: 'a', title: 'A', version: 2},
+      passages: [], spans: [], source: 'https://e.com/a/'};
+    let fullCalls = 0;
+    const fetchFull = async () => { fullCalls++;
+      return {...installed, meta: {...installed.meta, version: 3}}; };
+    // Same version: meta-only, no full download.
+    let upd = await rt.probePackageUpdate(installed,
+      async url => {
+        if (url !== 'https://e.com/a/meta.json')
+          throw new Error('wrong meta url ' + url);
+        return {slug: 'a', version: 2};
+      }, fetchFull);
+    if (upd !== null || fullCalls !== 0) {
+      console.log('FAIL probe same version downloads full'); fail++; }
+    // Slug changed at source: not an update, no full download.
+    upd = await rt.probePackageUpdate(installed,
+      async () => ({slug: 'other', version: 9}), fetchFull);
+    if (upd !== null || fullCalls !== 0) {
+      console.log('FAIL probe slug change'); fail++; }
+    // Newer version: exactly one full download, base recorded.
+    upd = await rt.probePackageUpdate(installed,
+      async () => ({slug: 'a', version: 3}), fetchFull);
+    if (!(upd && upd.baseVersion === 2 &&
+          upd.pkg.meta.version === 3 && fullCalls === 1)) {
+      console.log('FAIL probe newer version'); fail++; }
+    const metaUrls = [
+      ['https://e.com/a/', 'https://e.com/a/meta.json'],
+      ['https://e.com/a', 'https://e.com/a/meta.json'],
+      ['https://e.com/a/meta.json', 'https://e.com/a/meta.json'],
+      ['https://e.com/a/book.json?x=1', 'https://e.com/a/meta.json?x=1'],
+    ];
+    for (const [inp, want] of metaUrls)
+      if (rt.packageMetaUrl(inp) !== want) {
+        console.log('FAIL packageMetaUrl', inp, rt.packageMetaUrl(inp));
+        fail++; }
+  }
+
+  // NO-GO round 7 fixtures.
+  {
+    const guard = require(process.argv[1] + '/package-guard.js');
+    if (!(guard.MAX_TOTAL_ENTITIES === 50000 &&
+          guard.MAX_TOTAL_SETTINGS === 128)) {
+      console.log('FAIL aggregate cap constants'); fail++; }
+    const v = guard.guardView({id: 'v', title: 'V',
+      entities: [{name: 'a', detail: ''}, {name: 'b', detail: ''}],
+      settings: [{id: 'x', label: 'X', type: 'toggle'}]}, 'v.json');
+    if (!(v.entities === 2 && v.settings === 1)) {
+      console.log('FAIL guardView counts', v.entities, v.settings);
+      fail++; }
+    // Suffix-nested AC: correctness + timing both shapes.
+    const ents = Array.from({length: 500}, (_, i) =>
+      ({name: 'a'.repeat(i + 1)}));
+    const passages = Array.from({length: 20}, (_, i) =>
+      ({id: 'p' + i, en: 'a'.repeat(20000)}));
+    let t0 = Date.now();
+    const counts = rt.entityPassageCounts(ents, passages);
+    let ms = Date.now() - t0;
+    if (!(counts.every(c => c === 20) && ms < 2000)) {
+      console.log('FAIL AC suffix-nested', ms, counts[0], counts[499]);
+      fail++; }
+    console.log('INFO AC suffix-nested', ms + 'ms');
+    const ents2 = [];
+    for (let i = 0; i < 10000; i++)
+      ents2.push({name: String.fromCharCode(0x4e00 + (i % 5000)) +
+        'a'.repeat(99)});
+    for (let i = 1; i <= 100; i++) ents2.push({name: 'a'.repeat(i)});
+    t0 = Date.now();
+    const counts2 = rt.entityPassageCounts(ents2,
+      [{id: 'p', en: 'a'.repeat(5000)}]);
+    ms = Date.now() - t0;
+    if (!(counts2[10100 - 1] === 1 && ms < 2000)) {
+      console.log('FAIL AC branchy', ms); fail++; }
+    console.log('INFO AC branchy', ms + 'ms');
+    // User-data guards: exact crash shapes from the report.
+    if (JSON.stringify(rt.guardSettingsValues(null, {font: 'serif'})) !==
+        JSON.stringify({font: 'serif'})) {
+      console.log('FAIL guard settings null'); fail++; }
+    if (rt.guardStringList('p1').length !== 0 ||
+        rt.guardStringList(['a', 'a', 1, 'b']).join() !== 'a,b') {
+      console.log('FAIL guard string list'); fail++; }
+    if (rt.guardRangeHighlights([null]).length !== 0 ||
+        rt.guardRangeHighlights([{ref: 'p1', field: 'en',
+          start: 0, end: 2, text: 'hi'}]).length !== 1) {
+      console.log('FAIL guard range highlights'); fail++; }
+    const st = rt.mergeStats({}, 10, Date.now(), 3, true);
+    if (![st.totalSeconds, st.todaySeconds, st.sessions]
+        .every(Number.isFinite)) {
+      console.log('FAIL mergeStats NaN', JSON.stringify(st)); fail++; }
+    if (rt.guardProgress({percent: 'x'}).percent !== 0 ||
+        rt.guardThemeChoice(42) !== 'auto' ||
+        Object.keys(rt.guardNotes(null)).length !== 0) {
+      console.log('FAIL guard misc'); fail++; }
+    // Mark index: 50k marks, absent passage fast + present found.
+    const marks = Array.from({length: 50000}, (_, i) =>
+      ({text: 'entity' + i + 'xyz'}));
+    marks.push({text: 'needle'});
+    const idx = rt.indexMarks(marks);
+    t0 = Date.now();
+    let found = rt.marksInText(idx, 'a passage with a needle inside');
+    ms = Date.now() - t0;
+    if (!(found.length === 1 && found[0].text === 'needle' && ms < 500)) {
+      console.log('FAIL marksInText', ms, found.length); fail++; }
+    // Search index + query cap.
+    const sidx = rt.buildSearchIndex(
+      [{id: 'p1', en: 'Hello World'}, {id: 'p2', en: 'other'}]);
+    const foundS = rt.searchIndex('HELLO', sidx);
+    if (!(foundS.total === 1 && foundS.shownIndices[0] === 0 &&
+          rt.normalizeQuery('x'.repeat(100000)).length <= 100)) {
+      console.log('FAIL search index/query cap'); fail++; }
+    // Library aggregate caps.
+    const pkg = n => ({meta: {slug: 'b' + n, title: 'B'},
+      passages: [{id: 'p', en: 'x'}], spans: [], source: ''});
+    if (rt.libraryWithinCaps(
+        Array.from({length: 101}, (_, i) => pkg(i))) === null ||
+        rt.libraryWithinCaps([pkg(1)]) !== null) {
+      console.log('FAIL library caps'); fail++; }
+    // Download semaphore + abort: queued download aborted.
+    let releaseFirst;
+    global.fetch = () => new Promise(r => { releaseFirst = r; });
+    const first = dl.fetchCapped('https://x.example/a', 1000, 'a');
+    first.catch(() => {});
+    const ctl = new AbortController();
+    const queued = [];
+    for (let i = 0; i < 8; i++)
+      queued.push(dl.fetchCapped('https://x.example/' + i, 1000, 'q')
+        .catch(e => e));
+    const aborted = dl.fetchCapped('https://x.example/z', 1000, 'z',
+      {signal: ctl.signal}).then(() => 'resolved', e => e);
+    ctl.abort();
+    const abortErr = await aborted;
+    if (!(abortErr instanceof Error &&
+          abortErr.name === 'DownloadAborted')) {
+      console.log('FAIL download abort queued', abortErr); fail++; }
+    delete global.fetch;
+  }
+
+  {
+    // Round 8: shared-trigram marks (fixture text contains the
+    // bucket trigram many times — round 7 fixture avoided it).
+    const marks = Array.from({length: 50000}, (_, i) =>
+      ({text: 'The entity number ' + i}));
+    marks.push({text: 'The needle'});
+    const idx = rt.indexMarks(marks);
+    let t0 = Date.now();
+    const found = rt.marksInText(idx,
+      ('The quick brown fox. '.repeat(60)) + 'The needle here.');
+    let ms = Date.now() - t0;
+    if (!(found.length === 1 && ms < 500)) {
+      console.log('FAIL marks shared trigram', ms, found.length);
+      fail++; }
+    console.log('INFO marks shared-trigram', ms + 'ms');
+    // Cover data URIs count toward library aggregate.
+    const bigCover = {meta: {slug: 'c', title: 'C'},
+      passages: [{id: 'p', en: 'x'}], spans: [], source: '',
+      coverUrl: 'data:image/jpeg;base64,' + 'A'.repeat(2000000)};
+    if (rt.libraryWithinCaps(
+        Array.from({length: 100}, () => bigCover)) === null) {
+      console.log('FAIL cover aggregate cap'); fail++; }
+    // Long entity names: AC build bounded by name-char cap shape.
+    const longEnts = Array.from({length: 2000}, (_, i) =>
+      ({name: 'entity' + i + 'x'.repeat(240)}));
+    t0 = Date.now();
+    const lc = rt.entityPassageCounts(longEnts,
+      [{id: 'p', en: 'entity1' + 'x'.repeat(240)}]);
+    ms = Date.now() - t0;
+    if (!(lc[1] === 1 && ms < 2000)) {
+      console.log('FAIL AC long names', ms); fail++; }
+    console.log('INFO AC long names', ms + 'ms');
+  }
+
+  {
+    // Round 9: incremental repagination text equivalence on
+    // real books (fill-split boundary duplication), cold long-
+    // passage pagination timing, meta-alone options cap.
+    const pag = require(process.argv[1] + '/paginate.js');
+    const fs2 = require('fs');
+    for (const slug of ['alice', 'three-kingdoms', 'sanguo']) {
+      const meta = JSON.parse(fs2.readFileSync(
+        process.argv[2] + '/' + slug + '/meta.json'));
+      let ps = JSON.parse(fs2.readFileSync(
+        process.argv[2] + '/' + slug + '/passages.json')).passages;
+      const limit = (meta.chapters || []).reduce(
+        (n, c) => n + (c.passages || 0), 0);
+      if (limit) ps = ps.slice(0, limit);
+      const layout = pag.readerLayout(820, 669, undefined,
+        {railInset: 76, headerHeight: 64, footerHeight: 24,
+         marginWidth: 20});
+      const sizes = pag.typeSizes(17);
+      const opts = () => ({showPinyin: true, showEnglish: true,
+        spanCount: 0, hasMargin: false, lineSpacing: 1});
+      const clone = () => ps.map(p => ({...p}));
+      const full = pag.paginate(clone(), layout, sizes, opts);
+      const concat = spreads => {
+        const byRef = new Map();
+        for (const sp of spreads) for (const col of sp.columns)
+          for (const chunk of col) {
+            const ref = pag.lineRef(chunk.id);
+            const cur = byRef.get(ref) || {zh: '', en: ''};
+            cur.zh += chunk.zh || ''; cur.en += chunk.en || '';
+            byRef.set(ref, cur);
+          }
+        return byRef;
+      };
+      const want = concat(full);
+      for (let t = 0; t < 12; t++) {
+        const earliest = Math.floor(ps.length * t / 12);
+        const inc = pag.repaginateSuffix(
+          pag.paginate(clone(), layout, sizes, opts),
+          clone(), earliest, layout, sizes, opts);
+        const got = concat(inc);
+        let bad = 0;
+        for (const [ref, v] of want) {
+          const g = got.get(ref);
+          if (!g || g.zh !== v.zh || g.en !== v.en) bad++;
+        }
+        if (bad) {
+          console.log('FAIL repaginateSuffix', slug, earliest, bad);
+          fail++;
+        }
+      }
+    }
+    console.log('INFO repaginateSuffix equivalence checked');
+    const layout = pag.readerLayout(820, 669, undefined,
+      {railInset: 76, headerHeight: 64, footerHeight: 24,
+       marginWidth: 20});
+    const longEn = Array.from({length: 800}, (_, i) =>
+      ({id: 'p' + i, en: 'word '.repeat(4000)}));
+    let t0 = Date.now();
+    pag.paginate(longEn, layout, pag.typeSizes(17),
+      () => ({showPinyin: true, showEnglish: true, spanCount: 0,
+        hasMargin: false, lineSpacing: 1}));
+    let ms = Date.now() - t0;
+    if (ms > 5000) {
+      console.log('FAIL cold long-passage paginate en', ms); fail++; }
+    console.log('INFO cold long en', ms + 'ms');
+    const longZh = Array.from({length: 800}, (_, i) =>
+      ({id: 'p' + i, zh: '字'.repeat(20000)}));
+    t0 = Date.now();
+    pag.paginate(longZh, layout, pag.typeSizes(17),
+      () => ({showPinyin: true, showEnglish: true, spanCount: 0,
+        hasMargin: false, lineSpacing: 1}));
+    ms = Date.now() - t0;
+    if (ms > 5000) {
+      console.log('FAIL cold long-passage paginate zh', ms); fail++; }
+    console.log('INFO cold long zh', ms + 'ms');
+    const guard2 = require(process.argv[1] + '/package-guard.js');
+    let threw = false;
+    try {
+      guard2.guardMeta({slug: 'x', title: 'X',
+        settings: Array.from({length: 64}, (_, i) =>
+          ({id: 's' + i, label: 'S', type: 'segmented',
+            options: Array.from({length: 64}, (_, j) => 'o' + j)}))});
+    } catch (e) { threw = /too many setting options/.test(e.message); }
+    if (!threw) {
+      console.log('FAIL meta-alone options cap'); fail++; }
+  }
+
+  {
+    // Round 10: repaginateSuffix cost on long-passage book +
+    // wide/tall long-word overflow exact check.
+    const pag2 = require(process.argv[1] + '/paginate.js');
+    const layout2 = pag2.readerLayout(820, 669, undefined,
+      {railInset: 76, headerHeight: 64, footerHeight: 24,
+       marginWidth: 20});
+    const opts2 = () => ({showPinyin: true, showEnglish: true,
+      spanCount: 0, hasMargin: false, lineSpacing: 1});
+    const longPs = Array.from({length: 800}, (_, i) =>
+      ({id: 'p' + i, en: 'word '.repeat(4000)}));
+    const cache = new Map();
+    const full = pag2.paginate(longPs.map(p => ({...p})), layout2,
+      pag2.typeSizes(17), opts2, cache);
+    let t0 = Date.now();
+    pag2.repaginateSuffix(full, longPs.map(p => ({...p})), 400,
+      layout2, pag2.typeSizes(17), opts2, cache);
+    let ms = Date.now() - t0;
+    if (ms > 3000) {
+      console.log('FAIL repaginateSuffix long toggle', ms); fail++; }
+    console.log('INFO repaginateSuffix long toggle', ms + 'ms');
+    const wl = pag2.readerLayout(1180, 820, undefined,
+      {railInset: 76, headerHeight: 64, footerHeight: 24,
+       marginWidth: 20});
+    const lw = Array.from({length: 20}, (_, i) =>
+      ({id: 'p' + i, en: ('x'.repeat(34) + ' ').repeat(571)}));
+    const sp = pag2.paginate(lw, wl, pag2.typeSizes(14),
+      () => ({showPinyin: true, showEnglish: true, spanCount: 0,
+        hasMargin: false, lineSpacing: 0.85}), new Map());
+    let over = 0;
+    for (const s2 of sp) for (const col of s2.columns) {
+      let h = 0;
+      for (const c of col) h += pag2.estimatePassageHeight(
+        c, wl, pag2.typeSizes(14),
+        {showPinyin: true, showEnglish: true, spanCount: 0,
+         hasMargin: false, lineSpacing: 0.85});
+      if (h > wl.availableHeight + 1) over++;
+    }
+    if (over) {
+      console.log('FAIL wide long-word overflow columns', over);
+      fail++; }
+    console.log('INFO wide long-word overflow', over);
+  }
+  console.log(fail ? 'DOWNLOAD FAILURES ' + fail : 'DOWNLOAD OK');
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.log('FAIL download script', e); process.exit(1); });
+"""
+        r = subprocess.run(['node', '-e', dl_script, td, ROOT],
+                           capture_output=True, text=True)
+        print(r.stdout, r.stderr[-500:])
+        check('streaming download caps/timeouts + concurrency/queue/probe (round 6)', r.returncode == 0)
 
 print('VALIDATION', 'FAILED: ' + ', '.join(fails) if fails else 'ALL PASS')
 sys.exit(1 if fails else 0)

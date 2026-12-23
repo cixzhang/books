@@ -70,3 +70,93 @@ checklist; record pass/fail + evidence per item, don't wave through.
       language/rate persist, no audio claimed (validate.py
       automated for actual-fill sim, dictionary/catalog/stats/
       speech-queue units; NO-GO round 1: discrete CJK cells + inner −14, actual-fill border/gap accurate incl. folded sanguo 14/24, dictionary Showing-X-of-Y searching+browsing, stats loaded-flag guard; NO-GO round 2: greedy Latin word-wrap estimateLines + Alice/TK folded margin-40 20/24pt actual-fill cells overflow 0, median ≥0.84; NO-GO round 3: short-height 852×393 landscape avail ~281 trilingual 24pt overflow 0 TK+sanguo (split when availableHeight>minChunk, not two min chunks; iterative + 512-chunk cap; median exempt there by min-chunk quantization, overflow zero-tolerance))
+- [ ] Build-12 candidate: import a real .epub by URL and by QR
+      (chapters/contents, cover, resume after re-import keeps
+      progress), EPUB-only folder package installs, corrupt/DRM
+      epub fails with a named error not a crash; add an OPDS 1.x
+      and an OPDS 2.0 catalog, browse sub-feeds + More, install an
+      acquisition EPUB, PDF-only entries absent; document picker
+      (Astryx FileInput) either picks a .epub from Files or
+      announces unavailable — record which, capabilities unchanged;
+      phrase highlight zh + en (first/last tap, overlap merge,
+      inline tint in all themes, margin marker, panel go/remove,
+      export quotes phrase), passage highlight still works
+      (validate.py automated for synthetic+real EPUB parse, OPDS
+      fixtures, phrase tokenizer/segments/export, dep set;
+      NO-GO round: inflate budget abort preallocated at declared
+      size, streaming download caps + catalog 4MB/500-entry cap
+      (XHR progress abort on device — verify a >64MB EPUB URL and
+      an oversized catalog fail named on the Duo, not hang/OOM),
+      encryption.xml DRM rejection with font-obfuscation import,
+      ZIP/inflate bounds named errors — all fixture-checked;
+      NO-GO round 2: raw tag occurrences bounded + linear paired
+      scanning for OPDS entry/link, encryption EncryptedData, nav
+      <a>, NCX navPoint (flood/unclosed/no-'>' fixtures timed fast
+      with named errors), FileInput maxSize=64MB (verify an
+      oversized pick is rejected in the picker on the Duo),
+      aggregate views cap 32MB across index+files;
+      NO-GO round 3: case-insensitive entry lookup O(1) via
+      lowercase map built once (missing-spine flood 8000 missing
+      itemrefs × 4000 entries timed <2s, case-mismatched
+      container/OPF/nav/chapter/cover hit fixture-checked;
+      NO-GO round 4: cumulative spine-processed bytes cap 64MB
+      (repeats counted, checked before decode) + total passage
+      chars cap 16M (counted before storing; tiny-block flood
+      fails while scanning), repeated spine document parsed once
+      by resolved-entry dedupe (duplicate/./case-variant/
+      percent-encoded aliases, nav alias TOC-skipped) with
+      content still emitted per occurrence within caps, OPDS 2.0
+      null/non-object shapes guarded (no TypeError, valid
+      entries parse) — 8000x repeated-chapter floods, 300k
+      tiny blocks, alias-repeat and OPDS null fixtures timed
+      <2s in validate.py;
+      NO-GO round 5: fixed Huffman tables cached once + inflate
+      blocks/symbols/empty/dynamic blocks bounded vs declared
+      output (empty fixed/stored, 1-byte fixed symbol, and
+      1-byte dynamic floods fail named; verify a real .epub
+      still imports on the Duo), buildSegments linear
+      (many ranges/marks/absent/duplicate marks timed) + phrase
+      picker cap 2000 tokens (over-cap passage shows the cap
+      notice, passage highlight still works), library/meta/
+      passages/views shape guards + package passage caps
+      (250k/16M/20k-per-field; malformed JSON named or dropped,
+      real packages unchanged), OPDS href scheme allowlist
+      http/https (javascript:/data:/file: acquisition/nav/
+      cover/next dropped, valid fallback installs) — fixtures
+      timed <2s in validate.py;
+      NO-GO round 6: spans index map + entity counts single
+      Aho-Corasick pass + memoized augmentations/stats prefix
+      (cap-scale fixtures timed; verify a large-span/entity
+      package opens and the entity panel counts without a hang
+      on the Duo), meta-only update probe (unchanged book
+      downloads meta.json only on refresh — verify no full
+      re-download), download timeouts 30s/120s named (verify a
+      stalled catalog/EPUB URL fails named on the Duo, not
+      hangs), catalog concurrency bounded 4/8 + list cap 64,
+      serialized library mutations + generation guards (install
+      during refresh, remove during probe — no resurrection or
+      lost install), XML comments/CDATA in metadata (commented
+      rootfile/EncryptedData/entry ignored), TOC pending anchor
+      ids (empty-element anchor starts its chapter), slug
+      content hash (same title/id different text = two books,
+      same file re-import keeps progress), OPDS typeless
+      acquisition/navigation (typeless PDF absent), phrase
+      continuation offsets (repeated phrase tints the picked
+      occurrence across a page split, boundary-spanning phrase
+      tints both chunks) — fixtures timed <2s in validate.py;
+      NO-GO round 7: aggregate entity/augmentation/settings
+      caps + display-capped lists (Showing X of Y), AC
+      suffix-nested/branchy timed fixtures, stored user-data
+      crash shapes guarded + dirty-load input survives, search/
+      mark indexes + 100-char query cap, margin Sets + height
+      cache + slider debounce, library caps + save-failure
+      rollback (state matches disk), download semaphore/abort
+      + install dedupe/remove-tombstone, trace cap, background
+      stats excluded — verify on Duo with a large package,
+      rapid catalog add/remove/browse, double-tap install,
+      remove during reinstall; NO-GO rounds 8-9: AC marks
+      shared-trigram fixture, cover/options/entity-name
+      aggregate caps incl. meta alone + stored load,
+      incremental repagination text equivalence on real books,
+      cold long-passage pagination timed, lazy/cached panel
+      indexes, export lazy cap)

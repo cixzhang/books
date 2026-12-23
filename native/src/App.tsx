@@ -7,36 +7,50 @@
 // be mistaken for content); references are line refs, not page numbers.
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
-  FlatList, Image, Modal, Pressable, ScrollView, StyleSheet,
+  AppState, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet,
   Text as RNText, View, useWindowDimensions,
 } from 'react-native';
 import type {GestureResponderEvent, ScrollViewInstance} from 'react-native';
 import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
-  Center, Citation, Divider, EmptyState, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
+  Center, Citation, Divider, EmptyState, FileInput, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
   LayoutContent, List, ListItem, MetadataList, MetadataListItem, ProgressBar,
   SearchInput, SegmentedControl, SegmentedControlItem,
   SafeAreaView, Selector, Slider, Switch, Text, TextInput as AstryxTextInput,
-  VStack, HStack, useHostServices,
-  useAstryx,
+  ToggleButton, VStack, HStack, useHostServices,
+  useAstryx, type FileInputFile,
 } from '@astryxdesign/react-native';
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
-  checkUpdate, fetchCatalogs, fetchPackage, getJSON, key, loadCatalogUrls,
+  checkUpdate, fetchCatalog, fetchCatalogs, fetchPackage, getJSON,
+  importEpubBytes, key, loadCatalogUrls,
   loadInstalled, saveCatalogUrls, saveInstalled, setJSON,
-  type CatalogSource,
+  type CatalogEntry, type CatalogSource,
 } from './store';
 import {
-  EMPTY_STATS, buildDictionary, buildSpeechQueue, catalogLabel,
-  findOccurrences, formatMinutes, formatSeconds, lookupDictionary,
-  mergeStats, normalizeCatalogUrl, readingMinutes, type ReadingStats,
+  EMPTY_STATS, MAX_CATALOGS, MAX_NOTE_CHARS, MAX_QUERY_CHARS,
+  MAX_SELECT_TOKENS, MAX_USER_MARKS, addRangeHighlight,
+  applyPackageUpdates, buildDictionary, buildSearchIndex, buildSegments,
+  buildSpeechQueue, catalogLabel, createSerialQueue,
+  entityPassageCounts, findOccurrences, formatMinutes, formatSeconds,
+  guardNotes, guardProgress, guardRangeHighlights, guardSettingsValues,
+  guardStats, guardStringList, guardThemeChoice, indexMarks,
+  indexPassagesById, indexSpansByPassage, libraryWithinCaps,
+  lookupDictionaryWithTotal, mapWithConcurrency, marksInText, mergeStats,
+  normalizeCatalogUrl, rangeFromTokens, rangeInChunk,
+  readingMinutesBetween, readingMinutesPrefix, removePackage,
+  searchIndex, tokenizeForSelection, upsertPackage,
+  type PackageUpdate, type RangeHighlight, type ReadingStats,
 } from './reader-tools';
 import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
 import {
   anchoredPopoverLayout, chapterIndexAt, chapterRef, chapterStarts, humanRef, lineRef,
-  lineSpacingFactor, marginFloorHeight, paginate, readerLayout, typeSizes,
+  lineSpacingFactor, marginFloorHeight, paginate, readerLayout,
+  repaginateSuffix, typeSizes,
 } from './paginate';
 import {buildMarkdownExport, exportCount} from './export';
+import {MAX_EPUB_BYTES} from './epub';
+import {fetchCapped} from './download';
 import {THEME_OPTIONS, themeFor} from './themes';
 const FONTS = [
   {value: 'system', label: 'System'},
@@ -67,9 +81,39 @@ function TopBar({title, subtitle, onBack, actions}: {
     endContent={actions} />;
 }
 
-function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
+/** One catalog/OPDS row: title + subtitle flex, fixed-width action
+ * (Install, or Browse for an OPDS sub-feed) — width never changes
+ * with state (AGENTS.md #12/#19). */
+function CatalogRow({entry, onInstall, onBrowse}: {
+  entry: CatalogEntry;
+  onInstall: (url: string, kind?: CatalogEntry['kind']) => void;
+  onBrowse: (url: string, title: string) => void;
+}) {
+  return (
+    <HStack gap={3} vAlign="center">
+      <View style={{flex: 1, minWidth: 0}}>
+        <VStack gap={0.5}>
+          <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}
+            maxLines={1}>{entry.title}</Text>
+          {!!entry.subtitle && <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3} maxLines={2}>{entry.subtitle}</Text>}
+        </VStack>
+      </View>
+      <View style={{width: 112, flexShrink: 0}}>
+        {entry.kind === 'opds'
+          ? <Button label="Browse" variant="secondary"
+              onPress={() => onBrowse(entry.url, entry.title)} />
+          : <Button label="Install" variant="secondary"
+              onPress={() => onInstall(entry.url, entry.kind)} />}
+      </View>
+    </HStack>);
+}
+
+function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemove, notice}: {
   books: BookPackage[]; onOpen: (b: BookPackage) => void;
-  onInstall: (url: string) => void; onRefresh: () => void;
+  onInstall: (url: string, kind?: CatalogEntry['kind']) => void;
+  onInstallPackage: (pkg: BookPackage) => void;
+  onRefresh: () => void;
   onRemove: (slug: string) => void; notice: string;
 }) {
   const {tokens} = useAstryx();
@@ -87,10 +131,97 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
   const [catalogSources, setCatalogSources] = useState<CatalogSource[]>([]);
   const [catalogInput, setCatalogInput] = useState('');
   const [catalogNotice, setCatalogNotice] = useState('');
-  const reloadCatalogs = useCallback((urls: string[]) => {
-    void fetchCatalogs(urls).then(setCatalogSources);
+  // OPDS browsing (build 12): a stack of sub-feeds inside the sheet.
+  // Navigation entries push, Back pops; acquisition entries import
+  // their EPUB. FileInput (Astryx) picks a local .epub where the
+  // platform picker is linked; it announces itself unavailable
+  // where it is not — URL/QR/OPDS import works either way.
+  const [browse, setBrowse] = useState<{url: string; title: string}[]>([]);
+  const [browseSource, setBrowseSource] = useState<CatalogSource | null>(null);
+  const [epubFiles, setEpubFiles] = useState<readonly FileInputFile[]>([]);
+  // Generation guards (NO-GO round 6): catalog/browse fetches are
+  // async and user actions can outrun them — a slow response for a
+  // superseded catalog list or browse stack must not overwrite
+  // the current one. Each reload/browse bumps its generation;
+  // only the latest generation may set state.
+  const catalogGen = useRef(0);
+  const browseGen = useRef(0);
+  // Superseded generations abort their fetches (NO-GO round 7),
+  // not just discard results.
+  const catalogAbort = useRef<AbortController | null>(null);
+  const browseAbort = useRef<AbortController | null>(null);
+  const loadBrowse = useCallback((url: string) => {
+    const gen = ++browseGen.current;
+    browseAbort.current?.abort();
+    const ctl = new AbortController();
+    browseAbort.current = ctl;
+    setBrowseSource(null);
+    void fetchCatalog(url, ctl.signal).then(({entries, opds}) => {
+      if (browseGen.current === gen)
+        setBrowseSource({url, entries, opdsTitle: opds?.title,
+          nextUrl: opds?.nextUrl});
+    }).catch(e => {
+      if (browseGen.current === gen &&
+          !(e instanceof Error && e.name === 'DownloadAborted'))
+        setBrowseSource({url, entries: [],
+          error: e instanceof Error ? e.message : String(e)});
+    });
   }, []);
+  const openBrowse = useCallback((url: string, title: string) => {
+    setBrowse(prev => [...prev, {url, title}]);
+    loadBrowse(url);
+  }, [loadBrowse]);
+  const backBrowse = () => {
+    const prev = browse.slice(0, -1);
+    setBrowse(prev);
+    if (prev.length) loadBrowse(prev[prev.length - 1].url);
+    else {
+      browseGen.current++; browseAbort.current?.abort();
+      setBrowseSource(null);
+    }
+  };
+  const pickingRef = useRef(false);
+  const pickEpub = async (files: readonly FileInputFile[]) => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    try { await pickEpubInner(files); }
+    finally { pickingRef.current = false; }
+  };
+  const pickEpubInner = async (files: readonly FileInputFile[]) => {
+    setEpubFiles(files);
+    const file = files[0];
+    if (!file?.uri) return;
+    // maxSize on the FileInput rejects oversized picks in the
+    // picker; this guard covers a picker that reports size but
+    // does not enforce it — either way the file is never read
+    // whole past the import cap (NO-GO round 2).
+    if (file.size > MAX_EPUB_BYTES) {
+      setCatalogNotice(
+        `EPUB import failed: EPUB larger than ${MAX_EPUB_BYTES / 1048576} MB import cap`);
+      return;
+    }
+    try {
+      const {bytes} = await fetchCapped(file.uri, MAX_EPUB_BYTES, 'EPUB file');
+      onInstallPackage(importEpubBytes(bytes, file.name));
+    } catch (e) {
+      setCatalogNotice(
+        `EPUB import failed: ${e instanceof Error ? e.message : e}`);
+    }
+  };
+  const reloadCatalogs = useCallback((urls: string[]) => {
+    const gen = ++catalogGen.current;
+    catalogAbort.current?.abort();
+    const ctl = new AbortController();
+    catalogAbort.current = ctl;
+    void fetchCatalogs(urls, ctl.signal).then(sources => {
+      if (catalogGen.current === gen) setCatalogSources(sources);
+    }).catch(() => { /* aborted generation: newer one owns state */ });
+  }, []);
+  const catalogTouched = useRef(false);
   useEffect(() => { void loadCatalogUrls().then(urls => {
+    // A catalog added/removed before the stored list resolved
+    // wins over the stale load.
+    if (catalogTouched.current) return;
     setCatalogUrls(urls); reloadCatalogs(urls);
   }); }, [reloadCatalogs]);
   const addCatalog = () => {
@@ -101,26 +232,52 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
     if (catalogUrls.includes(normalized)) {
       setCatalogNotice('That catalog is already added.'); return;
     }
+    if (catalogUrls.length >= MAX_CATALOGS) {
+      setCatalogNotice(`Catalog limit reached (${MAX_CATALOGS}).`); return;
+    }
     const next = [...catalogUrls, normalized];
+    catalogTouched.current = true;
     setCatalogUrls(next); setCatalogInput(''); setCatalogNotice('');
     void saveCatalogUrls(next); reloadCatalogs(next);
   };
   const removeCatalog = (url: string) => {
     const next = catalogUrls.filter(u => u !== url);
+    catalogTouched.current = true;
     setCatalogUrls(next);
     void saveCatalogUrls(next); reloadCatalogs(next);
   };
-  useEffect(() => { books.forEach(async b => {
-    const p = await getJSON<{percent: number}>(key.progress(b.meta.slug), {percent: 0});
-    setProgress(prev => ({...prev, [b.meta.slug]: p.percent}));
-    const st = await getJSON<ReadingStats>(key.stats(b.meta.slug), EMPTY_STATS);
-    setReadSeconds(prev => ({...prev, [b.meta.slug]: st.totalSeconds}));
-  }); }, [books]);
+  const progressLoadedFor = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    // Batched + cached (NO-GO round 7): was 2N reads + 2N
+    // setState rerenders on every library identity change, no
+    // cancellation, unguarded shapes.
+    let alive = true;
+    const missing = books.filter(
+      b => !progressLoadedFor.current.has(b.meta.slug));
+    if (!missing.length) return;
+    void Promise.all(missing.map(async b => {
+      const p = guardProgress(
+        await getJSON<unknown>(key.progress(b.meta.slug), null));
+      const st = guardStats(
+        await getJSON<unknown>(key.stats(b.meta.slug), null));
+      return {slug: b.meta.slug, percent: p.percent,
+        seconds: st.totalSeconds};
+    })).then(rows => {
+      if (!alive) return;
+      rows.forEach(r => progressLoadedFor.current.add(r.slug));
+      setProgress(prev => ({...prev,
+        ...Object.fromEntries(rows.map(r => [r.slug, r.percent]))}));
+      setReadSeconds(prev => ({...prev,
+        ...Object.fromEntries(rows.map(r => [r.slug, r.seconds]))}));
+    });
+    return () => { alive = false; };
+  }, [books]);
   const pad = dims.width < 500 ? 20 : 32;
   // Catalogs show only what isn't installed; a book offered by two
   // catalogs appears once (first catalog wins). Edition subtitles
   // live here, not on the library page.
   const offered = new Set<string>();
+  const installedSlugs = new Set(books.map(b => b.meta.slug));
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)}>
@@ -208,17 +365,51 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
             maxFontSizeMultiplier={1.3}>{notice}</Text>}
           {!!catalogNotice && <Text type="supporting" color="secondary"
             maxFontSizeMultiplier={1.3}>{catalogNotice}</Text>}
+          {browse.length > 0 ? (
+            <VStack gap={3}>
+              <HStack gap={2} vAlign="center">
+                <Button label="Back" variant="secondary" icon="chevronLeft"
+                  size="sm" onPress={backBrowse} />
+                <View style={{flex: 1, minWidth: 0}}>
+                  <Heading level={4}>
+                    {browseSource?.opdsTitle ??
+                      browse[browse.length - 1].title}</Heading>
+                </View>
+              </HStack>
+              {!browseSource &&
+                <Text type="body" color="secondary">Loading…</Text>}
+              {!!browseSource?.error && <Text type="body" color="secondary">
+                {`Catalog unavailable: ${browseSource.error}`}</Text>}
+              {browseSource && !browseSource.error &&
+                browseSource.entries.length === 0 &&
+                <EmptyState title="Nothing here" isCompact />}
+              {(browseSource?.entries ?? []).slice(0, 100).map(c => (
+                <CatalogRow key={`${browseSource?.url}-${c.url}`} entry={c}
+                  onInstall={onInstall} onBrowse={openBrowse} />))}
+              {(browseSource?.entries.length ?? 0) > 100 &&
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3}>
+                  {`Showing 100 of ${browseSource!.entries.length} — use More for the next page`}
+                </Text>}
+              {!!browseSource?.nextUrl &&
+                <Button label="More" variant="secondary"
+                  onPress={() => openBrowse(browseSource.nextUrl!,
+                    browse[browse.length - 1].title)} />}
+            </VStack>
+          ) : (<>
           {catalogUrls.length === 0 &&
             <EmptyState title="No catalogs" isCompact />}
           {catalogSources.map(source => {
             const entries = source.entries.filter(c =>
-              !books.some(b => b.meta.slug === c.slug)
-              && !offered.has(c.slug) && (offered.add(c.slug), true));
+              !(c.kind !== 'epub' && c.kind !== 'opds' &&
+                installedSlugs.has(c.slug))
+              && !offered.has(c.url) && (offered.add(c.url), true));
             return (
             <VStack key={source.url} gap={3}>
               <HStack gap={2} vAlign="center">
                 <View style={{flex: 1, minWidth: 0}}>
-                  <Heading level={4}>{catalogLabel(source.url)}</Heading>
+                  <Heading level={4}>
+                    {source.opdsTitle ?? catalogLabel(source.url)}</Heading>
                 </View>
                 <Button label="Remove catalog" variant="destructive"
                   icon="trash" size="sm"
@@ -230,34 +421,32 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
                 <Text type="supporting" color="secondary"
                   maxFontSizeMultiplier={1.3}>
                   Everything here is installed</Text>}
-              {entries.map(c => (
-                <HStack key={`${source.url}-${c.slug}`} gap={3} vAlign="center">
-                  <View style={{flex: 1, minWidth: 0}}>
-                    <VStack gap={0.5}>
-                      <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}
-                        maxLines={1}>{c.title}</Text>
-                      {!!c.subtitle && <Text type="supporting" color="secondary"
-                        maxFontSizeMultiplier={1.3} maxLines={2}>{c.subtitle}</Text>}
-                    </VStack>
-                  </View>
-                  <View style={{width: 112, flexShrink: 0}}>
-                    <Button label="Install" variant="secondary"
-                      onPress={() => onInstall(c.url)} />
-                  </View>
-                </HStack>))}
+              {entries.slice(0, 50).map(c => (
+                <CatalogRow key={`${source.url}-${c.url}`} entry={c}
+                  onInstall={onInstall} onBrowse={openBrowse} />))}
+              {entries.length > 50 &&
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3}>
+                  {`Showing 50 of ${entries.length} from this catalog`}
+                </Text>}
+              {!!source.nextUrl &&
+                <Button label="More" variant="secondary"
+                  onPress={() => openBrowse(source.nextUrl!,
+                    source.opdsTitle ?? catalogLabel(source.url))} />}
             </VStack>);
           })}
+          </>)}
           <VStack gap={2}>
-            <AstryxTextInput type="url" label="Catalog URL" isLabelHidden
-              placeholder="Catalog URL" value={catalogInput}
+            <AstryxTextInput type="url" label="Catalog or OPDS URL" isLabelHidden
+              placeholder="Catalog or OPDS URL" value={catalogInput}
               onChange={setCatalogInput} onEnter={addCatalog} />
             <Button label="Add catalog" variant="secondary" icon="plus"
               onPress={addCatalog} />
           </VStack>
           <Divider />
           <VStack gap={2}>
-            <AstryxTextInput type="url" label="Book URL" isLabelHidden
-              placeholder="Book URL" value={url} onChange={setUrl} />
+            <AstryxTextInput type="url" label="Book or EPUB URL" isLabelHidden
+              placeholder="Book or EPUB URL" value={url} onChange={setUrl} />
             <HStack gap={2}>
               <Button label="Install" variant="primary"
                 onPress={() => url.trim() && onInstall(url.trim())} />
@@ -270,7 +459,17 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
             {scanning && (
               <CameraView style={{height: 240, borderRadius: 12}}
                 barcodeScannerSettings={{barcodeTypes: ['qr']}}
-                onBarcodeScanned={({data}) => { setScanning(false); onInstall(data); }} />)}
+                onBarcodeScanned={({data}) => {
+                  if (!scanning) return;
+                  setScanning(false); onInstall(data);
+                }} />)}
+            <FileInput label="EPUB file" isLabelHidden
+              placeholder="Choose EPUB file"
+              maxSize={MAX_EPUB_BYTES}
+              accept=".epub,application/epub+zip"
+              value={epubFiles} onChange={files => void pickEpub(files)}
+              onPickFailure={f => setCatalogNotice(
+                `File picker unavailable: ${f.reason}`)} />
           </VStack>
         </VStack>
         </View>
@@ -282,20 +481,29 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
 
 type Panel = 'none' | 'settings' | 'menu' | 'practice' | 'notes' |
   'entities' | 'contents' | 'search' | 'bookmarks' | 'highlights' |
-  'dictionary' | 'stats';
+  'dictionary' | 'stats' | 'phrase';
 
 /** Trace pad: draw over a faint character (stroke practice). Custom —
  * Astryx has no drawing canvas. Points render as dots. */
 function TracePad({char}: {char: string}) {
   const {tokens} = useAstryx();
   const [points, setPoints] = useState<{x: number; y: number}[]>([]);
+  // Capped + decimated (NO-GO round 7): unbounded points meant an
+  // array copy and one dot View per touch-move, forever.
+  const addPoint = (x: number, y: number) => setPoints(prev => {
+    if (prev.length >= 2000) return prev;
+    const last = prev[prev.length - 1];
+    if (last && Math.abs(last.x - x) < 3 && Math.abs(last.y - y) < 3)
+      return prev;
+    return [...prev, {x, y}];
+  });
   return (
     <VStack gap={2}>
       <View style={[styles.trace, {borderColor: tokens.color.border}]}
-        onTouchStart={e => setPoints(p => [...p,
-          {x: e.nativeEvent.locationX, y: e.nativeEvent.locationY}])}
-        onTouchMove={e => setPoints(p => [...p,
-          {x: e.nativeEvent.locationX, y: e.nativeEvent.locationY}])}>
+        onTouchStart={e => addPoint(
+          e.nativeEvent.locationX, e.nativeEvent.locationY)}
+        onTouchMove={e => addPoint(
+          e.nativeEvent.locationX, e.nativeEvent.locationY)}>
         <RNText style={[styles.traceChar, {color: tokens.color.textSecondary}]}>{char}</RNText>
         {points.map((pt, i) => (
           <View key={i} style={[styles.traceDot,
@@ -326,10 +534,10 @@ function SpanDetail({span}: {span: Span}) {
       </VStack>
       {!!pinyin && <RNText style={{fontStyle: 'italic', fontSize: 16,
         color: tokens.color.textSecondary}}>{pinyin}</RNText>}
-      {!!definition && <Text type="body">{definition}</Text>}
+      {!!definition && <Text type="body" maxLines={8}>{definition}</Text>}
       {!!context && <>
         <Divider />
-        <RNText style={{fontFamily: 'Georgia', fontSize: 15, lineHeight: 22,
+        <RNText numberOfLines={8} style={{fontFamily: 'Georgia', fontSize: 15, lineHeight: 22,
           color: tokens.color.textSecondary}}>{context}</RNText>
       </>}
     </VStack>
@@ -363,6 +571,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [highlights, setHighlights] = useState<string[]>([]);
+  // Phrase highlights (build 12): character ranges in one field of
+  // one passage, picked word/character-wise in the phrase panel —
+  // RN core has no selection-range API to drag-select with.
+  const [rangeHighlights, setRangeHighlights] =
+    useState<RangeHighlight[]>([]);
+  const [phraseField, setPhraseField] = useState<'zh' | 'en'>('en');
+  const [phraseFirst, setPhraseFirst] = useState<number | null>(null);
+  const [phraseLast, setPhraseLast] = useState<number | null>(null);
   const {share} = useHostServices();
   const [noteDraft, setNoteDraft] = useState('');
   const [menuPassage, setMenuPassage] = useState<string | null>(null);
@@ -377,71 +593,108 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [percent, setPercent] = useState(0);
   const plugins = useMemo(() => new Set((book.meta.plugins ?? []).map(p => p.id)), [book]);
   const bookTheme = book.meta.theme ?? 'neutral';
+  const slug = book.meta.slug;
+  // User-data load (NO-GO round 7): every stored key is
+  // shape-guarded/capped/deduped, and a load never overwrites
+  // input the user made before it resolved (dirty set), nor
+  // reruns when a package update changes book identity (dep is
+  // slug, not the book object — that reset anchor + session).
+  const dirtyRef = useRef<Set<string>>(new Set());
+  const markDirty = (k: string) => { dirtyRef.current.add(k); };
+  const bookRef = useRef(book);
+  bookRef.current = book;
   useEffect(() => {
-    getJSON(key.settings(book.meta.slug), defaultSettings(book.meta)).then(setSettings);
-    getJSON<{percent: number; ref?: string}>(key.progress(book.meta.slug), {percent: 0}).then(pr => {
-      setPercent(pr.percent ?? 0);
-      const idx = pr.ref ? book.passages.findIndex(p => p.id === pr.ref) : -1;
-      anchorRef.current = idx >= 0 ? idx
-        : Math.min(book.passages.length - 1, Math.round((pr.percent ?? 0) / 100 * book.passages.length));
-      setCurrentRef(book.passages[anchorRef.current]?.id ?? '');
-    });
-    getJSON<string[]>(key.practice(book.meta.slug), []).then(setPractice);
-    getJSON<Record<string, string>>(key.notes(book.meta.slug), {}).then(setNotes);
-    getJSON<string[]>(key.bookmarks(book.meta.slug), []).then(setBookmarks);
-    getJSON<string[]>(key.highlights(book.meta.slug), []).then(setHighlights);
-    getJSON<string>(key.theme(book.meta.slug), 'auto').then(choice => {
-      setThemeChoice(choice);
-      onTheme(choice === 'auto' ? bookTheme : choice);
-    });
+    dirtyRef.current = new Set();
+    let alive = true;
+    const apply = (k: string, fn: () => void) => {
+      if (alive && !dirtyRef.current.has(k)) fn();
+    };
+    void getJSON<unknown>(key.settings(slug), null).then(v =>
+      apply('settings', () => setSettings(guardSettingsValues(
+        v, defaultSettings(bookRef.current.meta)))));
+    void getJSON<unknown>(key.progress(slug), null).then(v =>
+      apply('progress', () => {
+        const pr = guardProgress(v);
+        setPercent(pr.percent);
+        const passages = bookRef.current.passages;
+        const idx = pr.ref
+          ? passages.findIndex(p => p.id === pr.ref) : -1;
+        anchorRef.current = idx >= 0 ? idx
+          : Math.min(Math.max(0, passages.length - 1),
+              Math.round(pr.percent / 100 * passages.length));
+        setCurrentRef(passages[anchorRef.current]?.id ?? '');
+      }));
+    void getJSON<unknown>(key.practice(slug), null).then(v =>
+      apply('practice', () => setPractice(guardStringList(v))));
+    void getJSON<unknown>(key.notes(slug), null).then(v =>
+      apply('notes', () => setNotes(guardNotes(v))));
+    void getJSON<unknown>(key.bookmarks(slug), null).then(v =>
+      apply('bookmarks', () => setBookmarks(guardStringList(v))));
+    void getJSON<unknown>(key.highlights(slug), null).then(v =>
+      apply('highlights', () => setHighlights(guardStringList(v))));
+    void getJSON<unknown>(key.rangeHighlights(slug), null).then(v =>
+      apply('rangeHighlights',
+        () => setRangeHighlights(guardRangeHighlights(v))));
+    void getJSON<unknown>(key.theme(slug), null).then(v =>
+      apply('theme', () => {
+        const choice = guardThemeChoice(v);
+        setThemeChoice(choice);
+        onTheme(choice === 'auto' ? bookTheme : choice);
+      }));
+    return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book]);
+  }, [slug]);
   // Reading-time tracking: a session starts when the reader opens;
   // elapsed time folds into persisted stats every 15s and on close.
-  // Furthest passage only moves forward (mergeStats).
+  // Furthest passage only moves forward (mergeStats). Background
+  // time does not count (AppState, NO-GO round 7).
   const statsRef = useRef<ReadingStats>(EMPTY_STATS);
   const furthestRef = useRef(0);
   useEffect(() => {
     let alive = true;
-    // Loaded-flag guard (build-11 validator NO-GO): until the stored
-    // stats resolve, statsRef is EMPTY_STATS — an interval/cleanup
-    // flush in that window would overwrite the persisted totals
-    // with near-zero. Flush is a no-op until loaded; a reader closed
-    // before load writes nothing (session uncounted, totals intact).
     let statsLoaded = false;
     let disposed = false;
+    let active = AppState.currentState === 'active';
     let last = Date.now();
     const flush = (newSession = false) => {
       if (!statsLoaded) return;
       const now = Date.now();
-      const add = (now - last) / 1000;
+      const add = active ? (now - last) / 1000 : 0;
       last = now;
+      if (add <= 0 && !newSession) return;
       statsRef.current = mergeStats(statsRef.current, add, now,
         furthestRef.current, newSession);
       if (alive) setStats(statsRef.current);
-      void setJSON(key.stats(book.meta.slug), statsRef.current);
+      void setJSON(key.stats(slug), statsRef.current);
     };
-    void getJSON<ReadingStats>(key.stats(book.meta.slug), EMPTY_STATS)
-      .then(st => {
-        if (disposed) return; // closed before load: write nothing
-        statsRef.current = st;
-        furthestRef.current = Math.max(st.furthestIndex, anchorRef.current);
-        last = Date.now();
-        statsLoaded = true;
-        flush(true);
-      });
+    void getJSON<unknown>(key.stats(slug), null).then(v => {
+      if (disposed) return;
+      statsRef.current = guardStats(v);
+      furthestRef.current = Math.max(
+        statsRef.current.furthestIndex, anchorRef.current);
+      last = Date.now();
+      statsLoaded = true;
+      flush(true);
+    });
     const timer = setInterval(() => flush(), 15000);
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') { active = true; last = Date.now(); }
+      else { flush(); active = false; }
+    });
     return () => {
-      alive = false; clearInterval(timer); flush(); disposed = true;
+      alive = false; clearInterval(timer); sub.remove();
+      flush(); disposed = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book]);
+  }, [slug]);
   const pickTheme = (slug: string) => {
+    markDirty('theme');
     setThemeChoice(slug);
     onTheme(slug === 'auto' ? bookTheme : slug);
     void setJSON(key.theme(book.meta.slug), slug);
   };
   const update = (id: string, v: boolean | number | string) => {
+    markDirty('settings');
     const next = {...settings, [id]: v}; setSettings(next);
     void setJSON(key.settings(book.meta.slug), next);
   };
@@ -453,8 +706,25 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // from the real marker stack at the UNCAPPED fontScale (paginate.ts
   // marginFloorHeight) — capping it clipped markers at AX sizes.
   const rawFontScale = Math.max(1, window.fontScale || 1);
+  // Slider ticks debounce repagination (NO-GO round 7): settings
+  // state/persist update immediately, pagination follows 200ms
+  // after the last tick instead of per tick at book scale.
+  const [pageSettings, setPageSettings] = useState(settings);
+  useEffect(() => {
+    const t = setTimeout(() => setPageSettings(settings), 200);
+    return () => clearTimeout(t);
+  }, [settings]);
+  const pageTextSize = Math.min(24, Math.max(14,
+    typeof pageSettings.textSize === 'number'
+      ? pageSettings.textSize : 17));
+  const pageLineSpacing = lineSpacingFactor(
+    typeof pageSettings.lineSpacing === 'number'
+      ? pageSettings.lineSpacing : 1);
+  const pageMarginWidth = Math.min(40, Math.max(12,
+    typeof pageSettings.marginWidth === 'number'
+      ? pageSettings.marginWidth : 20));
   const sizes = typeSizes(textSize); // style sizes: RN scales these itself
-  const estSizes = typeSizes(textSize * fontScale); // estimator only
+  const estSizes = typeSizes(pageTextSize * fontScale); // estimator only
   const font = fontFamily(String(settings.font ?? 'system'));
   // Line spacing + page margins: reader settings (per book, persisted
   // with the rest), both feed pagination so changing either re-flows.
@@ -464,44 +734,164 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     typeof settings.marginWidth === 'number' ? settings.marginWidth : 20));
   // Layout is automatic from available space — columns are not a setting.
   const layout = readerLayout(width, height, undefined,
-    {railInset: 76, headerHeight, footerHeight: 24, marginWidth});
+    {railInset: 76, headerHeight, footerHeight: 24,
+     marginWidth: pageMarginWidth});
   const pad = layout.pad;
   const sideBySide = layout.innerSideBySide;
-  const spansFor = (pid: string) => book.spans.filter(sp => sp.passageId === pid);
+  // Indexes + augmentations built once per book (NO-GO round 6):
+  // spansFor was a full span-list filter per passage per render/
+  // pagination (100k spans x 250k passages at package caps), and
+  // the augmentation map was rebuilt on every render even though
+  // merged was memoized. Entity spans are likewise built once,
+  // not re-mapped for every rendered passage.
+  const spansByPassage = useMemo(
+    () => indexSpansByPassage(book.spans), [book]);
+  const spansFor = useCallback(
+    (pid: string) => spansByPassage.get(pid) ?? [], [spansByPassage]);
   const entities = useMemo(() => (book.views ?? []).flatMap(v => v.entities ?? [])
     .slice().sort((a, b) => b.name.length - a.name.length), [book]);
-  const aug: Record<string, Partial<(typeof book.passages)[number]>> = {};
-  (book.views ?? []).forEach(v => (v.augmentations ?? []).forEach(a => {
-    const {passageId, ...fields} = a; aug[passageId] = {...(aug[passageId] ?? {}), ...fields};
-  }));
-  const merged = useMemo(() => book.passages.map(p => ({...p, ...(aug[p.id] ?? {})})),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [book]);
+  const entitySpans = useMemo<Span[]>(() => entities.map(e => ({
+    passageId: '', kind: e.kind, text: e.name, detail: e.detail,
+  })), [entities]);
+  const entityMarkIndexRef = useRef<{
+    spans: Span[]; index: ReturnType<typeof indexMarks<Span>>;
+  } | null>(null);
+  const entityMarkIndex = () => {
+    if (entityMarkIndexRef.current?.spans !== entitySpans)
+      entityMarkIndexRef.current = {spans: entitySpans,
+        index: indexMarks(entitySpans)};
+    return entityMarkIndexRef.current.index;
+  };
+  const spanMarkIndexRef = useRef<Map<string,
+    ReturnType<typeof indexMarks<Span>>>>(new Map());
+  const spanCandidates = (ref: string, marks: Span[], text: string) => {
+    if (marks.length <= 32)
+      return marks.filter(m => text.includes(m.text));
+    let idx = spanMarkIndexRef.current.get(ref);
+    if (!idx) {
+      if (spanMarkIndexRef.current.size > 512)
+        spanMarkIndexRef.current.clear();
+      idx = indexMarks(marks);
+      spanMarkIndexRef.current.set(ref, idx);
+    }
+    return marksInText(idx, text);
+  };
+  const aug = useMemo(() => {
+    const out: Record<string, Partial<(typeof book.passages)[number]>> = {};
+    (book.views ?? []).forEach(v => (v.augmentations ?? []).forEach(a => {
+      const {passageId, ...fields} = a;
+      out[passageId] = {...(out[passageId] ?? {}), ...fields};
+    }));
+    return out;
+  }, [book]);
+  const merged = useMemo(
+    () => book.passages.map(p => ({...p, ...(aug[p.id] ?? {})})),
+    [book, aug]);
+  const indexById = useMemo(() => indexPassagesById(merged), [merged]);
+  const passageAt = useCallback(
+    (ref: string) => merged[indexById.get(ref) ?? -1],
+    [merged, indexById]);
   // Margin widgets stack (annotation 20dp, bookmark/highlight icons
   // 28dp, 6dp gaps, uncapped fontScale). This one derived floor is
   // the margin container height, the passage minHeight, and the
   // estimator's marginHeight below — never three separate formulas.
+  // Margin membership via Sets (NO-GO round 7): includes/some
+  // inside paginate's per-passage opts was O(marks x passages).
+  const bookmarkSet = useMemo(() => new Set(bookmarks), [bookmarks]);
+  const highlightSet = useMemo(() => new Set(highlights), [highlights]);
+  const rangeHighlightRefs = useMemo(
+    () => new Set(rangeHighlights.map(h => h.ref)), [rangeHighlights]);
+  const rangeByRefField = useMemo(() => {
+    const m = new Map<string, RangeHighlight[]>();
+    for (const h of rangeHighlights) {
+      const k = `${h.ref}|${h.field}`;
+      const list = m.get(k);
+      if (list) list.push(h); else m.set(k, [h]);
+    }
+    return m;
+  }, [rangeHighlights]);
+  const hasHighlight = (ref: string) => highlightSet.has(ref) ||
+    rangeHighlightRefs.has(ref);
   const marginCount = (ref: string) =>
-    (notes[ref] ? 1 : 0) + (bookmarks.includes(ref) ? 1 : 0) +
-    (highlights.includes(ref) ? 1 : 0);
+    (notes[ref] ? 1 : 0) + (bookmarkSet.has(ref) ? 1 : 0) +
+    (hasHighlight(ref) ? 1 : 0);
   const marginHeightFor = (ref: string) => marginFloorHeight({
-    annotation: !!notes[ref], bookmark: bookmarks.includes(ref),
-    highlight: highlights.includes(ref)}, rawFontScale);
-  const spreads = useMemo(() => paginate(merged, layout, estSizes, p => ({
-    showPinyin: settings.showPinyin !== false,
-    showEnglish: settings.showEnglish !== false,
-    spanCount: spansFor(p.id).length,
-    hasMargin: marginCount(lineRef(p.id)) > 0,
-    fontFactor: ['serif','songti'].includes(String(settings.font)) ? 1.12 : 1,
-    marginHeight: marginHeightFor(lineRef(p.id)), lineSpacing,
-  })), [merged, layout.columns, layout.columnWidth, layout.availableHeight,
-    layout.innerSideBySide, textSize, fontScale, rawFontScale, lineSpacing,
-    settings.font, settings.showPinyin, settings.showEnglish, notes, bookmarks, highlights]);
+    annotation: !!notes[ref], bookmark: bookmarkSet.has(ref),
+    highlight: hasHighlight(ref)}, rawFontScale);
+  const heightCacheRef = useRef<Map<string, number>>(new Map());
+  const heightCacheKey = `${slug}|${layout.columns}|${layout.columnWidth}|` +
+    `${layout.availableHeight}|${layout.innerSideBySide}|${pageTextSize}|` +
+    `${fontScale}|${rawFontScale}|${pageLineSpacing}|${pageSettings.font}|` +
+    `${pageSettings.showPinyin}|${pageSettings.showEnglish}`;
+  const heightCacheKeyRef = useRef('');
+  const heightCacheMergedRef = useRef<typeof merged | null>(null);
+  if (heightCacheKeyRef.current !== heightCacheKey ||
+      heightCacheMergedRef.current !== merged) {
+    heightCacheKeyRef.current = heightCacheKey;
+    heightCacheMergedRef.current = merged;
+    heightCacheRef.current = new Map();
+  }
+  // Incremental repagination (NO-GO round 8): a margin toggle
+  // repaginated the whole book (1.8s at the 250k cap even warm).
+  // When only margin marks changed, spreads before the changed
+  // passage's spread are reused and only the suffix repaginates.
+  const marginMap = useMemo(() => {
+    const m = new Map<string, number>();
+    const refs = new Set([...Object.keys(notes), ...bookmarks,
+      ...highlights, ...rangeHighlightRefs]);
+    for (const ref of refs) m.set(ref, marginHeightFor(ref));
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notes, bookmarks, highlights, rangeHighlightRefs, rawFontScale]);
+  const spreadsRef = useRef<{sig: string; margins: Map<string, number>;
+    merged: typeof merged;
+    spreads: ReturnType<typeof paginate>} | null>(null);
+  const spreads = useMemo(() => {
+    const optsFor = (p: (typeof merged)[number]) => ({
+      showPinyin: pageSettings.showPinyin !== false,
+      showEnglish: pageSettings.showEnglish !== false,
+      spanCount: spansFor(p.id).length,
+      hasMargin: marginMap.has(p.id.includes('#')
+        ? p.id.split('#')[0] : p.id),
+      fontFactor: ['serif','songti'].includes(
+        String(pageSettings.font)) ? 1.12 : 1,
+      marginHeight: marginMap.get(p.id.includes('#')
+        ? p.id.split('#')[0] : p.id) ?? 0,
+      lineSpacing: pageLineSpacing,
+    });
+    const sig = heightCacheKey;
+    const prev = spreadsRef.current;
+    let result: ReturnType<typeof paginate>;
+    if (prev && prev.sig === sig && prev.merged === merged) {
+      let earliest = Infinity;
+      const keys = new Set([...prev.margins.keys(),
+        ...marginMap.keys()]);
+      for (const k of keys)
+        if (prev.margins.get(k) !== marginMap.get(k)) {
+          const i = indexById.get(k);
+          if (i !== undefined && i < earliest) earliest = i;
+        }
+      result = earliest === Infinity ? prev.spreads
+        : repaginateSuffix(prev.spreads, merged, earliest, layout,
+            estSizes, optsFor, heightCacheRef.current);
+    } else {
+      result = paginate(merged, layout, estSizes, optsFor,
+        heightCacheRef.current);
+    }
+    spreadsRef.current = {sig, margins: marginMap, merged, spreads: result};
+    return result;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [merged, layout.columns, layout.columnWidth,
+    layout.availableHeight, layout.innerSideBySide, pageTextSize,
+    fontScale, rawFontScale, pageLineSpacing, pageSettings.font,
+    pageSettings.showPinyin, pageSettings.showEnglish, marginMap,
+    spansFor, indexById, heightCacheKey]);
   const listRef = useRef<FlatList>(null);
-  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${textSize}-${fontScale}-${rawFontScale}-${lineSpacing}-${marginWidth}-${settings.font}-${settings.showPinyin}-${settings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}`;
+  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.font}-${pageSettings.showPinyin}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
   const goToPassage = useCallback((passageIndex: number) => {
     passageIndex = Math.min(Math.max(0, passageIndex),
       Math.max(0, merged.length - 1)); // stale ref after update
+    markDirty('progress');
     anchorRef.current = passageIndex;
     const ref = merged[passageIndex]?.id ?? '';
     setCurrentRef(ref);
@@ -527,8 +917,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const starts = useMemo(() => chapterStarts(chapters),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [book]);
-  const currentIndex = Math.max(0,
-    merged.findIndex(p => p.id === currentRef));
+  const currentIndex = Math.max(0, indexById.get(currentRef) ?? 0);
   const currentChapter = chapterIndexAt(starts, currentIndex);
   if (currentIndex > furthestRef.current) furthestRef.current = currentIndex;
   const chapterTitle = chapters[currentChapter]?.title ?? '';
@@ -536,8 +925,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // multi-chapter books, plain ¶n otherwise; a stale ref whose
   // passage vanished in an update falls back to its bare ¶n.
   const displayRef = (ref: string) => {
-    const i = merged.findIndex(p => p.id === ref);
-    return i >= 0 ? chapterRef(i, starts) : humanRef(ref);
+    const i = indexById.get(ref);
+    return i !== undefined ? chapterRef(i, starts) : humanRef(ref);
   };
   // Contents scroll-to-current: the chapter List flows inside the
   // panel ScrollView (no ListHandle there), so measure the List's
@@ -562,37 +951,53 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     Object.keys(notes).sort().forEach((pid, i) => { out[pid] = i + 1; });
     return out;
   }, [notes]);
-  // Inline augmentation: entities/vocab are marked in the content itself,
-  // never added as words in the reading area.
-  const renderMarked = (text: string, pid: string, marks: Span[]) => {
-    const usable = marks.filter(m => text.includes(m.text))
-      .sort((a, b) => b.text.length - a.text.length);
-    if (!usable.length) return text;
-    const parts: React.ReactNode[] = []; let rest = text; let k = 0;
-    while (rest) {
-      let best = -1; let hit = usable[0];
-      for (const m of usable) { const i = rest.indexOf(m.text);
-        if (i >= 0 && (best < 0 || i < best)) { best = i; hit = m; } }
-      if (best < 0) { parts.push(rest); break; }
-      if (best > 0) parts.push(rest.slice(0, best));
-      const mark = hit;
-      parts.push(
-        <RNText key={`${pid}-m${k++}`} accessibilityRole="button"
-          onPress={e => openSpan(mark, e)}
-          style={{color: tokens.color.accent, textDecorationLine: 'underline'}}>
-          {mark.text}</RNText>);
-      rest = rest.slice(best + mark.text.length);
-    }
-    return parts;
+  // Inline augmentation: entities/vocab are marked in the content
+  // itself, never added as words in the reading area. Phrase
+  // highlights tint their exact character range (backgroundYellow,
+  // same semantic token as passage highlights) — background only,
+  // so line-breaking and pagination heights never change.
+  const renderField = (
+    text: string, ref: string, field: 'zh' | 'en', marks: Span[],
+    chunkOffset: number,
+  ) => {
+    // Exact continuation offsets (NO-GO round 6): the chunk
+    // carries its field offset in the original passage, so the
+    // tint is the stored range intersected with this chunk — a
+    // repeated phrase tints the picked occurrence, and a phrase
+    // spanning the split tints its part in each chunk. (Searching
+    // the chunk for the phrase text tinted its first occurrence
+    // there, or nothing across a boundary.)
+    const ranges = (rangeByRefField.get(`${ref}|${field}`) ?? [])
+      .map(h => rangeInChunk(h, chunkOffset, text.length))
+      .filter((r): r is {start: number; end: number} => r !== null);
+    // Candidate marks only (trigram index for entities; span
+    // marks are per-passage already). Never scan all marks.
+    const candidates = marks === entitySpans
+      ? marksInText(entityMarkIndex(), text)
+      : spanCandidates(ref, marks, text);
+    if (!ranges.length && !candidates.length) return text;
+    return buildSegments(text, ranges, candidates).map((seg, i) => {
+      const mark = seg.mark !== undefined ? candidates[seg.mark] : undefined;
+      if (!seg.highlighted && !mark) return seg.text;
+      return (
+        <RNText key={`${ref}-${field}-${i}`}
+          {...(mark ? {accessibilityRole: 'button' as const,
+            onPress: (e: GestureResponderEvent) => openSpan(mark, e)} : {})}
+          style={{
+            ...(seg.highlighted
+              ? {backgroundColor: tokens.color.backgroundYellow} : {}),
+            ...(mark ? {color: tokens.color.accent,
+              textDecorationLine: 'underline' as const} : {}),
+          }}>{seg.text}</RNText>);
+    });
   };
   const renderPassage = (raw: (typeof book.passages)[number]) => {
     const p = raw; // paginated chunk as-is; re-merging aug here undid splits (validator NO-GO)
     const ref = lineRef(p.id);
     const isContinuation = p.id.includes('#');
     const marked = menuPassage === ref;
-    const highlighted = highlights.includes(ref);
+    const highlighted = highlightSet.has(ref);
     const hasMargin = marginCount(ref) > 0;
-    const entitySpans: Span[] = entities.map(e => ({passageId: ref, kind: e.kind, text: e.name, detail: e.detail}));
     return (
     <Pressable key={p.id}
       onLongPress={() => { setMenuPassage(ref); setPanel('menu'); }}
@@ -608,7 +1013,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           {!!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
             lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: font,
             color: tokens.color.textPrimary}}>
-            {renderMarked(p.zh, ref, spansFor(ref))}</RNText>}
+            {renderField(p.zh, ref, 'zh', spansFor(ref), p.offsets?.zh ?? 0)}</RNText>}
           {!!p.py && settings.showPinyin !== false &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.py,
               lineHeight: sizes.py * 1.45 * lineSpacing, fontStyle: 'italic', marginTop: 4,
@@ -616,13 +1021,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           {!p.zh && !!p.en &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
               lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
-              color: tokens.color.textPrimary}}>{renderMarked(p.en, ref, entitySpans)}</RNText>}
+              color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entitySpans, p.offsets?.en ?? 0)}</RNText>}
         </View>
         {!!p.zh && !!p.en && settings.showEnglish !== false &&
           <View style={sideBySide ? styles.col : undefined}>
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
               lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
-              color: tokens.color.textPrimary}}>{renderMarked(p.en, ref, entitySpans)}</RNText>
+              color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entitySpans, p.offsets?.en ?? 0)}</RNText>
           </View>}
       </View>
       {/* Margin widgets only — no plugin words in the reading area. */}
@@ -633,10 +1038,10 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               onPress={() => { setMenuPassage(ref); setPanel('notes'); }}>
               <Citation source={{title: 'Annotation'}} number={noteNumbers[ref]} variant="number" />
             </Pressable>)}
-          {bookmarks.includes(ref) &&
+          {bookmarkSet.has(ref) &&
             <IconButton icon="bookmarkFill" label="Bookmarked" variant="secondary" size="sm"
               onPress={() => { setMenuPassage(ref); setPanel('bookmarks'); }} />}
-          {highlighted &&
+          {hasHighlight(ref) &&
             <IconButton icon="notebookText" label="Highlighted" variant="secondary" size="sm"
               onPress={() => { setMenuPassage(ref); setPanel('highlights'); }} />}
         </View>)}
@@ -661,58 +1066,171 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     {icon: 'settings', label: 'Settings', panel: 'settings' as Panel},
   ].filter((item, i, arr) => arr.findIndex(x => x.panel === item.panel) === i);
   const demoPassage = merged[0];
-  const searchMatches = search.trim()
-    ? merged.filter(p => [p.zh, p.py, p.en].some(t => t?.toLowerCase().includes(search.toLowerCase())))
-    : [];
-  const searchResults = searchMatches.slice(0, 30);
+  // Whole-book derivations are memoized (NO-GO round 6): search,
+  // dictionary lookup/occurrences, and time-left used to rescan
+  // the book on every render (a leftover search query taxed every
+  // swipe). Time-left reads prefix sums built once per book.
+  // Panel indexes build lazily (NO-GO round 8): reader mount
+  // built dictionary+search+minutes+mark indexes (~0.9s at caps)
+  // even if no panel ever opened.
+  const searchIdxRef = useRef<{merged: typeof merged;
+    index: ReturnType<typeof buildSearchIndex>} | null>(null);
+  const searchIdx = useMemo(() => {
+    if (panel !== 'search' && panel !== 'dictionary') return [];
+    if (searchIdxRef.current?.merged !== merged)
+      searchIdxRef.current = {merged,
+        index: buildSearchIndex(merged)};
+    return searchIdxRef.current.index;
+  }, [merged, panel]);
+  const searchFound = useMemo(() => search.trim()
+    ? searchIndex(search, searchIdx, 30)
+    : {total: 0, shownIndices: []}, [search, searchIdx]);
+  const searchResults = searchFound.shownIndices.map(i => merged[i]);
+  const searchTotal = searchFound.total;
   // Dictionary beyond book spans: package vocab/entities first, then
   // occurrences of any word in the text. No system-dictionary API
   // exists in RN/Expo core — the panel says so, honestly.
-  const dictionary = useMemo(
-    () => buildDictionary(book.spans, entities), [book, entities]);
+  const dictionaryRef = useRef<{book: BookPackage;
+    entries: ReturnType<typeof buildDictionary>} | null>(null);
+  const dictionary = useMemo(() => {
+    if (panel !== 'dictionary') return [];
+    if (dictionaryRef.current?.book !== book)
+      dictionaryRef.current = {book,
+        entries: buildDictionary(book.spans, entities)};
+    return dictionaryRef.current.entries;
+  }, [book, entities, panel]);
   // Rank ALL matches, then cap for display (20 searching / 30
   // browsing) so truncation is always labeled with the true total —
   // lookupDictionary's default cap silently hid matches past 20
   // (build-11 validator NO-GO).
-  const lookupMatches = lookup.trim()
-    ? lookupDictionary(lookup, dictionary, dictionary.length)
-    : dictionary;
-  const lookupEntries = lookupMatches.slice(0, lookup.trim() ? 20 : 30);
-  const lookupTotal = lookupMatches.length;
-  const occurrences = lookup.trim()
-    ? findOccurrences(lookup, merged) : {total: 0, shown: []};
-  // Time left from the current passage (chapter + whole book).
+  const lookupResult = useMemo(() => lookup.trim()
+    ? lookupDictionaryWithTotal(lookup, dictionary, 20)
+    : {entries: dictionary.slice(0, 30), total: dictionary.length},
+    [lookup, dictionary]);
+  const lookupEntries = lookupResult.entries;
+  const lookupTotal = lookupResult.total;
+  const occurrences = useMemo(() => lookup.trim()
+    ? findOccurrences(lookup, merged, 20, searchIdx)
+    : {total: 0, shown: []},
+    [lookup, merged, searchIdx]);
+  // Time left from the current passage (chapter + whole book),
+  // from memoized prefix sums — a subtraction, not a book scan.
+  const minutesRef = useRef<{merged: typeof merged;
+    prefix: number[]} | null>(null);
+  const minutesPrefix = useMemo(() => {
+    if (panel !== 'stats') return [0];
+    if (minutesRef.current?.merged !== merged)
+      minutesRef.current = {merged,
+        prefix: readingMinutesPrefix(merged)};
+    return minutesRef.current.prefix;
+  }, [merged, panel]);
   const chapterEnd = starts[currentChapter + 1] ?? merged.length;
   const minutesLeftChapter = chapters.length > 1
-    ? readingMinutes(merged, currentIndex, chapterEnd) : null;
-  const minutesLeftBook = readingMinutes(merged, currentIndex);
+    ? readingMinutesBetween(minutesPrefix, currentIndex, chapterEnd)
+    : null;
+  const minutesLeftBook = readingMinutesBetween(
+    minutesPrefix, currentIndex, merged.length);
+  // Entity passage counts: one Aho-Corasick pass over the book,
+  // computed only while the entity panel is open (was a full
+  // book filter per entity per render).
+  const entityCountsRef = useRef<{entities: typeof entities;
+    merged: typeof merged; counts: number[]} | null>(null);
+  const entityCounts = useMemo(() => {
+    if (panel !== 'entities') return [];
+    const c = entityCountsRef.current;
+    if (!c || c.entities !== entities || c.merged !== merged)
+      entityCountsRef.current = {entities, merged,
+        counts: entityPassageCounts(entities, merged)};
+    return entityCountsRef.current!.counts;
+  }, [panel, entities, merged]);
   const speechLang = (['auto', 'zh', 'en'].includes(String(settings.speechLang))
     ? String(settings.speechLang) : 'auto') as 'auto' | 'zh' | 'en';
   const speechRate = Math.min(1.5, Math.max(0.5,
     typeof settings.speechRate === 'number' ? settings.speechRate : 1));
-  const speechQueue = buildSpeechQueue(merged, currentIndex, speechLang, 6);
+  const speechQueue = useMemo(
+    () => panel === 'stats'
+      ? buildSpeechQueue(merged, currentIndex, speechLang, 6) : [],
+    [panel, merged, currentIndex, speechLang]);
   const toggleBookmark = (ref: string) => {
-    const next = bookmarks.includes(ref)
-      ? bookmarks.filter(b => b !== ref) : [...bookmarks, ref];
+    markDirty('bookmarks');
+    const next = bookmarkSet.has(ref)
+      ? bookmarks.filter(b => b !== ref)
+      : bookmarks.length >= MAX_USER_MARKS ? bookmarks
+      : [...bookmarks, ref];
     setBookmarks(next); void setJSON(key.bookmarks(book.meta.slug), next);
   };
   const toggleHighlight = (ref: string) => {
-    const next = highlights.includes(ref)
-      ? highlights.filter(h => h !== ref) : [...highlights, ref];
+    markDirty('highlights');
+    const next = highlightSet.has(ref)
+      ? highlights.filter(h => h !== ref)
+      : highlights.length >= MAX_USER_MARKS ? highlights
+      : [...highlights, ref];
     setHighlights(next); void setJSON(key.highlights(book.meta.slug), next);
+  };
+  const saveRangeHighlights = (nextIn: RangeHighlight[]) => {
+    markDirty('rangeHighlights');
+    const next = nextIn.slice(0, MAX_USER_MARKS);
+    setRangeHighlights(next);
+    void setJSON(key.rangeHighlights(book.meta.slug), next);
+  };
+  const phrasePassage = menuPassage ? passageAt(menuPassage) : undefined;
+  const phraseText = phrasePassage?.[phraseField] ?? '';
+  // Picker token cap (round 5): tokenize only while the picker is
+  // open, and an over-cap passage says so in the sheet instead of
+  // building millions of token buttons (or truncating silently).
+  let phraseTokens: ReturnType<typeof tokenizeForSelection> = [];
+  let phraseTooLong = false;
+  if (panel === 'phrase') {
+    try { phraseTokens = tokenizeForSelection(phraseText); }
+    catch { phraseTooLong = true; }
+  }
+  const openPhrase = () => {
+    setPhraseField(phrasePassage?.zh ? 'zh' : 'en');
+    setPhraseFirst(null); setPhraseLast(null);
+    setPanel('phrase');
+  };
+  const tapPhraseToken = (i: number) => {
+    if (phraseFirst === null || phraseLast !== null) {
+      setPhraseFirst(i); setPhraseLast(null);
+    } else setPhraseLast(i);
+  };
+  const savePhrase = () => {
+    if (!menuPassage || phraseFirst === null) return;
+    const hl = rangeFromTokens(menuPassage, phraseField, phraseText,
+      phraseTokens, phraseFirst, phraseLast ?? phraseFirst);
+    saveRangeHighlights(addRangeHighlight(rangeHighlights, hl, phraseText));
+    setPhraseFirst(null); setPhraseLast(null);
+    setPanel('highlights');
   };
   // Export via Astryx host share (defaults to the RN Share sheet,
   // which includes Copy / Save to Files / notes apps). No clipboard
   // module ships in the app, so there is no separate copy button.
   const exportInput = {title: book.meta.title, author: book.meta.author,
-    passages: merged, highlights, notes, bookmarks,
+    passages: merged, highlights, rangeHighlights, notes, bookmarks,
     chapters: book.meta.chapters};
   const exportMarks = () => {
     void share.share({title: `${book.meta.title} — highlights & notes`,
       message: buildMarkdownExport(exportInput)});
   };
-  const practiceDetail = (w: string) =>
-    book.spans.find(sp => sp.text === w)?.detail ?? '';
+  const bookSettings = useMemo(() => {
+    const byId = new Map<string, NonNullable<BookPackage['meta']['settings']>[number]>();
+    for (const s of [...(book.meta.settings ?? []),
+        ...(book.views ?? []).flatMap(v => v.settings ?? [])])
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    return [...byId.values()]
+      .filter(s => !['fontSize', 'columnMode', 'lineSpacing',
+        'marginWidth'].includes(s.id))
+      .slice(0, 128);
+  }, [book]);
+  const vocabSpans = useMemo(
+    () => book.spans.filter(sp => sp.kind === 'vocab'), [book]);
+  const spanDetailByText = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const sp of book.spans)
+      if (!out.has(sp.text)) out.set(sp.text, sp.detail ?? '');
+    return out;
+  }, [book]);
+  const practiceDetail = (w: string) => spanDetailByText.get(w) ?? '';
   if (!width || !height) return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)} />);
@@ -737,6 +1255,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           const page = Math.round(e.nativeEvent.contentOffset.x / width);
           const sp = spreads[page - 1];
           if (sp) {
+            markDirty('progress');
             anchorRef.current = sp.firstIndex;
             const ref = merged[sp.firstIndex]?.id ?? '';
             setCurrentRef(ref);
@@ -847,8 +1366,11 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {plugins.has('character-practice') && span && (
               <Button label={practice.includes(span.text) ? 'Remove from practice' : 'Add to practice'}
                 variant="secondary" onPress={() => {
+                  markDirty('practice');
                   const next = practice.includes(span.text)
-                    ? practice.filter(w => w !== span.text) : [...practice, span.text];
+                    ? practice.filter(w => w !== span.text)
+                    : practice.length >= MAX_USER_MARKS ? practice
+                    : [...practice, span.text];
                   setPractice(next); void setJSON(key.practice(book.meta.slug), next);
                 }} />)}
           </VStack></ScrollView></Card>
@@ -875,6 +1397,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Button label={menuPassage && highlights.includes(menuPassage) ? 'Remove highlight' : 'Highlight'}
               icon="notebookText" variant="secondary"
               onPress={() => menuPassage && toggleHighlight(menuPassage)} />
+            <Button label="Highlight phrase" icon="notebookText"
+              variant="secondary" onPress={openPhrase} />
             {plugins.has('character-practice') &&
               <Button label="Practice" variant="secondary" onPress={() => setPanel('practice')} />}
             {entities.length > 0 &&
@@ -882,10 +1406,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {plugins.has('annotations') && (<>
               <AstryxTextInput label="Annotation" isLabelHidden
                 placeholder="Annotation…" value={noteDraft}
-                onChange={setNoteDraft} />
+                onChange={(v: string) =>
+                  setNoteDraft(v.slice(0, MAX_NOTE_CHARS))} />
               <Button label="Save annotation" variant="primary" onPress={() => {
                 if (!menuPassage || !noteDraft.trim()) return;
-                const next = {...notes, [menuPassage]: noteDraft.trim()};
+                markDirty('notes');
+                const next = {...notes,
+                  [menuPassage]: noteDraft.trim().slice(0, MAX_NOTE_CHARS)};
                 setNotes(next); void setJSON(key.notes(book.meta.slug), next);
                 setNoteDraft(''); setPanel('none'); setMenuPassage(null);
               }} />
@@ -932,14 +1459,17 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               value={String(settings.font ?? 'system')}
               onChange={(v: string) => update('font', v)} />
             <Divider />
-            {[...(book.meta.settings ?? []),
-              ...(book.views ?? []).flatMap(v => v.settings ?? [])]
-              .filter((s, i, arr) => arr.findIndex(x => x.id === s.id) === i)
-              .filter(s => !['fontSize', 'columnMode', 'lineSpacing', 'marginWidth'].includes(s.id))
-              .map(s => s.type === 'toggle' ? (
+            {bookSettings.map(s => s.type === 'toggle' ? (
               <Switch key={s.id} label={s.label} value={settings[s.id] !== false}
                 onChange={(v: boolean) => update(s.id, v)} />
-            ) : s.type === 'segmented' ? (
+            ) : (s.type === 'segmented' || s.type === 'picker') &&
+                (s.options ?? []).length > 8 ? (
+              <Selector key={s.id} label={s.label} variant="secondary"
+                options={(s.options ?? []).map(o =>
+                  ({value: o, label: o}))}
+                value={String(settings[s.id] ?? s.default ?? '')}
+                onChange={(v: string) => update(s.id, v)} />
+            ) : s.type === 'segmented' || s.type === 'picker' ? (
               <SegmentedControl key={s.id} label={s.label} layout="fill"
                 value={String(settings[s.id] ?? s.default ?? '')}
                 onChange={(v: string) => update(s.id, v)}>
@@ -979,8 +1509,20 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 only (sanguo Ch. 1 pinyin + English). */}
             <View onLayout={e => scrollContentsToCurrent(
               e.nativeEvent.layout.y, e.nativeEvent.layout.height)}>
+            {chapters.length > 200 &&
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>
+                {`Showing chapters ${Math.max(1, Math.min(currentChapter - 99, chapters.length - 199))}–${Math.min(chapters.length, Math.max(200, currentChapter + 100))} of ${chapters.length} around the current chapter`}
+              </Text>}
             <List>
-              {chapters.map((c, i) => (
+              {chapters.slice(
+                Math.max(0, Math.min(currentChapter - 100,
+                  chapters.length - 200)),
+                Math.max(0, Math.min(currentChapter - 100,
+                  chapters.length - 200)) + 200)
+                .map((c, j) => { const i = Math.max(0,
+                  Math.min(currentChapter - 100,
+                    chapters.length - 200)) + j; return (
                 <ListItem key={c.id} label={c.title}
                   description={[`${c.passages} passages`, c.note]
                     .filter(Boolean).join(' · ')}
@@ -991,30 +1533,30 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                     setMenuPassage(merged[starts[i]]?.id ?? null);
                     setPanel('none');
                   }} />
-              ))}
+                ); })}
             </List>
             </View>
           </VStack>)}
         {panel === 'search' && (
           <VStack gap={3}><Heading level={3}>Search</Heading>
             <SearchInput label="Search this book" placeholder="Search this book"
-              value={search} onChange={setSearch} hasCancel={false} />
+              value={search} onChange={(v: string) => setSearch(v.slice(0, MAX_QUERY_CHARS))} hasCancel={false} />
             {!!search.trim() && searchResults.length === 0 && <EmptyState title="No results" isCompact />}
-            {searchMatches.length > 0 && (
+            {searchTotal > 0 && (
               <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
-                {searchMatches.length > searchResults.length
-                  ? `Showing ${searchResults.length} of ${searchMatches.length} results`
-                  : `${searchMatches.length} result${searchMatches.length === 1 ? '' : 's'}`}
+                {searchTotal > searchResults.length
+                  ? `Showing ${searchResults.length} of ${searchTotal} results`
+                  : `${searchTotal} result${searchTotal === 1 ? '' : 's'}`}
               </Text>)}
             {searchResults.map(p => (
               <Pressable key={p.id} accessibilityLabel={displayRef(p.id)} onPress={() => {
-                goToPassage(merged.findIndex(m => m.id === p.id));
+                goToPassage(indexById.get(p.id) ?? 0);
                 setMenuPassage(p.id); setPanel('none');
               }}>
                 <Card padding={3}><VStack gap={1}>
                   <Badge label={displayRef(p.id)} variant="neutral" />
-                  <Text type="body">{p.zh ?? p.en ?? ''}</Text>
-                  {!!p.zh && !!p.en && <Text type="body" color="secondary">{p.en}</Text>}
+                  <Text type="body" maxLines={6}>{p.zh ?? p.en ?? ''}</Text>
+                  {!!p.zh && !!p.en && <Text type="body" color="secondary" maxLines={6}>{p.en}</Text>}
                 </VStack></Card>
               </Pressable>))}
           </VStack>)}
@@ -1027,16 +1569,21 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   : `Bookmark ${displayRef(currentRef)}`}
                 icon="bookmark" variant="secondary"
                 onPress={() => toggleBookmark(currentRef)} />)}
+            {bookmarks.length > 100 &&
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>
+                {`Showing 100 of ${bookmarks.length} bookmarks`}
+              </Text>}
             {bookmarks.length === 0
               ? <EmptyState title="No bookmarks" isCompact />
-              : bookmarks.map(ref => (
+              : bookmarks.slice(0, 100).map(ref => (
                 <Card key={ref} padding={3}><VStack gap={2}>
                   <Badge label={displayRef(ref)} variant="neutral" />
-                  <Text type="body">{merged.find(m => m.id === ref)?.zh ??
-                    merged.find(m => m.id === ref)?.en ?? ''}</Text>
+                  <Text type="body" maxLines={6}>{passageAt(ref)?.zh ??
+                    passageAt(ref)?.en ?? ''}</Text>
                   <HStack gap={2}>
                     <Button label="Go" variant="secondary" onPress={() => {
-                      goToPassage(merged.findIndex(m => m.id === ref));
+                      goToPassage(indexById.get(ref) ?? 0);
                       setMenuPassage(ref); setPanel('none'); }} />
                     <View style={{flex: 1}} />
                     <Button label="Remove" variant="destructive" icon="trash"
@@ -1044,10 +1591,59 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   </HStack>
                 </VStack></Card>))}
           </VStack>)}
+        {panel === 'phrase' && (
+          <VStack gap={3}>
+            <HStack gap={2} vAlign="center">
+              <Heading level={3}>Highlight phrase</Heading>
+              {!!menuPassage && <Badge label={displayRef(menuPassage)}
+                variant="neutral" />}
+            </HStack>
+            {!!phrasePassage?.zh && !!phrasePassage?.en && (
+              <SegmentedControl label="Language" layout="fill"
+                value={phraseField}
+                onChange={(v: string) => {
+                  setPhraseField(v as 'zh' | 'en');
+                  setPhraseFirst(null); setPhraseLast(null);
+                }}>
+                <SegmentedControlItem value="zh" label="中文" />
+                <SegmentedControlItem value="en" label="English" />
+              </SegmentedControl>)}
+            {/* Word/character picker: Astryx ToggleButtons, first tap
+                = phrase start, second = end. RN core exposes no
+                selection-range callback, so there is no drag-select
+                to offer honestly. */}
+            {phraseTooLong && (
+              <EmptyState isCompact
+                title="Passage too long for phrase picking"
+                description={`Over ${MAX_SELECT_TOKENS} words/characters — passage highlight still works.`} />)}
+            <View style={styles.phraseTokens}>
+              {phraseTokens.map((t, i) => t.selectable ? (
+                <ToggleButton key={i} label={t.text} size="sm"
+                  accessibilityLabel={t.text}
+                  isPressed={phraseFirst !== null &&
+                    i >= Math.min(phraseFirst, phraseLast ?? phraseFirst) &&
+                    i <= Math.max(phraseFirst, phraseLast ?? phraseFirst)}
+                  onPressedChange={() => tapPhraseToken(i)} />
+              ) : null)}
+            </View>
+            {phraseFirst !== null && (
+              <Card padding={3}>
+                <Text type="body">{phraseText.slice(
+                  phraseTokens[Math.min(phraseFirst, phraseLast ?? phraseFirst)].start,
+                  phraseTokens[Math.max(phraseFirst, phraseLast ?? phraseFirst)].end)}</Text>
+              </Card>)}
+            <HStack gap={2}>
+              <Button label="Save phrase highlight" variant="primary"
+                icon="notebookText" isDisabled={phraseFirst === null}
+                onPress={savePhrase} />
+              <Button label="Cancel" variant="secondary"
+                onPress={() => setPanel('menu')} />
+            </HStack>
+          </VStack>)}
         {panel === 'highlights' && (
           <VStack gap={3}><Heading level={3}>Highlights</Heading>
             <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
-              {`${highlights.length} highlights · ${Object.keys(notes).length} annotations · ${bookmarks.length} bookmarks`}
+              {`${highlights.length + rangeHighlights.length} highlights · ${Object.keys(notes).length} annotations · ${bookmarks.length} bookmarks`}
             </Text>
             {!!currentRef && (
               <Button
@@ -1059,24 +1655,30 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Button label="Export markdown" icon="share" variant="primary"
               isDisabled={exportCount(exportInput) === 0}
               onPress={exportMarks} />
-            {highlights.length === 0
+            {(highlights.length > 100 || rangeHighlights.length > 100) &&
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>
+                {`Showing ${Math.min(100, highlights.length)} of ${highlights.length} passage highlights, ${Math.min(100, rangeHighlights.length)} of ${rangeHighlights.length} phrase highlights`}
+              </Text>}
+            {highlights.length === 0 && rangeHighlights.length === 0
               ? <EmptyState title="No highlights" isCompact />
               : [...highlights]
                   .sort((a, b) =>
-                    (merged.findIndex(m => m.id === a) + 1 || Number.MAX_SAFE_INTEGER) -
-                    (merged.findIndex(m => m.id === b) + 1 || Number.MAX_SAFE_INTEGER))
+                    ((indexById.get(a) ?? -1) + 1 || Number.MAX_SAFE_INTEGER) -
+                    ((indexById.get(b) ?? -1) + 1 || Number.MAX_SAFE_INTEGER))
+                  .slice(0, 100)
                   .map(ref => (
                 <Card key={ref} padding={3}><VStack gap={2}>
                   <Badge label={displayRef(ref)} variant="neutral" />
-                  <Text type="body">{merged.find(m => m.id === ref)?.zh ??
-                    merged.find(m => m.id === ref)?.en ?? ''}</Text>
-                  {!!merged.find(m => m.id === ref)?.zh &&
-                    !!merged.find(m => m.id === ref)?.en &&
-                    <Text type="body" color="secondary">
-                      {merged.find(m => m.id === ref)?.en ?? ''}</Text>}
+                  <Text type="body" maxLines={6}>{passageAt(ref)?.zh ??
+                    passageAt(ref)?.en ?? ''}</Text>
+                  {!!passageAt(ref)?.zh &&
+                    !!passageAt(ref)?.en &&
+                    <Text type="body" color="secondary" maxLines={6}>
+                      {passageAt(ref)?.en ?? ''}</Text>}
                   <HStack gap={2}>
                     <Button label="Go" variant="secondary" onPress={() => {
-                      goToPassage(merged.findIndex(m => m.id === ref));
+                      goToPassage(indexById.get(ref) ?? 0);
                       setMenuPassage(ref); setPanel('none'); }} />
                     <View style={{flex: 1}} />
                     <Button label="Remove" variant="destructive" icon="trash"
@@ -1084,10 +1686,36 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   </HStack>
                 </VStack></Card>))}
           </VStack>)}
+        {panel === 'highlights' && rangeHighlights.length > 0 && (
+          <VStack gap={3}>
+            {[...rangeHighlights]
+              .sort((a, b) =>
+                ((indexById.get(a.ref) ?? -1) + 1 || Number.MAX_SAFE_INTEGER) -
+                ((indexById.get(b.ref) ?? -1) + 1 || Number.MAX_SAFE_INTEGER) ||
+                a.start - b.start)
+              .slice(0, 100)
+              .map(h => (
+                <Card key={h.id} padding={3}><VStack gap={2}>
+                  <HStack gap={2} vAlign="center">
+                    <Badge label={displayRef(h.ref)} variant="neutral" />
+                    <Badge label="phrase" variant="info" />
+                  </HStack>
+                  <Text type="body" maxLines={6}>{h.text}</Text>
+                  <HStack gap={2}>
+                    <Button label="Go" variant="secondary" onPress={() => {
+                      goToPassage(indexById.get(h.ref) ?? 0);
+                      setMenuPassage(h.ref); setPanel('none'); }} />
+                    <View style={{flex: 1}} />
+                    <Button label="Remove" variant="destructive" icon="trash"
+                      onPress={() => saveRangeHighlights(
+                        rangeHighlights.filter(x => x.id !== h.id))} />
+                  </HStack>
+                </VStack></Card>))}
+          </VStack>)}
         {panel === 'dictionary' && (
           <VStack gap={3}><Heading level={3}>Dictionary</Heading>
             <SearchInput label="Look up a word" placeholder="Look up a word"
-              value={lookup} onChange={setLookup} hasCancel={false} />
+              value={lookup} onChange={(v: string) => setLookup(v.slice(0, MAX_QUERY_CHARS))} hasCancel={false} />
             <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
               {dictionary.length > 0
                 ? `${dictionary.length} entries in this book · system dictionary isn't available in this build`
@@ -1183,7 +1811,12 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {practice.length === 0
               ? (<><EmptyState title="Nothing to practice yet" isCompact />
                 <Heading level={3}>Dictionary</Heading>
-                {book.spans.filter(sp => sp.kind === 'vocab').map(sp => (
+                {vocabSpans.length > 50 &&
+                  <Text type="supporting" color="secondary"
+                    maxFontSizeMultiplier={1.3}>
+                    {`Showing 50 of ${vocabSpans.length} entries`}
+                  </Text>}
+                {vocabSpans.slice(0, 50).map(sp => (
                   <Card key={sp.text} padding={3}><SpanDetail span={sp} /></Card>))}</>)
               : (<>
                 <Card padding={3}><VStack gap={3}>
@@ -1202,7 +1835,12 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   </HStack>
                 </VStack></Card>
                 <Heading level={3}>Dictionary</Heading>
-                {practice.map(w => (
+                {practice.length > 50 &&
+                  <Text type="supporting" color="secondary"
+                    maxFontSizeMultiplier={1.3}>
+                    {`Showing 50 of ${practice.length} entries`}
+                  </Text>}
+                {practice.slice(0, 50).map(w => (
                   <Card key={w} padding={3}>
                     <SpanDetail span={{passageId: '', kind: 'vocab', text: w,
                       detail: practiceDetail(w)}} />
@@ -1214,24 +1852,31 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Button label="Export markdown" icon="share" variant="secondary"
               isDisabled={exportCount(exportInput) === 0}
               onPress={exportMarks} />
+            {Object.keys(notes).length > 100 &&
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>
+                {`Showing 100 of ${Object.keys(notes).length} annotations`}
+              </Text>}
             {Object.keys(notes).length === 0
               ? <EmptyState title="No annotations" isCompact />
-              : Object.entries(notes).sort().map(([pid, n]) => (
+              : Object.entries(notes).sort().slice(0, 100)
+                  .map(([pid, n]) => (
                 <Card key={pid} padding={3}><VStack gap={2}>
                   <HStack gap={2} vAlign="center">
                     <Citation source={{title: 'Annotation'}} number={noteNumbers[pid]} variant="number" />
                     <Badge label={displayRef(pid)} variant="neutral" />
                   </HStack>
-                  <RNText style={{fontFamily: 'Georgia', fontSize: 15, lineHeight: 22,
+                  <RNText numberOfLines={6} style={{fontFamily: 'Georgia', fontSize: 15, lineHeight: 22,
                     color: tokens.color.textSecondary}}>
-                    {merged.find(m => m.id === pid)?.zh ?? merged.find(m => m.id === pid)?.en ?? ''}</RNText>
-                  <Text type="body">{n}</Text>
+                    {passageAt(pid)?.zh ?? passageAt(pid)?.en ?? ''}</RNText>
+                  <Text type="body" maxLines={6}>{n}</Text>
                   <HStack gap={2}>
                     <Button label="Go" variant="secondary" onPress={() => {
-                      goToPassage(merged.findIndex(m => m.id === pid));
+                      goToPassage(indexById.get(pid) ?? 0);
                       setMenuPassage(pid); setPanel('none'); }} />
                     <View style={{flex: 1}} />
                     <Button label="Delete" variant="destructive" icon="trash" onPress={() => {
+                      markDirty('notes');
                       const next = {...notes}; delete next[pid];
                       setNotes(next); void setJSON(key.notes(book.meta.slug), next);
                     }} />
@@ -1240,8 +1885,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </VStack>)}
         {panel === 'entities' && (
           <VStack gap={3}><Heading level={3}>Entity index</Heading>
-            {entities.map(ent => {
-              const count = merged.filter(pg => (pg.en ?? '').includes(ent.name)).length;
+            {entities.length > 100 &&
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>
+                {`Showing 100 of ${entities.length} entities`}
+              </Text>}
+            {entities.slice(0, 100).map((ent, entIndex) => {
+              const count = entityCounts[entIndex] ?? 0;
               return (
                 <Pressable key={ent.name} accessibilityLabel={ent.name}
                   onPress={e => openSpan({passageId: '', kind: ent.kind, text: ent.name, detail: ent.detail}, e)}>
@@ -1251,7 +1901,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                       <Badge label={ent.kind} variant="success" />
                       <Text type="supporting" color="secondary">{`${count} passage${count === 1 ? '' : 's'}`}</Text>
                     </HStack>
-                    <Text type="body" color="secondary">{ent.detail}</Text>
+                    <Text type="body" color="secondary" maxLines={6}>{ent.detail}</Text>
                   </VStack></Card>
                 </Pressable>);
             })}
@@ -1269,25 +1919,118 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const books = installed;
-  const refresh = useCallback(async (list: BookPackage[]) => {
-    let changed = false; const next = [...list];
-    for (let i = 0; i < next.length; i++) {
-      const upd = await checkUpdate(next[i]);
-      if (upd) { next[i] = upd; changed = true; }
+  // Serialized library mutations (NO-GO round 6): install/remove/
+  // update-apply/load all run through one FIFO queue against the
+  // current list (installedRef), with the AsyncStorage write
+  // inside the queue — concurrent installs no longer overwrite
+  // each other from stale closures, writes cannot land out of
+  // order, and a slow update probe merges by slug+base-version
+  // (applyPackageUpdates) instead of replacing the whole list,
+  // so it cannot resurrect a removed book or drop a fresh one.
+  const installedRef = useRef<BookPackage[]>([]);
+  const mutationQueue = useRef(createSerialQueue());
+  const mutateLibrary = useCallback((
+    fn: (list: BookPackage[]) => BookPackage[],
+  ): Promise<BookPackage[]> => mutationQueue.current.enqueue(async () => {
+    const next = fn(installedRef.current);
+    if (next !== installedRef.current) {
+      // Aggregate caps + save-then-commit (NO-GO round 7): state
+      // commits only after storage succeeds, so a failed save
+      // never desyncs the library from disk (install reporting
+      // failure while the book sat in the library, removed books
+      // resurrecting on restart).
+      const capError = libraryWithinCaps(next);
+      if (capError) throw new Error(capError);
+      await saveInstalled(next);
+      installedRef.current = next;
+      setInstalled(next);
     }
-    if (changed) { setInstalled(next); await saveInstalled(next);
-      setNotice('Books updated from their sources.'); }
-    else setNotice('');
-  }, []);
-  useEffect(() => { loadInstalled().then(list => { setInstalled(list); void refresh(list); }); },
-    [refresh]);
-  const install = async (url: string) => {
+    return installedRef.current;
+  }), []);
+  const refresh = useCallback(async (list: BookPackage[]) => {
+    // Probes run outside the queue (network, bounded-concurrent,
+    // meta-only); only the merge is serialized.
+    const probed = await mapWithConcurrency(list, 4, checkUpdate);
+    const updates = probed.filter(
+      (u): u is PackageUpdate => u !== null);
+    if (!updates.length) return;
+    let applied = 0;
     try {
-      const pkg = await fetchPackage(url);
-      const next = [...installed.filter(b => b.meta.slug !== pkg.meta.slug), pkg];
-      setInstalled(next); await saveInstalled(next);
-      setNotice(`Installed ${pkg.meta.title}.`);
-    } catch (e) { setNotice(`Install failed: ${e instanceof Error ? e.message : e}`); }
+      await mutateLibrary(current => {
+        const merged = applyPackageUpdates(current, updates);
+        applied = merged.applied;
+        return merged.list;
+      });
+    } catch (e) {
+      setNotice(`Update failed: ${e instanceof Error ? e.message : e}`);
+      return;
+    }
+    if (applied) setNotice('Books updated from their sources.');
+  }, [mutateLibrary]);
+  useEffect(() => {
+    void loadInstalled().then(async list => {
+      // Merge under anything installed before the load resolved.
+      const current = await mutateLibrary(installedNow =>
+        installedNow.length
+          ? [...list.filter(b => !installedNow.some(
+              x => x.meta.slug === b.meta.slug)), ...installedNow]
+          : list);
+      void refresh(current);
+    }).catch(e => setNotice(
+      `Library load failed: ${e instanceof Error ? e.message : e}`));
+  }, [mutateLibrary, refresh]);
+  // Install dedupe/tombstones/notice generation (NO-GO round 7):
+  // double-tap or repeated QR callbacks duplicated downloads;
+  // removing a book mid-reinstall resurrected it on completion;
+  // a slower older install overwrote a newer notice.
+  const installsInFlight = useRef<Map<string, Promise<void>>>(new Map());
+  const removedAt = useRef<Map<string, number>>(new Map());
+  const noticeGen = useRef(0);
+  const installPackage = async (
+    pkg: BookPackage, startedAt = Date.now(),
+  ) => {
+    const gen = ++noticeGen.current;
+    try {
+      if ((removedAt.current.get(pkg.meta.slug) ?? 0) > startedAt) {
+        if (noticeGen.current === gen)
+          setNotice(`Install cancelled: ${pkg.meta.title} was removed.`);
+        return;
+      }
+      await mutateLibrary(list => upsertPackage(list, pkg));
+      if (noticeGen.current === gen)
+        setNotice(`Installed ${pkg.meta.title}.`);
+    } catch (e) {
+      if (noticeGen.current === gen)
+        setNotice(`Install failed: ${e instanceof Error ? e.message : e}`);
+      throw e;
+    }
+  };
+  const removeBook = (slug: string) => {
+    removedAt.current.set(slug, Date.now());
+    void mutateLibrary(list => removePackage(list, slug))
+      .catch(e => setNotice(
+        `Remove failed: ${e instanceof Error ? e.message : e}`));
+  };
+  const install = (url: string, kind?: CatalogEntry['kind']) => {
+    const k = `${kind ?? ''}|${url}`;
+    const existing = installsInFlight.current.get(k);
+    if (existing) return existing;
+    const startedAt = Date.now();
+    const gen = ++noticeGen.current;
+    const run = (async () => {
+      try {
+        const pkg = await fetchPackage(url,
+          kind === 'epub' ? 'epub'
+            : kind === 'package' ? 'package' : undefined);
+        await installPackage(pkg, startedAt);
+      } catch (e) {
+        if (noticeGen.current === gen)
+          setNotice(
+            `Install failed: ${e instanceof Error ? e.message : e}`);
+      } finally { installsInFlight.current.delete(k); }
+    })();
+    installsInFlight.current.set(k, run);
+    return run;
   };
   const open = books.find(b => b.meta.slug === openSlug);
   // Paint the FULL window in the theme background, then inset content
@@ -1300,9 +2043,9 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       {open
         ? <Reader book={open} onTheme={onTheme} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
-            onRemove={slug => { const next = installed.filter(b => b.meta.slug !== slug);
-              setInstalled(next); void saveInstalled(next); }}
-            onRefresh={() => void refresh(installed)}
+            onInstallPackage={pkg => void installPackage(pkg)}
+            onRemove={removeBook}
+            onRefresh={() => void refresh(installedRef.current)}
             onOpen={b => setOpenSlug(b.meta.slug)} />}
     </SafeAreaView>
     </View>
@@ -1329,6 +2072,7 @@ const styles = StyleSheet.create({
   scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)'},
   passage: {borderWidth: 1, borderColor: 'transparent', borderRadius: 10, padding: 6},
   marginWidgets: {position: 'absolute', right: 0, top: 0, gap: 6, alignItems: 'center', overflow: 'hidden'},
+  phraseTokens: {flexDirection: 'row', flexWrap: 'wrap', gap: 6},
   trace: {height: 180, borderWidth: 1, borderRadius: 12, overflow: 'hidden',
     alignItems: 'center', justifyContent: 'center'},
   traceChar: {fontSize: 140, opacity: 0.25},

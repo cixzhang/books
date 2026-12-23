@@ -1,7 +1,30 @@
 // On-device only. No keys, no server, no demo mode.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {BookPackage} from './types';
-import {dedupeCatalogUrls} from './reader-tools';
+import {
+  MAX_CATALOG_CONCURRENCY, MAX_META_CONCURRENCY, dedupeCatalogUrls,
+  mapWithConcurrency, probePackageUpdate, type PackageUpdate,
+} from './reader-tools';
+import {MAX_EPUB_BYTES, isEpubBytes, parseEpub} from './epub';
+import {
+  MAX_CATALOG_BYTES, MAX_CATALOG_ENTRIES, MAX_META_BYTES,
+  MAX_PACKAGE_VIEWS, MAX_PASSAGES_BYTES, MAX_VIEW_BYTES,
+  MAX_VIEWS_TOTAL_BYTES,
+  fetchCapped, fetchCappedJson, fetchCappedText,
+} from './download';
+import {parseOpds, type OpdsFeed} from './opds';
+import {
+  MAX_PACKAGE_PASSAGE_CHARS, MAX_TOTAL_AUGMENTATIONS,
+  MAX_TOTAL_ENTITIES, MAX_TOTAL_ENTITY_NAME_CHARS,
+  MAX_TOTAL_SETTINGS, MAX_TOTAL_SETTING_OPTIONS, guardLibrary,
+  guardMeta, settingOptionCount,
+  guardPassages, guardView, guardViewsIndex, httpUrlOf,
+} from './package-guard';
+import {MAX_PACKAGE_VIEWS as MAX_STORED_VIEWS} from './download';
+import {
+  MAX_INSTALLED_BOOKS, MAX_LIBRARY_PASSAGE_CHARS,
+  packagePassageChars,
+} from './reader-tools';
 
 const INSTALLED = 'books.installed.v1'; // BookPackage[] installed by URL
 export const key = {
@@ -12,11 +35,77 @@ export const key = {
   theme: (slug: string) => `books.theme.${slug}`,
   bookmarks: (slug: string) => `books.bookmarks.${slug}`,
   highlights: (slug: string) => `books.highlights.${slug}`,
+  rangeHighlights: (slug: string) => `books.rangeHighlights.${slug}`,
   stats: (slug: string) => `books.stats.${slug}`,
 };
 export async function loadInstalled(): Promise<BookPackage[]> {
-  try { return JSON.parse((await AsyncStorage.getItem(INSTALLED)) ?? '[]'); }
-  catch { return []; }
+  try {
+    const raw: unknown = JSON.parse(
+      (await AsyncStorage.getItem(INSTALLED)) ?? '[]');
+    if (!Array.isArray(raw)) return [];
+    // Stored packages are re-guarded on load (round 5): a corrupt
+    // or hand-edited library entry is dropped, never dereferenced
+    // into a reader crash. Valid books load unchanged in shape.
+    const out: BookPackage[] = [];
+    let libraryChars = 0;
+    for (const entry of raw) {
+      // Aggregate library caps on load too (NO-GO round 7):
+      // excess stored books drop rather than hang launch.
+      if (out.length >= MAX_INSTALLED_BOOKS) break;
+      try {
+        if (!entry || typeof entry !== 'object') continue;
+        const pkg = entry as Record<string, unknown>;
+        const meta = guardMeta(pkg.meta);
+        const {passages, spans} = guardPassages(
+          {passages: pkg.passages, spans: pkg.spans});
+        if (!passages.length) continue;
+        const views: NonNullable<BookPackage['views']> = [];
+        let totEnt = 0; let totAug = 0; let totNames = 0;
+        let totOpts = settingOptionCount(meta.settings);
+        let totSet = meta.settings?.length ?? 0; let totText = 0;
+        if (Array.isArray(pkg.views))
+          for (const v of pkg.views.slice(0, MAX_STORED_VIEWS)) {
+            try {
+              const g = guardView(v, 'stored view');
+              const next = {
+                ent: totEnt + g.entities, aug: totAug + g.augmentations,
+                set: totSet + g.settings, text: totText + g.textChars,
+                names: totNames + g.entityNameChars,
+                opts: totOpts + g.settingOptions};
+              if (next.ent > MAX_TOTAL_ENTITIES ||
+                  next.aug > MAX_TOTAL_AUGMENTATIONS ||
+                  next.set > MAX_TOTAL_SETTINGS ||
+                  next.names > MAX_TOTAL_ENTITY_NAME_CHARS ||
+                  next.opts > MAX_TOTAL_SETTING_OPTIONS ||
+                  next.text > MAX_PACKAGE_PASSAGE_CHARS)
+                throw new Error('stored view aggregate cap');
+              totEnt = next.ent; totAug = next.aug;
+              totSet = next.set; totText = next.text;
+              totNames = next.names; totOpts = next.opts;
+              views.push(g.view);
+            } catch { /* drop the malformed view, keep the book */ }
+          }
+        const pkgChars = packagePassageChars({meta, passages, spans,
+          views, source: typeof pkg.source === 'string'
+            ? pkg.source : '',
+          coverUrl: typeof pkg.coverUrl === 'string'
+            ? pkg.coverUrl : undefined});
+        if (libraryChars + pkgChars > MAX_LIBRARY_PASSAGE_CHARS)
+          continue;
+        libraryChars += pkgChars;
+        out.push({meta, passages, spans, views,
+          source: typeof pkg.source === 'string' ? pkg.source : '',
+          ...(pkg.sourceKind === 'epub' || pkg.sourceKind === 'package'
+            ? {sourceKind: pkg.sourceKind} : {}),
+          ...(typeof pkg.coverUrl === 'string' &&
+              (httpUrlOf(pkg.coverUrl) ||
+               (pkg.coverUrl.startsWith('data:image/') &&
+                pkg.coverUrl.length <= 2_100_000))
+            ? {coverUrl: pkg.coverUrl} : {})});
+      } catch { /* drop the malformed package, keep the rest */ }
+    }
+    return out;
+  } catch { return []; }
 }
 export async function saveInstalled(pkgs: BookPackage[]) {
   await AsyncStorage.setItem(INSTALLED, JSON.stringify(pkgs));
@@ -29,103 +118,318 @@ export async function setJSON(k: string, v: unknown) {
   await AsyncStorage.setItem(k, JSON.stringify(v));
 }
 
-/** Install/update a book package from a URL.
- * Accepts a folder URL (…/three-kingdoms/ → meta.json + book.epub + cover.jpg)
- * or a direct meta.json URL. Validates meta; passages come from the
- * package's passages.json when present (web reader export), else the EPUB
- * is recorded and passages must be parsed — v1: folder packages published
- * by this repo include passages via meta-adjacent JSON (see README).
+/** Fetch + parse a single .epub (URL, QR target, OPDS acquisition,
+ * or a picked file's uri). Bytes are sniffed (PK zip magic), so an
+ * extensionless acquisition URL works the same as a .epub one. */
+export async function fetchEpub(url: string): Promise<BookPackage> {
+  // Scheme allowlist (round 5): install URLs come from catalogs,
+  // QR codes, and typed input — http/https only, never file:/data:.
+  const clean = httpUrlOf(url);
+  if (!clean) throw new Error('Book URL must be an http(s) URL');
+  const {ok, status, bytes} = await fetchCapped(clean, MAX_EPUB_BYTES, 'EPUB');
+  if (!ok) throw new Error(`EPUB: HTTP ${status}`);
+  if (!isEpubBytes(bytes)) throw new Error('That URL is not an EPUB file');
+  return parseEpub(bytes, clean);
+}
+export function importEpubBytes(bytes: Uint8Array, name: string): BookPackage {
+  if (!isEpubBytes(bytes)) throw new Error('That file is not an EPUB');
+  return parseEpub(bytes, name);
+}
+
+/** Install/update a book from a URL. Three shapes:
+ * - a direct .epub URL (or extensionless EPUB, sniffed) — imported
+ *   in-app by epub.ts (build 12);
+ * - a folder URL (…/three-kingdoms/) or direct meta.json URL —
+ *   meta.json + passages.json when present, else the folder's
+ *   book.epub parsed in-app under the package's own meta (slug,
+ *   theme, settings, plugins, views still travel with it).
  * Progress/practice/notes are keyed by slug+passageId, so updating a
  * package in place preserves them (passage IDs are stable). */
-export async function fetchPackage(url: string): Promise<BookPackage> {
-  const base = url.endsWith('.json') ? url.replace(/[^/]+$/, '') : url.replace(/\/?$/, '/');
-  const metaRes = await fetch(base + 'meta.json');
+export async function fetchPackage(
+  url: string, hint?: 'epub' | 'package',
+): Promise<BookPackage> {
+  const clean = httpUrlOf(url);
+  if (!clean) throw new Error('Book URL must be an http(s) URL');
+  if (hint === 'epub' || /\.epub($|[?#])/i.test(clean))
+    return fetchEpub(clean);
+  // Extensionless non-folder URL: could be an OPDS acquisition or a
+  // bare file. Sniff it instead of guessing meta.json beside it.
+  if (hint !== 'package' && !clean.endsWith('/') &&
+      !/\.json($|[?#])/i.test(clean)) {
+    const res = await fetchCapped(clean, MAX_EPUB_BYTES, 'Book URL')
+      .catch((e: Error) => {
+        // A cap abort is a named verdict, not "unreachable".
+        if (/cap$|timed out/.test(e.message)) throw e;
+        return null;
+      });
+    if (res?.ok) {
+      if (isEpubBytes(res.bytes)) return parseEpub(res.bytes, clean);
+      throw new Error('That URL is neither a book package nor an EPUB');
+    }
+    throw new Error(`Book URL: HTTP ${res?.status ?? 'unreachable'}`);
+  }
+  const base = clean.endsWith('.json')
+    ? clean.replace(/[^/]+$/, '') : clean.replace(/\/?$/, '/');
+  const metaRes = await fetchCappedJson<unknown>(
+    base + 'meta.json', MAX_META_BYTES, 'meta.json');
   if (!metaRes.ok) throw new Error(`meta.json: HTTP ${metaRes.status}`);
-  const meta = await metaRes.json();
-  if (!meta.slug || !meta.title) throw new Error('Invalid meta.json: slug/title required');
+  // Shape-guarded (round 5): malformed optional fields are
+  // dropped/defaulted, slug/title core fails by name.
+  const meta = guardMeta(metaRes.json);
   let passages: BookPackage['passages'] = [];
   let spans: BookPackage['spans'] = [];
-  const pRes = await fetch(base + 'passages.json').catch(() => null);
-  if (pRes?.ok) { const p = await pRes.json(); passages = p.passages ?? []; spans = p.spans ?? []; }
+  let epubCover: string | undefined;
+  const pRes = await fetchCappedJson<unknown>(
+    base + 'passages.json', MAX_PASSAGES_BYTES, 'passages.json')
+    .catch((e: Error) => {
+      if (/cap$|invalid JSON|timed out/.test(e.message)) throw e;
+      return null;
+    });
+  // Shape + passage caps (round 5): the folder-package path gets
+  // the same count/character bounds EPUB import already had.
+  if (pRes?.ok) ({passages, spans} = guardPassages(pRes.json));
+  if (!passages.length) {
+    // EPUB-only package: parse book.epub in-app; the package meta
+    // (slug/theme/settings/plugins) wins over the EPUB's own, and
+    // chapter declarations come from the EPUB spine/TOC.
+    const eRes = await fetchCapped(base + 'book.epub', MAX_EPUB_BYTES, 'book.epub')
+      .catch((e: Error) => {
+        if (/cap$|timed out/.test(e.message)) throw e;
+        return null;
+      });
+    if (!eRes?.ok)
+      throw new Error('Package has neither passages.json nor book.epub');
+    const parsed = parseEpub(eRes.bytes, base);
+    passages = parsed.passages;
+    epubCover = parsed.coverUrl;
+    if (!meta.chapters?.length) meta.chapters = parsed.meta.chapters;
+    if (!meta.author) meta.author = parsed.meta.author;
+    if (!meta.demoText) meta.demoText = parsed.meta.demoText;
+  }
   // Respect declared chapter scope (e.g. sanguo ships 120 chapters of
   // passages; meta declares the chapter(s) this package presents).
   const limit = (meta.chapters ?? []).reduce(
-    (n: number, c: {passages?: number}) => n + (c.passages ?? 0), 0);
+    (n, c) => n + c.passages, 0);
   if (limit > 0) passages = passages.slice(0, limit);
-  if (!passages.length) throw new Error('No passages.json in package (EPUB-only install not yet supported)');
+  if (!passages.length) throw new Error('Package contains no passages');
   // Book-provided views/plugins travel with the package: views/index.json
   // lists view files (layers, entity index, agent views).
   const views: NonNullable<BookPackage['views']> = [];
-  const idxRes = await fetch(base + 'views/index.json').catch(() => null);
+  const idxRes = await fetchCappedJson<unknown>(
+    base + 'views/index.json', MAX_META_BYTES, 'views/index.json')
+    .catch((e: Error) => {
+      if (/cap$|invalid JSON|timed out/.test(e.message)) throw e;
+      return null;
+    });
   if (idxRes?.ok) {
-    const idx = await idxRes.json();
-    for (const f of idx.views ?? []) {
-      const vRes = await fetch(base + 'views/' + f).catch(() => null);
-      if (vRes?.ok) views.push(await vRes.json());
+    const files = guardViewsIndex(idxRes.json);
+    if (files.length > MAX_PACKAGE_VIEWS)
+      throw new Error(
+        `Package views: too many view files (cap ${MAX_PACKAGE_VIEWS})`);
+    // Aggregate cap across index + every view file, enforced as
+    // each file lands: per-file caps alone allowed 64 x 16 MB.
+    let viewsBytes = idxRes.bytes.length;
+    let viewsTextChars = 0;
+    let viewsEntities = 0; let viewsAugmentations = 0;
+    let viewsNames = 0;
+    let viewsOptions = settingOptionCount(meta.settings);
+    let viewsSettings = meta.settings?.length ?? 0;
+    for (const f of files) {
+      if (typeof f !== 'string' || f.includes('..') || f.startsWith('/'))
+        throw new Error(`Package views: invalid view file name ${String(f)}`);
+      const vRes = await fetchCappedJson<unknown>(
+        base + 'views/' + f, MAX_VIEW_BYTES, `views/${f}`)
+        .catch((e: Error) => {
+          if (/cap$|invalid JSON|timed out/.test(e.message)) throw e;
+          return null;
+        });
+      if (vRes?.ok) {
+        viewsBytes += vRes.bytes.length;
+        if (viewsBytes > MAX_VIEWS_TOTAL_BYTES)
+          throw new Error(
+            `Package views: total size past aggregate cap ` +
+            `(${MAX_VIEWS_TOTAL_BYTES / 1048576} MB across all view files)`);
+        const g = guardView(vRes.json, `views/${f}`);
+        const {view, textChars} = g;
+        viewsEntities += g.entities;
+        viewsAugmentations += g.augmentations;
+        viewsSettings += g.settings;
+        viewsNames += g.entityNameChars;
+        viewsOptions += g.settingOptions;
+        if (viewsNames > MAX_TOTAL_ENTITY_NAME_CHARS)
+          throw new Error(
+            `Package views: entity names too large in total ` +
+            `(cap ${MAX_TOTAL_ENTITY_NAME_CHARS} characters)`);
+        if (viewsOptions > MAX_TOTAL_SETTING_OPTIONS)
+          throw new Error(
+            `Package views: too many setting options in total ` +
+            `(cap ${MAX_TOTAL_SETTING_OPTIONS})`);
+        // Aggregate entity/augmentation/settings caps (NO-GO
+        // round 7): totals are what the reader renders/scans.
+        if (viewsEntities > MAX_TOTAL_ENTITIES)
+          throw new Error(
+            `Package views: too many entities in total ` +
+            `(cap ${MAX_TOTAL_ENTITIES} across all view files)`);
+        if (viewsAugmentations > MAX_TOTAL_AUGMENTATIONS)
+          throw new Error(
+            `Package views: too many augmentations in total ` +
+            `(cap ${MAX_TOTAL_AUGMENTATIONS} across all view files)`);
+        if (viewsSettings > MAX_TOTAL_SETTINGS)
+          throw new Error(
+            `Package views: too many settings in total ` +
+            `(cap ${MAX_TOTAL_SETTINGS} across meta + all view files)`);
+        viewsTextChars += textChars;
+        if (viewsTextChars > MAX_PACKAGE_PASSAGE_CHARS)
+          throw new Error(
+            `Package views: view text too large in total ` +
+            `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters ` +
+            `across all view files)`);
+        views.push(view);
+      }
     }
   }
-  return {meta, passages, spans, views, source: base, coverUrl: base + 'cover.jpg'};
+  return {meta, passages, spans, views, source: base,
+    sourceKind: 'package', coverUrl: base + 'cover.jpg',
+    ...(epubCover ? {coverUrl: epubCover} : {})};
 }
 
-/** Check a package's source for a newer meta.version; returns the updated
- * package or null. Caller swaps it in place — user data is untouched. */
-export async function checkUpdate(pkg: BookPackage): Promise<BookPackage | null> {
-  if (!pkg.source.startsWith('http')) return null;
+/** Check a package's source for a newer meta.version; returns the
+ * update (with the probed base version, for the shell's generation
+ * guard) or null. Meta-only probe (NO-GO round 6): meta.json is
+ * fetched first and the full package downloads only when the
+ * version is actually newer — launch/refresh no longer re-download
+ * every installed book to learn nothing changed. Imported EPUBs
+ * have no meta.json to poll: skipped. User data is untouched
+ * (keyed by slug+passageId). */
+export async function checkUpdate(
+  pkg: BookPackage,
+): Promise<PackageUpdate | null> {
+  if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub')
+    return null;
   try {
-    const fresh = await fetchPackage(pkg.source);
-    return (fresh.meta.version ?? 1) > (pkg.meta.version ?? 1) ? fresh : null;
+    return await probePackageUpdate(pkg, async metaUrl => {
+      const res = await fetchCappedJson<unknown>(
+        metaUrl, MAX_META_BYTES, 'meta.json');
+      return res.ok ? guardMeta(res.json) : null;
+    }, source => fetchPackage(source, 'package'));
   } catch { return null; }
 }
 
-export interface CatalogEntry { slug: string; title: string; subtitle?: string; url: string; sourceUrl?: string; }
-/** A catalog is an install source, not bundled data: fetch its book list
- * (library.json: {books: [slug | {slug,title,subtitle,url}]}), resolve
- * titles from each book's meta.json. Nothing is installed until chosen. */
-export async function fetchCatalog(catalogUrl: string): Promise<CatalogEntry[]> {
-  const res = await fetch(catalogUrl);
+export interface CatalogEntry {
+  slug: string; title: string; subtitle?: string; url: string;
+  sourceUrl?: string;
+  /** 'package' folder install, 'epub' direct EPUB import, 'opds'
+   * sub-feed to browse (build 12). */
+  kind?: 'package' | 'epub' | 'opds';
+  coverUrl?: string;
+}
+export interface CatalogResult {
+  entries: CatalogEntry[];
+  /** Present when the catalog is an OPDS feed (browsable, paginated). */
+  opds?: OpdsFeed;
+}
+/** A catalog is an install source, not bundled data. Two shapes,
+ * sniffed from the body: Threadbound library.json
+ * ({books: [slug | {slug,title,subtitle,url}]}, titles resolved from
+ * each book's meta.json) or an OPDS 1.x/2.0 feed (navigation entries
+ * browse, EPUB acquisition entries import). Nothing installs until
+ * chosen. */
+export async function fetchCatalog(
+  rawCatalogUrl: string, signal?: AbortSignal,
+): Promise<CatalogResult> {
+  const catalogUrl = httpUrlOf(rawCatalogUrl);
+  if (!catalogUrl) throw new Error('catalog: URL must be an http(s) URL');
+  const res = await fetchCappedText(catalogUrl, MAX_CATALOG_BYTES, 'catalog', {signal});
   if (!res.ok) throw new Error(`catalog: HTTP ${res.status}`);
-  const data = await res.json();
-  const base = catalogUrl.replace(/[^/]+$/, '');
-  const entries: CatalogEntry[] = [];
-  for (const b of data.books ?? []) {
-    if (typeof b === 'string') {
-      const url = base + b + '/';
-      try {
-        const m = await (await fetch(url + 'meta.json')).json();
-        entries.push({slug: b, title: m.title ?? b, subtitle: m.subtitle ?? m.author, url, sourceUrl: catalogUrl});
-      } catch { entries.push({slug: b, title: b, url, sourceUrl: catalogUrl}); }
-    } else if (b?.slug) {
-      entries.push({slug: b.slug, title: b.title ?? b.slug,
-        subtitle: b.subtitle, url: b.url ?? base + b.slug + '/', sourceUrl: catalogUrl});
-    }
+  const body = res.text;
+  const opds = parseOpds(body, catalogUrl);
+  if (opds && opds.entries.length > MAX_CATALOG_ENTRIES)
+    throw new Error(
+      `catalog: too many entries (${opds.entries.length}, ` +
+      `cap ${MAX_CATALOG_ENTRIES} per page)`);
+  if (opds) {
+    return {opds, entries: opds.entries.map(e => ({
+      slug: e.id, title: e.title,
+      subtitle: e.author ?? e.summary,
+      url: e.epubUrl ?? e.navigationUrl ?? '',
+      sourceUrl: catalogUrl,
+      kind: e.epubUrl ? 'epub' as const : 'opds' as const,
+      coverUrl: e.coverUrl,
+    }))};
   }
-  return entries;
+  let data: unknown;
+  try { data = JSON.parse(body); }
+  catch { throw new Error('catalog is neither library.json nor OPDS'); }
+  // Shape-guarded (round 5): malformed roots/books fail by name,
+  // malformed entries are dropped, slugs are path-safe, and
+  // entry URLs are http/https only.
+  const books = guardLibrary(data, catalogUrl);
+  const base = catalogUrl.replace(/[^/]+$/, '');
+  // Title resolution is bounded-concurrent (NO-GO round 6): a
+  // 500-entry library.json was 500 sequential meta.json fetches
+  // (each now timeout-bounded, so worst case was hours); order
+  // is preserved, a failed meta still falls back to the slug.
+  const entries = await mapWithConcurrency(
+    books, MAX_META_CONCURRENCY, async (b): Promise<CatalogEntry> => {
+      if (b.kind !== 'slug')
+        return {slug: b.slug, title: b.title,
+          subtitle: b.subtitle, url: b.url,
+          sourceUrl: catalogUrl, kind: 'package'};
+      const url = base + b.slug + '/';
+      try {
+        const mRes = await fetchCappedJson<unknown>(
+          url + 'meta.json', MAX_META_BYTES, 'meta.json', {signal});
+        if (!mRes.ok) throw new Error(`meta.json: HTTP ${mRes.status}`);
+        const m = guardMeta(mRes.json);
+        return {slug: b.slug, title: m.title,
+          subtitle: m.subtitle ?? m.author, url,
+          sourceUrl: catalogUrl, kind: 'package'};
+      } catch {
+        return {slug: b.slug, title: b.slug, url,
+          sourceUrl: catalogUrl, kind: 'package'};
+      }
+    });
+  return {entries};
 }
 export const DEFAULT_CATALOG = 'https://books-coral-eight.vercel.app/library.json';
 
 /** User-configurable catalogs (build 11): the persisted list of
  * catalog URLs the Add-book sheet reads. First run seeds the default
  * catalog; after that the list is entirely the user's — removing
- * every catalog (including the default) sticks. */
+ * every catalog (including the default) sticks. OPDS feeds are
+ * catalogs too (build 12). */
 const CATALOGS = 'books.catalogs.v1';
 export async function loadCatalogUrls(): Promise<string[]> {
-  const stored = await getJSON<string[] | null>(CATALOGS, null);
-  return stored === null ? [DEFAULT_CATALOG] : dedupeCatalogUrls(stored);
+  const stored = await getJSON<unknown>(CATALOGS, null);
+  if (stored === null) return [DEFAULT_CATALOG];
+  return dedupeCatalogUrls(Array.isArray(stored)
+    ? stored.filter((x): x is string => typeof x === 'string')
+      .slice(0, 256)
+    : []);
 }
 export async function saveCatalogUrls(urls: string[]) {
   await setJSON(CATALOGS, dedupeCatalogUrls(urls));
 }
 export interface CatalogSource {
   url: string; entries: CatalogEntry[]; error?: string;
+  opdsTitle?: string; nextUrl?: string;
 }
-/** Fetch every configured catalog; one bad catalog reports its own
- * error and never blanks the others. */
-export async function fetchCatalogs(urls: string[]): Promise<CatalogSource[]> {
-  return Promise.all(urls.map(async url => {
-    try { return {url, entries: await fetchCatalog(url)}; }
-    catch (e) {
-      return {url, entries: [],
-        error: e instanceof Error ? e.message : String(e)};
-    }
-  }));
+/** Fetch every configured catalog, bounded-concurrent (NO-GO
+ * round 6 — was an unbounded Promise.all over every catalog and
+ * its 4 MB body at once); one bad catalog reports its own error
+ * and never blanks the others. Order follows the configured list. */
+export async function fetchCatalogs(
+  urls: string[], signal?: AbortSignal,
+): Promise<CatalogSource[]> {
+  return mapWithConcurrency(urls, MAX_CATALOG_CONCURRENCY,
+    async (url): Promise<CatalogSource> => {
+      try {
+        const {entries, opds} = await fetchCatalog(url, signal);
+        return {url, entries, opdsTitle: opds?.title,
+          nextUrl: opds?.nextUrl};
+      } catch (e) {
+        return {url, entries: [],
+          error: e instanceof Error ? e.message : String(e)};
+      }
+    });
 }

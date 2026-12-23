@@ -76,21 +76,29 @@ export function readerLayout(width: number, height: number, columnMode?: string,
 // safety in estimatePassageHeight (en 1.08 / py 1.06 / zh 1.06)
 // only covers font-width variance (wide serif via fontFactor),
 // without starving typical fonts.
+const CHAR_UNITS = (() => {
+  const t = new Float32Array(128).fill(0.50);
+  t[32] = 0.28;
+  for (const ch of "ilj.,:;'|") t[ch.charCodeAt(0)] = 0.32;
+  for (const ch of 'mwMW') t[ch.charCodeAt(0)] = 0.90;
+  for (let c = 65; c <= 90; c++) if (t[c] === 0.50) t[c] = 0.68;
+  return t;
+})();
 export function textUnits(text: string): number {
   let units = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
     if (code >= 0x2e80) units += 1;            // CJK / fullwidth
-    else if (ch === ' ') units += 0.28;
-    else if ('ilj.,:;\'|'.includes(ch)) units += 0.32;
-    else if ('mwMW'.includes(ch)) units += 0.90;
-    else if (ch >= 'A' && ch <= 'Z') units += 0.68;
+    else if (code < 128) units += CHAR_UNITS[code];
     else units += 0.50;
   }
   return units;
 }
 
-export function estimateLines(text: string, fontSize: number, columnWidth: number): number {
+export function estimateLines(
+  text: string, fontSize: number, columnWidth: number,
+  maxLines?: number,
+): number {
   if (!text) return 0;
   const width = Math.max(40, columnWidth);
   // Greedy word-wrap for EVERY script (build-11 validator NO-GO
@@ -112,24 +120,65 @@ export function estimateLines(text: string, fontSize: number, columnWidth: numbe
   // overflowing columns; the upper-bound tokenization + safety
   // brings every actual-fill cell to zero.)
   const capacity = Math.max(1, width / fontSize); // ems per line
-  // Explicit line breaks each start a new line.
-  return text.split('\n').reduce((sum, part) => {
-    let lines = 1;
-    let cur = 0;
-    const tokens = part.match(/[\u2e80-\uffff]|[^\s\u2e80-\uffff]+\s*/g) ?? [];
-    for (const token of tokens) {
-      const w = textUnits(token);
-      if (cur > 0 && cur + w > capacity) {
-        lines++;
-        cur = w;
-      } else {
-        cur += w;
-      }
-      // A token wider than a whole line breaks mid-word.
-      while (cur > capacity) { lines++; cur -= capacity; }
+  // Manual token scan with early exit (NO-GO round 9): regex
+  // tokenization of 20k-char fields on every split iteration
+  // made cold pagination 9-19s at legal long-passage shapes.
+  // Token semantics unchanged: CJK glyph = own token, Latin
+  // word + trailing spaces = one token.
+  let total = 0;
+  let lines = 1;
+  let cur = 0;
+  let wordW = 0;
+  let inWord = false;
+  const flushWord = (): boolean => {
+    if (!inWord) return true;
+    inWord = false;
+    const w = wordW; wordW = 0;
+    if (cur > 0 && cur + w > capacity) { lines++; cur = w; }
+    else cur += w;
+    while (cur > capacity) { lines++; cur -= capacity; }
+    return maxLines === undefined || total + lines <= maxLines;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 10) { // newline
+      if (!flushWord()) return total + lines;
+      total += lines; lines = 1; cur = 0;
+      if (maxLines !== undefined && total > maxLines) return total;
+      continue;
     }
-    return sum + lines;
-  }, 0);
+    if (code >= 0x2e80) {
+      if (!flushWord()) return total + lines;
+      if (cur > 0 && cur + 1 > capacity) { lines++; cur = 1; }
+      else cur += 1;
+      while (cur > capacity) { lines++; cur -= capacity; }
+      if (maxLines !== undefined && total + lines > maxLines)
+        return total + lines;
+      continue;
+    }
+    const isSpace = code === 32 || code === 9 || code === 13;
+    if (isSpace && !inWord) {
+      // Leading spaces form their own token (regex \s* attached
+      // to preceding word; a space run alone is a word token).
+      inWord = true; wordW = 0;
+    }
+    inWord = true;
+    wordW += code < 128 ? CHAR_UNITS[code] : 0.50;
+    if (!isSpace && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0x2e80 || next === 10) {
+        if (!flushWord()) return total + lines;
+      }
+    }
+    if (isSpace) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next !== 32 && next !== 9 && next !== 13) {
+        if (!flushWord()) return total + lines;
+      }
+    }
+  }
+  flushWord();
+  return total + lines;
 }
 
 export interface TypeSizes { zh: number; en: number; py: number; }
@@ -183,7 +232,7 @@ export function lineSpacingFactor(v?: number): number {
 
 export function estimatePassageHeight(
   p: Passage, layout: ReaderLayout, sizes: TypeSizes,
-  opts: EstimateOpts,
+  opts: EstimateOpts, maxHeight?: number,
 ): number {
   const ls = lineSpacingFactor(opts.lineSpacing);
   // Passage border (1+1) + padding (6+6) come off the text width:
@@ -204,11 +253,18 @@ export function estimatePassageHeight(
   // remains covers font-width variance only. No phantom
   // stacked-layer gap — the reader renders zh/py/en with only the
   // pinyin marginTop 4.
-  const zhH = p.zh ? estimateLines(p.zh, sizes.zh, w) * sizes.zh * 1.65 * ls * 1.06 : 0;
+  const capLines = (lineH: number) => maxHeight !== undefined
+    ? Math.ceil(maxHeight / lineH) + 1 : undefined;
+  const zhH = p.zh ? estimateLines(p.zh, sizes.zh, w,
+    capLines(sizes.zh * 1.65 * ls * 1.06)) * sizes.zh * 1.65 * ls * 1.06 : 0;
   const pyH = p.py && opts.showPinyin
-    ? estimateLines(p.py, sizes.py, w) * sizes.py * 1.45 * ls * 1.06 + 4 : 0;
+    ? estimateLines(p.py, sizes.py, w,
+        capLines(sizes.py * 1.45 * ls * 1.06)) *
+        sizes.py * 1.45 * ls * 1.06 + 4 : 0;
   const enH = p.en && (opts.showEnglish || !p.zh)
-    ? estimateLines(p.en, sizes.en, w) * sizes.en * 1.6 * ls * 1.08 : 0;
+    ? estimateLines(p.en, sizes.en, w,
+        capLines(sizes.en * 1.6 * ls * 1.08)) *
+        sizes.en * 1.6 * ls * 1.08 : 0;
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH)
     : zhH + pyH + enH;
@@ -230,12 +286,50 @@ export interface Spread<T> { columns: T[][]; firstIndex: number; }
 export function paginate<T extends Passage>(
   passages: T[], layout: ReaderLayout, sizes: TypeSizes,
   optsFor: (p: T) => EstimateOpts,
+  /** Height cache shared across repaginations (NO-GO round 7):
+   * a bookmark/highlight toggle changes one passage's margin,
+   * but repagination re-estimated every passage (1.8s at the
+   * 250k-passage cap). Caller clears it when layout/settings/
+   * book change; the margin flag is in the key, so a toggle
+   * re-estimates only the toggled passage. */
+  heightCache?: Map<string, number>,
 ): Spread<T>[] {
+  const optsCache = new Map<string, EstimateOpts>();
+  const optsOf = (p: T): EstimateOpts => {
+    const k = p.id.includes('#') ? lineRef(p.id) : p.id;
+    let o = optsCache.get(k);
+    if (!o) { o = optsFor(p); optsCache.set(k, o); }
+    return o;
+  };
+  const heightOf = (p: T, maxH?: number): number => {
+    const o = optsOf(p);
+    if (!heightCache) return estimatePassageHeight(
+      p, layout, sizes, o, maxH ?? layout.availableHeight);
+    const k = `${p.id.includes('#') ? lineRef(p.id) : p.id}|${p.zh?.length ?? 0}|${p.py?.length ?? 0}` +
+      `|${p.en?.length ?? 0}|${p.offsets?.zh ?? 0}|${p.offsets?.py ?? 0}|${p.offsets?.en ?? 0}` +
+      `|${o.hasMargin ? o.marginHeight ?? 68 : 0}`;
+    let h = heightCache.get(k);
+    if (h === undefined) {
+      h = estimatePassageHeight(p, layout, sizes, o,
+        maxH ?? layout.availableHeight);
+      if (maxH !== undefined && h > maxH) return h; // don't cache capped
+      if (heightCache.size < 600000) heightCache.set(k, h);
+    }
+    return h;
+  };
   const spreads: Spread<T>[] = [];
   let columns: T[][] = [[]];
   let used = 0;
   let firstIndex = 0; let origIndex = -1;
-  const expanded = passages.flatMap(p => splitPassage(p, layout, sizes, optsFor(p)));
+  // Fast path (NO-GO round 8): most passages fit a column; only
+  // taller ones enter splitPassage. Warm-cache repagination was
+  // dominated by per-passage split/opts overhead, not heights.
+  const expanded: T[] = [];
+  for (const p of passages) {
+    if (heightOf(p) <= layout.availableHeight) expanded.push(p);
+    else expanded.push(
+      ...splitPassage(p, layout, sizes, optsOf(p), heightOf));
+  }
   // Renumber continuations sequentially per line ref: recursive splits
   // can otherwise mint duplicate ids (duplicate React keys).
   const seen: Record<string, number> = {};
@@ -254,7 +348,7 @@ export function paginate<T extends Passage>(
     const p: T = pending ?? expanded[queueAt++];
     pending = null;
     if (!p.id.includes('#')) origIndex++;
-    const h = estimatePassageHeight(p, layout, sizes, optsFor(p));
+    const h = heightOf(p);
     const col = columns[columns.length - 1];
     if (col.length > 0 && used + h > layout.availableHeight) {
       const remaining = layout.availableHeight - used;
@@ -266,8 +360,7 @@ export function paginate<T extends Passage>(
       // continuation. splitToFit shrinks its fraction until the
       // head's estimate fits, rather than giving up on the strip.
       const head: [T, T] | null = remaining > layout.availableHeight * 0.10
-        ? splitToFit(p, remaining, h,
-            headP => estimatePassageHeight(headP, layout, sizes, optsFor(headP)))
+        ? splitToFit(p, remaining, h, headP => heightOf(headP))
         : null;
       if (head) {
         col.push(head[0]);
@@ -377,7 +470,7 @@ function splitText(text: string, frac: number): [string, string] {
   const target = Math.max(1, Math.floor(text.length * frac));
   const stops = '。！？；.!?;，,、 ';
   let cut = target;
-  for (let i = target; i > target * 0.5; i--) if (stops.includes(text[i])) { cut = i + 1; break; }
+  for (let i = target; i > Math.max(target * 0.5, target - 200); i--) if (stops.includes(text[i])) { cut = i + 1; break; }
   return [text.slice(0, cut), text.slice(cut)];
 }
 
@@ -386,19 +479,26 @@ function splitText(text: string, frac: number): [string, string] {
  * head's estimated height fits — the old single 0.9-fraction try
  * abandoned the strip whenever its head estimate overshot. */
 function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
-    heightOf: (p: T) => number): [T, T] | null {
+    heightOf: (p: T, maxH?: number) => number): [T, T] | null {
   let frac = Math.min(0.92, (remaining / h) * 0.97);
   for (let attempt = 0; attempt < 6 && frac >= 0.06; attempt++) {
     const head: T = {...p}; const tail: T = {...p};
+    // Exact field offsets (NO-GO round 6): head keeps the parent
+    // chunk's offset, tail starts where its head field ended —
+    // per field, since each field cuts at its own length. Phrase
+    // highlights intersect their stored range with these.
+    head.offsets = {...(p.offsets ?? {})};
+    tail.offsets = {...(p.offsets ?? {})};
     let any = false; let ok = true;
     for (const f of ['zh', 'py', 'en'] as const) {
       const v = p[f]; if (!v) continue;
       const [a, b] = splitText(v, frac);
       if (!a || !b) { ok = false; break; }
       head[f] = a; tail[f] = b; any = true;
+      tail.offsets[f] = (p.offsets?.[f] ?? 0) + a.length;
     }
     if (!ok || !any) return null;
-    if (heightOf(head) <= remaining) {
+    if (heightOf(head, remaining) <= remaining) {
       tail.id = `${lineRef(p.id)}#cont`;
       return [head, tail];
     }
@@ -421,14 +521,55 @@ export const MAX_SPLIT_CHUNKS = 512;
  * head/tail splits recurse one level per chunk, so a long passage
  * at a short height could overflow the call stack. The stack
  * preserves the recursive version's split decisions and order. */
+/** Linear height approximation from total text units — split
+ * sizing only; chunk fit is always rechecked exactly. */
+export function approxPassageHeight<T extends Passage>(
+  p: T, layout: ReaderLayout, sizes: TypeSizes, opts: EstimateOpts,
+): number {
+  const ls = lineSpacingFactor(opts.lineSpacing);
+  const inner = (layout.columnWidth - 14 -
+    (opts.hasMargin ? 46 : 0)) / (opts.fontFactor ?? 1);
+  const w = layout.innerSideBySide && p.zh && p.en
+    ? (inner - 20) / 2 : inner;
+  const lines = (text: string, size: number) =>
+    textUnits(text) / Math.max(1, w / size) + 2;
+  const zhH = p.zh ? lines(p.zh, sizes.zh) * sizes.zh * 1.65 * ls * 1.06 : 0;
+  const pyH = p.py && opts.showPinyin
+    ? lines(p.py, sizes.py) * sizes.py * 1.45 * ls * 1.06 + 4 : 0;
+  const enH = p.en && (opts.showEnglish || !p.zh)
+    ? lines(p.en, sizes.en) * sizes.en * 1.6 * ls * 1.08 : 0;
+  const body = layout.innerSideBySide && p.zh && p.en
+    ? Math.max(zhH + pyH, enH) : zhH + pyH + enH;
+  return body + 30;
+}
+
 export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
-  sizes: TypeSizes, opts: EstimateOpts): T[] {
+  sizes: TypeSizes, opts: EstimateOpts,
+  heightOf?: (p: T) => number): T[] {
   const ls = lineSpacingFactor(opts.lineSpacing);
   const out: T[] = [];
   const stack: T[] = [p];
+  // Approx height computed once, scaled by remaining length:
+  // recomputing textUnits per split iteration was O(n x chunks).
+  const approx0 = approxPassageHeight(p, layout, sizes, opts);
+  const len0 = Math.max(1, (p.zh?.length ?? 0) + (p.py?.length ?? 0) +
+    (p.en?.length ?? 0));
   while (stack.length) {
     const cur = stack.pop() as T;
-    const h = estimatePassageHeight(cur, layout, sizes, opts);
+    const curLen0 = (cur.zh?.length ?? 0) + (cur.py?.length ?? 0) +
+      (cur.en?.length ?? 0);
+    let h = curLen0 > 2000 ? approx0 * curLen0 / len0 * 1.05
+      : heightOf ? heightOf(cur)
+      : estimatePassageHeight(cur, layout, sizes, opts,
+          layout.availableHeight);
+    // Approx-sized chunks get an exact capped fit check before
+    // emitting (NO-GO round 10): word-wrap waste is unbounded,
+    // so approx x safety overflowed wide/tall columns 1.68x.
+    // Early-exit estimate bounds the scan by column capacity.
+    if (curLen0 > 2000 && h <= layout.availableHeight) {
+      h = estimatePassageHeight(cur, layout, sizes, opts,
+        layout.availableHeight);
+    }
     if (h <= layout.availableHeight) { out.push(cur); continue; }
     // Margin floor alone exceeds the column (AX text, short window):
     // splitting cannot shrink it — keep whole rather than split.
@@ -459,11 +600,20 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
       out.push(cur, ...stack.reverse());
       break;
     }
-    const frac = Math.min(0.92, (layout.availableHeight / h) * 0.97);
+    // Approximate total height from text units (one linear pass)
+    // to size the split: exact h may be capped at column height,
+    // and re-estimating shrinking tails exactly was superlinear.
+    const curLen = (cur.zh?.length ?? 0) + (cur.py?.length ?? 0) +
+      (cur.en?.length ?? 0);
+    const approxH = Math.max(h, approx0 * curLen / len0 * 1.05);
+    const frac = Math.min(0.92, (layout.availableHeight / approxH) * 0.97);
     const head: T = {...cur}; const tail: T = {...cur};
+    head.offsets = {...(cur.offsets ?? {})};
+    tail.offsets = {...(cur.offsets ?? {})};
     for (const f of ['zh', 'py', 'en'] as const) {
       const v = cur[f]; if (!v) continue;
       const [a, b] = splitText(v, frac); head[f] = a; tail[f] = b;
+      tail.offsets[f] = (cur.offsets?.[f] ?? 0) + a.length;
     }
     // No-progress guard: head identical to parent cannot shrink further.
     if ((['zh','py','en'] as const).every(f => (head[f] ?? '') === (cur[f] ?? ''))) {
@@ -476,4 +626,99 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
     stack.push(tail, head);
   }
   return out;
+}
+
+/** Incremental repagination after a margin toggle (NO-GO round
+ * 9): reuse spreads before the changed passage, repaginate the
+ * suffix. Boundary rule: the retained prefix must not contain
+ * any chunk of the suffix's first passage — a fill-split head
+ * in the last retained spread plus a whole-passage suffix
+ * duplicated reading text. Back up until the boundary passage
+ * is wholly in the suffix. */
+export function repaginateSuffix<T extends Passage>(
+  prev: Spread<T>[], passages: T[], earliest: number,
+  layout: ReaderLayout, sizes: TypeSizes,
+  optsFor: (p: T) => EstimateOpts,
+  heightCache?: Map<string, number>,
+): Spread<T>[] {
+  if (!prev.length)
+    return paginate(passages, layout, sizes, optsFor, heightCache);
+  const indexById = new Map(passages.map((p, i) => [p.id, i]));
+  const earliestRef = passages[earliest]?.id;
+  // First spread containing the earliest changed passage.
+  let s = prev.length - 1;
+  outer: for (let i = 0; i < prev.length; i++) {
+    for (const col of prev[i].columns)
+      for (const chunk of col)
+        if (lineRef(chunk.id) === earliestRef) { s = i; break outer; }
+  }
+  // Boundary passage = last passage chunked in the retained
+  // prefix (spreads before s). If it is partial there (fill-
+  // split head), suffix must start at it and keep must exclude
+  // every spread containing it — computed by walking backwards
+  // from the boundary, one pass, never rescanning the prefix
+  // per backup step (NO-GO round 10: quadratic, 30s toggle).
+  let keep = s;
+  let startIndex = earliest;
+  if (s > 0) {
+    const prefixSpreads = prev.slice(0, s);
+    let lastChunk: T | undefined;
+    for (let i = prefixSpreads.length - 1; i >= 0 && !lastChunk; i--)
+      for (let c = prefixSpreads[i].columns.length - 1; c >= 0; c--) {
+        const col = prefixSpreads[i].columns[c];
+        if (col.length) { lastChunk = col[col.length - 1]; break; }
+      }
+    if (lastChunk) {
+      const qRef = lineRef(lastChunk.id);
+      const qIndex = indexById.get(qRef) ?? earliest;
+      const orig = passages[qIndex];
+      let zh = 0; let py = 0; let en = 0;
+      for (let i = prefixSpreads.length - 1; i >= 0; i--) {
+        let done = false;
+        for (const col of prefixSpreads[i].columns)
+          for (const chunk of col)
+            if (lineRef(chunk.id) === qRef) {
+              zh += chunk.zh?.length ?? 0;
+              py += chunk.py?.length ?? 0;
+              en += chunk.en?.length ?? 0;
+            }
+        // Q chunks are contiguous at the prefix end; stop once
+        // a spread has none (after the first containing spread).
+        const has = prefixSpreads[i].columns.some(col =>
+          col.some(chunk => lineRef(chunk.id) === qRef));
+        if (!has && (zh || py || en)) { done = true; }
+        if (done) break;
+      }
+      const partial = orig && (zh < (orig.zh?.length ?? 0) ||
+        py < (orig.py?.length ?? 0) || en < (orig.en?.length ?? 0));
+      if (partial) {
+        // Suffix starts at Q whole; Q's head chunks are removed
+        // from the retained prefix (passages before Q in those
+        // spreads stay — discarding the spreads lost them, and
+        // keeping the head duplicated Q).
+        startIndex = qIndex;
+        keep = s;
+        const prefix = prev.slice(0, keep).map(sp => ({
+          ...sp,
+          columns: sp.columns.map(col => col.filter(
+            chunk => lineRef(chunk.id) !== qRef)),
+        })).filter(sp => sp.columns.some(col => col.length));
+        const suffix = paginate(passages.slice(startIndex), layout,
+          sizes, optsFor, heightCache)
+          .map(sp => ({...sp,
+            firstIndex: sp.firstIndex + startIndex}));
+        return [...prefix, ...suffix];
+      } else {
+        startIndex = qIndex + 1;
+        keep = s;
+      }
+    }
+  } else {
+    keep = 0; startIndex = 0;
+  }
+  startIndex = Math.min(startIndex, earliest);
+  const suffix = paginate(passages.slice(startIndex), layout, sizes,
+    optsFor, heightCache)
+    .map(sp => ({...sp, firstIndex: sp.firstIndex + startIndex}));
+  return [...prev.slice(0, keep), ...suffix];
 }
