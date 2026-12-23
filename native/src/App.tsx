@@ -14,7 +14,7 @@ import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
   Center, Citation, Divider, EmptyState, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
   LayoutContent, ProgressBar, SegmentedControl, SegmentedControlItem,
-  SafeAreaView, Selector, Slider, Switch, Text, VStack, HStack,
+  SafeAreaView, Selector, Slider, Switch, Text, VStack, HStack, useHostServices,
   neutralTheme, tokenOverridesFromCssVariables, withTokenOverrides, useAstryx,
 } from '@astryxdesign/react-native';
 import type {ThemeDefinition} from '@astryxdesign/react-native';
@@ -24,7 +24,8 @@ import {
   loadInstalled, saveInstalled, setJSON, type CatalogEntry,
 } from './store';
 import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
-import {humanRef, lineRef, paginate, readerLayout, typeSizes} from './paginate';
+import {humanRef, lineRef, lineSpacingFactor, marginFloorHeight, paginate, readerLayout, typeSizes} from './paginate';
+import {buildMarkdownExport, exportCount} from './export';
 
 const THEMES: Record<string, Record<string, string>> = {
   'cindy-midnight': {'--color-background-body': 'light-dark(#faf6ee,#171410)',
@@ -231,7 +232,7 @@ function Library({books, onOpen, onInstall, onRefresh, onRemove, notice}: {
 }
 
 type Panel = 'none' | 'settings' | 'menu' | 'practice' | 'notes' |
-  'entities' | 'contents' | 'search' | 'bookmarks';
+  'entities' | 'contents' | 'search' | 'bookmarks' | 'highlights';
 
 /** Trace pad: draw over a faint character (stroke practice). Custom —
  * Astryx has no drawing canvas. Points render as dots. */
@@ -300,6 +301,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [practice, setPractice] = useState<string[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [bookmarks, setBookmarks] = useState<string[]>([]);
+  const [highlights, setHighlights] = useState<string[]>([]);
+  const {share} = useHostServices();
   const [noteDraft, setNoteDraft] = useState('');
   const [menuPassage, setMenuPassage] = useState<string | null>(null);
   const [themeChoice, setThemeChoice] = useState('auto');
@@ -323,6 +326,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     getJSON<string[]>(key.practice(book.meta.slug), []).then(setPractice);
     getJSON<Record<string, string>>(key.notes(book.meta.slug), {}).then(setNotes);
     getJSON<string[]>(key.bookmarks(book.meta.slug), []).then(setBookmarks);
+    getJSON<string[]>(key.highlights(book.meta.slug), []).then(setHighlights);
     getJSON<string>(key.theme(book.meta.slug), 'auto').then(choice => {
       setThemeChoice(choice);
       onTheme(choice === 'auto' ? bookTheme : choice);
@@ -342,13 +346,22 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     typeof settings.textSize === 'number' ? settings.textSize : 17));
   // Dynamic Type + font feed the estimator: scaled glyphs re-paginate.
   const fontScale = Math.min(1.25, Math.max(1, window.fontScale || 1));
-  const marginHeight = Math.ceil(48 * Math.min(3.5, Math.max(1, window.fontScale || 1)) + 6);
+  // Margin markers have no Dynamic Type cap, so their floor derives
+  // from the real marker stack at the UNCAPPED fontScale (paginate.ts
+  // marginFloorHeight) — capping it clipped markers at AX sizes.
+  const rawFontScale = Math.max(1, window.fontScale || 1);
   const sizes = typeSizes(textSize); // style sizes: RN scales these itself
   const estSizes = typeSizes(textSize * fontScale); // estimator only
   const font = fontFamily(String(settings.font ?? 'system'));
-  // Layout is automatic from available space — no layout setting.
+  // Line spacing + page margins: reader settings (per book, persisted
+  // with the rest), both feed pagination so changing either re-flows.
+  const lineSpacing = lineSpacingFactor(
+    typeof settings.lineSpacing === 'number' ? settings.lineSpacing : 1);
+  const marginWidth = Math.min(40, Math.max(12,
+    typeof settings.marginWidth === 'number' ? settings.marginWidth : 20));
+  // Layout is automatic from available space — columns are not a setting.
   const layout = readerLayout(width, height, undefined,
-    {railInset: 76, headerHeight, footerHeight: 30});
+    {railInset: 76, headerHeight, footerHeight: 30, marginWidth});
   const pad = layout.pad;
   const sideBySide = layout.innerSideBySide;
   const spansFor = (pid: string) => book.spans.filter(sp => sp.passageId === pid);
@@ -361,17 +374,30 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const merged = useMemo(() => book.passages.map(p => ({...p, ...(aug[p.id] ?? {})})),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [book]);
+  // Margin widgets stack (annotation 20dp, bookmark/highlight icons
+  // 28dp, 6dp gaps, uncapped fontScale). This one derived floor is
+  // the margin container height, the passage minHeight, and the
+  // estimator's marginHeight below — never three separate formulas.
+  const marginCount = (ref: string) =>
+    (notes[ref] ? 1 : 0) + (bookmarks.includes(ref) ? 1 : 0) +
+    (highlights.includes(ref) ? 1 : 0);
+  const marginHeightFor = (ref: string) => marginFloorHeight({
+    annotation: !!notes[ref], bookmark: bookmarks.includes(ref),
+    highlight: highlights.includes(ref)}, rawFontScale);
   const spreads = useMemo(() => paginate(merged, layout, estSizes, p => ({
     showPinyin: settings.showPinyin !== false,
     showEnglish: settings.showEnglish !== false,
     spanCount: spansFor(p.id).length,
-    hasNote: !!notes[lineRef(p.id)] || bookmarks.includes(lineRef(p.id)),
-    fontFactor: ['serif','songti'].includes(String(settings.font)) ? 1.08 : 1, marginHeight,
+    hasMargin: marginCount(lineRef(p.id)) > 0,
+    fontFactor: ['serif','songti'].includes(String(settings.font)) ? 1.08 : 1,
+    marginHeight: marginHeightFor(lineRef(p.id)), lineSpacing,
   })), [merged, layout.columns, layout.columnWidth, layout.availableHeight,
-    layout.innerSideBySide, textSize, fontScale, marginHeight, settings.font, settings.showPinyin, settings.showEnglish, notes, bookmarks]);
+    layout.innerSideBySide, textSize, fontScale, rawFontScale, lineSpacing,
+    settings.font, settings.showPinyin, settings.showEnglish, notes, bookmarks, highlights]);
   const listRef = useRef<FlatList>(null);
-  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${textSize}-${fontScale}-${marginHeight}-${settings.font}-${settings.showPinyin}-${settings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}`;
+  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${textSize}-${fontScale}-${rawFontScale}-${lineSpacing}-${marginWidth}-${settings.font}-${settings.showPinyin}-${settings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}`;
   const goToPassage = useCallback((passageIndex: number) => {
+    passageIndex = Math.max(0, passageIndex); // stale ref after update
     anchorRef.current = passageIndex;
     const ref = merged[passageIndex]?.id ?? '';
     setCurrentRef(ref);
@@ -420,39 +446,44 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     const ref = lineRef(p.id);
     const isContinuation = p.id.includes('#');
     const marked = menuPassage === ref;
+    const highlighted = highlights.includes(ref);
+    const hasMargin = marginCount(ref) > 0;
     const entitySpans: Span[] = entities.map(e => ({passageId: ref, kind: e.kind, text: e.name, detail: e.detail}));
     return (
     <Pressable key={p.id}
       onLongPress={() => { setMenuPassage(ref); setPanel('menu'); }}
-      style={[marked ? [styles.marked, {borderColor: tokens.color.accent,
-        backgroundColor: tokens.color.backgroundBody}] : styles.passage,
-        (notes[ref] || bookmarks.includes(ref)) && !isContinuation
-          ? {paddingRight: 52, minHeight: marginHeight} : null]}>
+      style={[styles.passage,
+        // Highlight = semantic yellow tint behind the passage itself
+        // (continuations included); no words added to the reading area.
+        highlighted && {backgroundColor: tokens.color.backgroundYellow},
+        marked && {borderColor: tokens.color.accent},
+        hasMargin && !isContinuation
+          ? {paddingRight: 52, minHeight: marginHeightFor(ref)} : null]}>
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
           {!!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
-            lineHeight: sizes.zh * 1.65, fontFamily: font,
+            lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: font,
             color: tokens.color.textPrimary}}>
             {renderMarked(p.zh, ref, spansFor(ref))}</RNText>}
           {!!p.py && settings.showPinyin !== false &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.py,
-              lineHeight: sizes.py * 1.45, fontStyle: 'italic', marginTop: 4,
+              lineHeight: sizes.py * 1.45 * lineSpacing, fontStyle: 'italic', marginTop: 4,
               color: tokens.color.textSecondary}}>{p.py}</RNText>}
           {!p.zh && !!p.en &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
-              lineHeight: sizes.en * 1.6, fontFamily: font,
+              lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
               color: tokens.color.textPrimary}}>{renderMarked(p.en, ref, entitySpans)}</RNText>}
         </View>
         {!!p.zh && !!p.en && settings.showEnglish !== false &&
           <View style={sideBySide ? styles.col : undefined}>
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
-              lineHeight: sizes.en * 1.6, fontFamily: font,
+              lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
               color: tokens.color.textPrimary}}>{renderMarked(p.en, ref, entitySpans)}</RNText>
           </View>}
       </View>
       {/* Margin widgets only — no plugin words in the reading area. */}
-      {!isContinuation && (notes[ref] || bookmarks.includes(ref)) && (
-        <View style={[styles.marginWidgets, {height: marginHeight}]}>
+      {!isContinuation && hasMargin && (
+        <View style={[styles.marginWidgets, {height: marginHeightFor(ref)}]}>
           {!!notes[ref] && (
             <Pressable accessibilityLabel={`Annotation ${noteNumbers[ref]}`}
               onPress={() => { setMenuPassage(ref); setPanel('notes'); }}>
@@ -461,6 +492,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           {bookmarks.includes(ref) &&
             <IconButton icon="bookmarkFill" label="Bookmarked" variant="secondary" size="sm"
               onPress={() => { setMenuPassage(ref); setPanel('bookmarks'); }} />}
+          {highlighted &&
+            <IconButton icon="notebookText" label="Highlighted" variant="secondary" size="sm"
+              onPress={() => { setMenuPassage(ref); setPanel('highlights'); }} />}
         </View>)}
     </Pressable>
   ); };
@@ -473,6 +507,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     {icon: 'list', label: 'Contents', panel: 'contents' as Panel},
     {icon: 'search', label: 'Search', panel: 'search' as Panel},
     {icon: 'bookmark', label: 'Bookmarks', panel: 'bookmarks' as Panel},
+    {icon: 'notebookText', label: 'Highlights', panel: 'highlights' as Panel},
     ...(book.meta.plugins ?? []).flatMap((pl): {icon: string; label: string; panel: Panel}[] => pl.rail
       ? [{icon: pl.rail.icon, label: pl.rail.label, panel: pl.rail.panel as Panel}] : []),
     ...(entities.length && !(book.meta.plugins ?? []).some(pl => pl.rail?.panel === 'entities')
@@ -487,6 +522,20 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     const next = bookmarks.includes(ref)
       ? bookmarks.filter(b => b !== ref) : [...bookmarks, ref];
     setBookmarks(next); void setJSON(key.bookmarks(book.meta.slug), next);
+  };
+  const toggleHighlight = (ref: string) => {
+    const next = highlights.includes(ref)
+      ? highlights.filter(h => h !== ref) : [...highlights, ref];
+    setHighlights(next); void setJSON(key.highlights(book.meta.slug), next);
+  };
+  // Export via Astryx host share (defaults to the RN Share sheet,
+  // which includes Copy / Save to Files / notes apps). No clipboard
+  // module ships in the app, so there is no separate copy button.
+  const exportInput = {title: book.meta.title, author: book.meta.author,
+    passages: merged, highlights, notes, bookmarks};
+  const exportMarks = () => {
+    void share.share({title: `${book.meta.title} — highlights & notes`,
+      message: buildMarkdownExport(exportInput)});
   };
   const practiceDetail = (w: string) =>
     book.spans.find(sp => sp.text === w)?.detail ?? '';
@@ -619,6 +668,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Button label={menuPassage && bookmarks.includes(menuPassage) ? 'Remove bookmark' : 'Bookmark'}
               icon="bookmark" variant="secondary"
               onPress={() => menuPassage && toggleBookmark(menuPassage)} />
+            <Button label={menuPassage && highlights.includes(menuPassage) ? 'Remove highlight' : 'Highlight'}
+              icon="notebookText" variant="secondary"
+              onPress={() => menuPassage && toggleHighlight(menuPassage)} />
             {plugins.has('character-practice') &&
               <Button label="Practice" variant="secondary" onPress={() => setPanel('practice')} />}
             {entities.length > 0 &&
@@ -645,14 +697,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <View style={[styles.demo, {borderColor: tokens.color.border, backgroundColor: tokens.color.backgroundBody}]}>
                 <Badge label="Demo" variant="info" />
                 {!!demoPassage.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
-                  lineHeight: sizes.zh * 1.65, fontFamily: font,
+                  lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: font,
                   color: tokens.color.textPrimary}}>{demoPassage.zh}</RNText>}
                 {!!demoPassage.py && settings.showPinyin !== false &&
                   <RNText style={{fontSize: sizes.py, fontStyle: 'italic',
                     color: tokens.color.textSecondary}}>{demoPassage.py}</RNText>}
                 {!!demoPassage.en && settings.showEnglish !== false &&
                   <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
-                    lineHeight: sizes.en * 1.6, fontFamily: font,
+                    lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
                     color: tokens.color.textPrimary}}>{demoPassage.en}</RNText>}
               </View>)}
             <Slider label="Text size" min={14} max={24} step={1} value={textSize}
@@ -662,6 +714,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <Button label="A−" variant="secondary" onPress={() => update('textSize', Math.max(14, textSize - 1))} />
               <Button label="A+" variant="secondary" onPress={() => update('textSize', Math.min(24, textSize + 1))} />
             </HStack>
+            <Slider label="Line spacing" min={0.85} max={1.3} step={0.05}
+              value={lineSpacing} valueDisplay="text"
+              valueText={`${Math.round(lineSpacing * 100)}%`}
+              onChange={(v: number) => update('lineSpacing', Math.round(v * 20) / 20)} />
+            <Slider label="Margins" min={12} max={40} step={4}
+              value={marginWidth} valueDisplay="text"
+              valueText={`${marginWidth} pt`}
+              onChange={(v: number) => update('marginWidth', Math.round(v / 4) * 4)} />
             <Selector label="Font" variant="secondary" options={FONTS}
               value={String(settings.font ?? 'system')}
               onChange={(v: string) => update('font', v)} />
@@ -669,7 +729,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {[...(book.meta.settings ?? []),
               ...(book.views ?? []).flatMap(v => v.settings ?? [])]
               .filter((s, i, arr) => arr.findIndex(x => x.id === s.id) === i)
-              .filter(s => s.id !== 'fontSize' && s.id !== 'columnMode')
+              .filter(s => !['fontSize', 'columnMode', 'lineSpacing', 'marginWidth'].includes(s.id))
               .map(s => s.type === 'toggle' ? (
               <Switch key={s.id} label={s.label} value={settings[s.id] !== false}
                 onChange={(v: boolean) => update(s.id, v)} />
@@ -699,6 +759,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 onPress={() => { goToPassage(i === 0 ? 0 : anchorRef.current); setPanel('none'); }} />
             ))}
             <Button label="Bookmarks" variant="secondary" onPress={() => setPanel('bookmarks')} />
+            <Button label="Highlights" variant="secondary" onPress={() => setPanel('highlights')} />
             {plugins.has('annotations') &&
               <Button label="Annotations" variant="secondary" onPress={() => setPanel('notes')} />}
             {entities.length > 0 &&
@@ -750,6 +811,46 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   </HStack>
                 </VStack></Card>))}
           </VStack>)}
+        {panel === 'highlights' && (
+          <VStack gap={3}><Heading level={3}>Highlights</Heading>
+            <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
+              {`${highlights.length} highlights · ${Object.keys(notes).length} annotations · ${bookmarks.length} bookmarks`}
+            </Text>
+            {!!currentRef && (
+              <Button
+                label={highlights.includes(currentRef)
+                  ? `Remove highlight ${humanRef(currentRef)}`
+                  : `Highlight ${humanRef(currentRef)}`}
+                icon="notebookText" variant="secondary"
+                onPress={() => toggleHighlight(currentRef)} />)}
+            <Button label="Export markdown" icon="share" variant="primary"
+              isDisabled={exportCount(exportInput) === 0}
+              onPress={exportMarks} />
+            {highlights.length === 0
+              ? <EmptyState title="No highlights" isCompact />
+              : [...highlights]
+                  .sort((a, b) =>
+                    (merged.findIndex(m => m.id === a) + 1 || Number.MAX_SAFE_INTEGER) -
+                    (merged.findIndex(m => m.id === b) + 1 || Number.MAX_SAFE_INTEGER))
+                  .map(ref => (
+                <Card key={ref} padding={3}><VStack gap={2}>
+                  <Badge label={humanRef(ref)} variant="neutral" />
+                  <Text type="body">{merged.find(m => m.id === ref)?.zh ??
+                    merged.find(m => m.id === ref)?.en ?? ''}</Text>
+                  {!!merged.find(m => m.id === ref)?.zh &&
+                    !!merged.find(m => m.id === ref)?.en &&
+                    <Text type="body" color="secondary">
+                      {merged.find(m => m.id === ref)?.en ?? ''}</Text>}
+                  <HStack gap={2}>
+                    <Button label="Go" variant="secondary" onPress={() => {
+                      goToPassage(merged.findIndex(m => m.id === ref));
+                      setMenuPassage(ref); setPanel('none'); }} />
+                    <View style={{flex: 1}} />
+                    <Button label="Remove" variant="destructive" icon="trash"
+                      onPress={() => toggleHighlight(ref)} />
+                  </HStack>
+                </VStack></Card>))}
+          </VStack>)}
         {panel === 'practice' && (
           <VStack gap={3}><Heading level={3}>Practice</Heading>
             {practice.length === 0
@@ -783,6 +884,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </VStack>)}
         {panel === 'notes' && (
           <VStack gap={3}><Heading level={3}>Annotations</Heading>
+            <Button label="Export markdown" icon="share" variant="secondary"
+              isDisabled={exportCount(exportInput) === 0}
+              onPress={exportMarks} />
             {Object.keys(notes).length === 0
               ? <EmptyState title="No annotations" isCompact />
               : Object.entries(notes).sort().map(([pid, n]) => (
@@ -899,7 +1003,6 @@ const styles = StyleSheet.create({
   scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)',
     justifyContent: 'center', padding: 24},
   passage: {borderWidth: 1, borderColor: 'transparent', borderRadius: 10, padding: 6},
-  marked: {borderWidth: 1, borderRadius: 10, padding: 6},
   marginWidgets: {position: 'absolute', right: 0, top: 0, gap: 6, alignItems: 'center', overflow: 'hidden'},
   trace: {height: 180, borderWidth: 1, borderRadius: 12, overflow: 'hidden',
     alignItems: 'center', justifyContent: 'center'},

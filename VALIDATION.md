@@ -38,3 +38,12 @@ checklist; record pass/fail + evidence per item, don't wave through.
       with plugin buttons, destructive-right, demo labeled
 
 - [ ] Build-7 screenshot regressions: inline header, safe dims, rail reserve, ¶ refs, minimalist library, bookmark add (validate.py automated)
+- [ ] Margin markers never clip (build 9): annotation+bookmark+highlight
+      stack visible at Dynamic Type up to AX (validate.py asserts
+      stack<=floor 1/2/3 markers × fontScale 1/1.25/2/3.5); Highlights
+      panel Highlight ¶n current toggles without long-press
+- [ ] Highlights/export/spacing (post-build-8): long-press toggle on/off,
+      tint+margin marker in all themes × light/dark, panel go/remove,
+      export share sheet markdown (¶ refs, no raw IDs), line-spacing
+      85/130% + margins 12/40pt re-paginate with place kept, no cutoff
+      at extremes (validate.py automated for math/export)

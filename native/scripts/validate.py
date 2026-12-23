@@ -39,7 +39,8 @@ check('alice entities occur in text', all(e['name'] in text for e in alice['enti
 
 # 4b. Design-feedback guardrails (2026-12-22 screen review)
 check('no ghost buttons', "variant=\"ghost\"" not in app and "variant='ghost'" not in app)
-check('one primary max per surface (<=4 total)', app.count('variant="primary"') <= 4, str(app.count('variant="primary"')))
+# surfaces: library detail, add-book, passage menu, practice, highlights export
+check('one primary max per surface (<=5 total)', app.count('variant="primary"') <= 5, str(app.count('variant="primary"')))
 check('AppHeader nav frame', 'AppHeader' in app and 'TopBar' in app)
 check('refresh top-right', 'icon="refresh"' in app)
 check('EmptyState not card', 'EmptyState' in app)
@@ -68,7 +69,7 @@ check('footer does not duplicate header', app.count('chapterTitle,') == 1)
 check('no stray Up to date notice', 'Up to date' not in app)
 check('library minimalist: add slot, no Remove/progress/subtitle on page',
       'addSlot' in app and 'Add book' in app
-      and app.count('label="Remove"') == 2)  # detail sheet + bookmarks panel
+      and app.count('label="Remove"') == 3)  # detail sheet + bookmarks + highlights panels
 check('catalog excludes installed', 'available = catalog.filter' in app)
 check('install button fixed width, text flexes', 'width: 112' in app and 'minWidth: 0' in app)
 check('book corner ... menu', 'moreHorizontal' in app and 'bookMenu' in app)
@@ -88,6 +89,47 @@ check('rail is GlassSurface auto-height', 'GlassSurface' in app and 'cornerRadiu
       and 'bottom: 38' not in app)
 check('rail not opaque surface', 'styles.rail, {backgroundColor' not in app)
 check('spread measure centered in safe width', '(layout.contentWidth - layout.measure) / 2' in app)
+
+# 4f. Highlights + export + spacing/margins (post-build-8 burn-down)
+store = open(os.path.join(NATIVE, 'src/store.ts')).read()
+check('highlights persisted per book', 'books.highlights.' in store
+      and 'key.highlights(book.meta.slug)' in app)
+check('highlight toggle in long-press menu', "'Remove highlight' : 'Highlight'" in app
+      and 'toggleHighlight' in app)
+check('highlights discoverable (rail + contents, not long-press only)',
+      "label: 'Highlights', panel: 'highlights'" in app
+      and 'label="Highlights"' in app)
+check('highlight tint is semantic token', 'tokens.color.backgroundYellow' in app)
+check('highlight margin marker', 'label="Highlighted"' in app and 'marginCount' in app)
+check('export via Astryx host share', 'useHostServices' in app
+      and 'share.share' in app and 'buildMarkdownExport' in app)
+check('export covers notes+highlights+bookmarks',
+      all(x in open(os.path.join(NATIVE, 'src/export.ts')).read()
+          for x in ['## Highlights', '## Annotations', '## Bookmarks']))
+check('spacing + margins sliders (Astryx)', 'label="Line spacing"' in app
+      and 'label="Margins"' in app)
+pag = open(os.path.join(NATIVE, 'src/paginate.ts')).read()
+check('spacing/margins feed pagination', 'lineSpacing' in pag
+      and 'marginWidth' in pag and 'lineSpacing,' in app
+      and 'marginWidth}' in app)
+# Build-9 validator NO-GO: margin-marker clip. Floor must derive from
+# the real stack (annotation 20 / icons 28 / gaps 6) at the UNCAPPED
+# fontScale, and that one value must feed container, minHeight, and
+# estimator. Old capped formulas must be gone, not just bypassed.
+check('margin floor derived, uncapped, one value x3 uses',
+      'marginFloorHeight' in pag and 'rawFontScale = Math.max(1, window.fontScale' in app
+      and 'marginHeight: marginHeightFor(lineRef(p.id))' in app
+      and 'minHeight: marginHeightFor(ref)' in app
+      and 'styles.marginWidgets, {height: marginHeightFor(ref)}' in app
+      and '48 * Math.min(3.5' not in app and '40 * fontScale' not in app)
+check('highlight current button in highlights panel',
+      'Highlight ${humanRef(currentRef)}' in app
+      and 'toggleHighlight(currentRef)' in app)
+_appjson = json.load(open(os.path.join(NATIVE, 'app.json')))
+_pkgjson = json.load(open(os.path.join(NATIVE, 'package.json')))
+check('build numbers agree (app.json = package.json)',
+      _appjson['expo']['ios']['buildNumber'] == str(_pkgjson['astryx']['shell']['build']),
+      f"{_appjson['expo']['ios']['buildNumber']} vs {_pkgjson['astryx']['shell']['build']}")
 
 # 4d. WCAG contrast, every theme x light/dark (settings-sheet screenshot:
 # translucent sheet + low-contrast demo/badge/labels). Token pairs must
@@ -122,19 +164,26 @@ for _tname, _over in _themes.items():
             r = _cr(t[_fg], t[_bg])
             check(f'contrast {_tname}-{_mode} {_fg}/{_bg} >=4.5', r >= 4.5, f'{r:.2f}')
 
+# Highlight tint: textPrimary on backgroundYellow (neutral values;
+# our theme overrides touch only body/accent, so yellow is constant)
+for _mode, _fg, _bg in [('light', '#000000', '#fae19e'),
+                        ('dark', '#ffffff', '#453a1c')]:
+    r = _cr(_fg, _bg)
+    check(f'contrast highlight-{_mode} primary/backgroundYellow >=4.5', r >= 4.5, f'{r:.2f}')
+
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
 check('ledger statuses present', all(w in led for w in ['done', 'partial', 'missing']))
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
     if r.returncode == 0:
         script = r'''
-const {paginate, readerLayout, typeSizes, estimatePassageHeight} = require(process.argv[1] + '/paginate.js');
+const {paginate, readerLayout, typeSizes, estimatePassageHeight, marginFloorHeight} = require(process.argv[1] + '/paginate.js');
 const fs = require('fs');
 const books = {};
 for (const slug of ['alice','three-kingdoms','sanguo']) {
@@ -169,7 +218,7 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
     if (layout.columns !== expectCols) { console.log('FAIL cols',label,ts); fail++; }
     for (const [slug, ps] of Object.entries(books)) {
       const spreads = paginate(ps, layout, typeSizes(ts),
-        () => ({showPinyin:true, showEnglish:true, spanCount:0, hasNote:false}));
+        () => ({showPinyin:true, showEnglish:true, spanCount:0, hasMargin:false}));
       const flat = spreads.flatMap(s => s.columns.flat());
       const refs = [...new Set(flat.map(p=>p.id.split('#')[0]))];
       if (refs.length !== ps.length || refs.some((r,i)=>r!==ps[i].id)) {
@@ -177,7 +226,7 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
       const fills = [];
       spreads.forEach((s,si) => s.columns.forEach(col => {
         const used = col.reduce((n,p)=>n+estimatePassageHeight(p,layout,typeSizes(ts),
-          {showPinyin:true,showEnglish:true,spanCount:0,hasNote:false}),0);
+          {showPinyin:true,showEnglish:true,spanCount:0,hasMargin:false}),0);
         if (used > layout.availableHeight + 1) {
           console.log('FAIL overflow',label,ts,slug,Math.round(used),Math.round(layout.availableHeight)); fail++; }
         if (si < spreads.length - 1 && col.length) fills.push(used / layout.availableHeight);
@@ -202,15 +251,98 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
 // Larger text => at least as many spreads
 const layout = readerLayout(912,669,'',{railInset:76,headerHeight:64,footerHeight:30});
 const n = ts => paginate(books['three-kingdoms'], layout, typeSizes(ts),
-  () => ({showPinyin:true,showEnglish:true,spanCount:0,hasNote:false})).length;
+  () => ({showPinyin:true,showEnglish:true,spanCount:0,hasMargin:false})).length;
 if (!(n(24) > n(14))) { console.log('FAIL text-size reflow', n(14), n(24)); fail++; }
 // Boundary regression: AX margin floor near availableHeight must not crash
 try {
   const l2 = {...readerLayout(393,309,'',{railInset:76,headerHeight:64,footerHeight:30}), availableHeight:193};
   const sp2 = paginate(books['sanguo'], l2, typeSizes(30),
-    () => ({showPinyin:true,showEnglish:true,spanCount:0,hasNote:true,marginHeight:174}));
+    () => ({showPinyin:true,showEnglish:true,spanCount:0,hasMargin:true,marginHeight:174}));
   if (sp2.length > 200) { console.log('FAIL split boundary chunk explosion', sp2.length); fail++; }
 } catch (e) { console.log('FAIL split boundary crash', e.message); fail++; }
+// Spacing/margins extremes: never overflow, geometry holds, re-flow
+for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
+  for (const ts of [14,24]) for (const ls of [0.85,1.3])
+  for (const mw of [12,40]) for (const hm of [false,true]) {
+    const layout = readerLayout(w,h,'',{railInset:76,headerHeight:64,footerHeight:30,marginWidth:mw});
+    if (layout.pad !== mw) { console.log('FAIL margin pad',label,mw,layout.pad); fail++; }
+    if (layout.pad + layout.measure > w - layout.railInset + 1) {
+      console.log('FAIL margin rail overlap',label,ts,ls,mw); fail++; }
+    for (const slug of ['alice','sanguo']) {
+      const opts = () => ({showPinyin:true, showEnglish:true, spanCount:0,
+        hasMargin:hm, marginHeight:94, lineSpacing:ls});
+      const spreads = paginate(books[slug], layout, typeSizes(ts), opts);
+      const refs = [...new Set(spreads.flatMap(sp=>sp.columns.flat()).map(p=>p.id.split('#')[0]))];
+      if (refs.length !== books[slug].length) { console.log('FAIL extremes order',label,ts,ls,mw,hm,slug); fail++; }
+      spreads.forEach(sp => sp.columns.forEach(col => {
+        const used = col.reduce((n,p)=>n+estimatePassageHeight(p,layout,typeSizes(ts),opts()),0);
+        if (used > layout.availableHeight + 1) {
+          console.log('FAIL extremes overflow',label,ts,ls,mw,hm,slug,Math.round(used),Math.round(layout.availableHeight)); fail++; }
+      }));
+    }
+  }
+}
+{
+  const l = readerLayout(912,669,'',{railInset:76,headerHeight:64,footerHeight:30});
+  const n = ls => paginate(books['sanguo'], l, typeSizes(17),
+    () => ({showPinyin:true,showEnglish:true,spanCount:0,hasMargin:false,lineSpacing:ls})).length;
+  if (!(n(1.3) > n(0.85))) { console.log('FAIL line-spacing reflow', n(0.85), n(1.3)); fail++; }
+  const cw = mw => readerLayout(393,852,'',{railInset:76,headerHeight:64,footerHeight:30,marginWidth:mw}).columnWidth;
+  if (!(cw(40) < cw(12))) { console.log('FAIL margin reflow', cw(12), cw(40)); fail++; }
+  console.log('INFO spacing spreads 0.85/1.3', n(0.85), n(1.3), 'folded colW margin12/40', Math.round(cw(12)), Math.round(cw(40)));
+}
+// Margin-marker floor (build-9 NO-GO): independently compute the real
+// stack — annotation 20dp, bookmark/highlight icons 28dp, 6dp gaps,
+// all scaled by the uncapped fontScale — and assert stack <= floor
+// for every 1/2/3-marker combination x fontScale 1/1.25/2/3.5. The
+// estimator must also reserve at least the floor for such a passage.
+{
+  const combos = [
+    [{annotation:true}, [20]], [{bookmark:true}, [28]], [{highlight:true}, [28]],
+    [{annotation:true, bookmark:true}, [20,28]],
+    [{annotation:true, highlight:true}, [20,28]],
+    [{bookmark:true, highlight:true}, [28,28]],
+    [{annotation:true, bookmark:true, highlight:true}, [20,28,28]],
+  ];
+  const layout = readerLayout(393,852,'',{railInset:76,headerHeight:64,footerHeight:30});
+  for (const fs of [1, 1.25, 2, 3.5]) for (const [markers, heights] of combos) {
+    const stack = (heights.reduce((n,h)=>n+h,0) + 6*(heights.length-1)) * fs;
+    const floor = marginFloorHeight(markers, fs);
+    if (!(stack <= floor)) {
+      console.log('FAIL margin stack>floor', heights.length, 'markers fs', fs,
+        'stack', stack, 'floor', floor); fail++; }
+    const est = estimatePassageHeight({id:'x-p001', en:'Hi'}, layout, typeSizes(14),
+      {showPinyin:true, showEnglish:true, spanCount:0, hasMargin:true, marginHeight:floor});
+    if (!(est >= floor)) {
+      console.log('FAIL margin estimator<floor', heights.length, fs, est, floor); fail++; }
+  }
+  console.log('INFO margin floors 1/2/3 icons+ann fs1/1.25/2/3.5',
+    [1,1.25,2,3.5].map(fs => [marginFloorHeight({bookmark:true},fs),
+      marginFloorHeight({bookmark:true,highlight:true},fs),
+      marginFloorHeight({annotation:true,bookmark:true,highlight:true},fs)].join('/')).join(' '));
+}
+// Markdown export: sections, reading order, human refs, no raw IDs
+{
+  const {buildMarkdownExport, exportCount} = require(process.argv[1] + '/export.js');
+  const ps = books['alice'].slice(0, 6);
+  const md = buildMarkdownExport({title:'Alice', author:'Lewis Carroll', passages:ps,
+    highlights:[ps[3].id, ps[1].id], notes:{[ps[2].id]:'a note'}, bookmarks:[ps[0].id, 'gone-p099']});
+  const want = ['# Alice','## Highlights','## Annotations','## Bookmarks','a note','¶99'];
+  for (const w of want) if (!md.includes(w)) { console.log('FAIL export missing', w); fail++; }
+  if (md.includes(ps[1].id)) { console.log('FAIL export raw passage id'); fail++; }
+  if (!(md.indexOf('## Highlights') < md.indexOf('## Annotations') &&
+        md.indexOf('## Annotations') < md.indexOf('## Bookmarks'))) {
+    console.log('FAIL export section order'); fail++; }
+  // highlights sorted into reading order (ps[1] before ps[3])
+  const hsec = md.split('## Annotations')[0];
+  if (!(hsec.indexOf(ps[1].en.slice(0,24)) < hsec.indexOf(ps[3].en.slice(0,24)))) {
+    console.log('FAIL export highlight order'); fail++; }
+  if (exportCount({title:'x',passages:ps,highlights:[ps[0].id],notes:{},bookmarks:[]}) !== 1) {
+    console.log('FAIL exportCount'); fail++; }
+  const empty = buildMarkdownExport({title:'Alice',passages:ps,highlights:[],notes:{},bookmarks:[]});
+  if (!empty.includes('No highlights')) { console.log('FAIL export empty'); fail++; }
+  console.log('INFO export sample bytes', md.length);
+}
 console.log(fail ? 'PAGINATION FAILURES ' + fail : 'PAGINATION OK');
 process.exit(fail ? 1 : 0);
 '''

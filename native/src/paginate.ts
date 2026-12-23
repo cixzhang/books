@@ -27,6 +27,7 @@ export interface ReaderChrome {
   railInset?: number;    // glass rail width + margins (default 76)
   headerHeight?: number; // measured inline AppHeader height
   footerHeight?: number; // progress footer height
+  marginWidth?: number;  // user page margin (dp, 12-40); default by width
 }
 
 /** Layout from the SAFE-AREA size (measured container, never raw window
@@ -38,11 +39,13 @@ export function readerLayout(width: number, height: number, columnMode?: string,
   const railInset = chrome.railInset ?? 76;
   const contentWidth = Math.max(80, width - railInset);
   const columns = contentWidth >= 640 ? 2 : 1;
-  const pad = contentWidth < 500 ? 20 : 24;
+  const pad = chrome.marginWidth !== undefined
+    ? Math.min(40, Math.max(12, chrome.marginWidth))
+    : contentWidth < 500 ? 20 : 24;
   const gutter = columns === 2 ? 32 : 0; // Astryx Grid gap={8}
   // Cap the measure so lines stay readable on very wide screens;
   // a two-page spread gets roughly two book pages, not one wide page.
-  const measure = Math.min(contentWidth - pad * 2, columns === 2 ? 900 : 600);
+  const measure = Math.max(40, Math.min(contentWidth - pad * 2, columns === 2 ? 900 : 600));
   const columnWidth = (measure - gutter * (columns - 1)) / columns;
   const header = chrome.headerHeight ?? 64;
   const footer = chrome.footerHeight ?? 30;
@@ -85,27 +88,72 @@ export function typeSizes(textSize: number): TypeSizes {
   return {zh: textSize, en: Math.max(13, textSize - 0.5), py: Math.max(11.5, textSize - 3.5)};
 }
 
+export interface EstimateOpts {
+  showPinyin: boolean; showEnglish: boolean; spanCount: number;
+  /** Any margin widget (annotation Citation, bookmark, highlight
+   * marker): reserves the margin column width + a height floor. */
+  hasMargin: boolean;
+  fontFactor?: number; marginHeight?: number;
+  /** Line-spacing factor (0.85-1.3, default 1): scales every
+   * line-height multiplier below, exactly as the reader renders. */
+  lineSpacing?: number;
+}
+/** Margin-marker stack (validator NO-GO, build 9): the real rendered
+ * heights at fontScale 1 — annotation Citation 20dp, bookmark /
+ * highlight IconButton (sm) 28dp each, 6dp gaps between markers.
+ * Markers carry no maxFontSizeMultiplier cap, so they scale with the
+ * UNCAPPED Dynamic Type fontScale (reader text caps at 1.25; markers
+ * do not). The floor must cover the whole stack or the absolutely
+ * positioned, overflow-hidden margin container clips the last marker
+ * (old floor: 48*min(3.5,fs)+6, +40*capped-fs for a third marker —
+ * 54dp for two icons needing 62 at fs 1, 224dp for three markers
+ * needing 308 at fs 3.5). Gaps are scaled too: a safe upper bound
+ * (the rendered gap is a fixed 6dp). One derived value feeds the
+ * margin container height, the passage minHeight, and the pagination
+ * estimator, so all three agree by construction. */
+export interface MarginMarkers {
+  annotation?: boolean; bookmark?: boolean; highlight?: boolean;
+}
+export const MARGIN_MARKER_HEIGHTS = {annotation: 20, icon: 28, gap: 6};
+export function marginFloorHeight(markers: MarginMarkers,
+  fontScale: number): number {
+  const heights = [
+    ...(markers.annotation ? [MARGIN_MARKER_HEIGHTS.annotation] : []),
+    ...(markers.bookmark ? [MARGIN_MARKER_HEIGHTS.icon] : []),
+    ...(markers.highlight ? [MARGIN_MARKER_HEIGHTS.icon] : []),
+  ];
+  if (!heights.length) return 0;
+  const fs = Math.max(1, fontScale || 1); // uncapped above
+  const stack = heights.reduce((n, h) => n + h, 0)
+    + MARGIN_MARKER_HEIGHTS.gap * (heights.length - 1);
+  return Math.ceil(stack * fs);
+}
+export function lineSpacingFactor(v?: number): number {
+  return Math.min(1.3, Math.max(0.85, v ?? 1));
+}
+
 export function estimatePassageHeight(
   p: Passage, layout: ReaderLayout, sizes: TypeSizes,
-  opts: {showPinyin: boolean; showEnglish: boolean; spanCount: number; hasNote: boolean; fontFactor?: number; marginHeight?: number},
+  opts: EstimateOpts,
 ): number {
+  const ls = lineSpacingFactor(opts.lineSpacing);
   // Passage padding (6+6) comes off the text width — ignoring it was
   // an overflow path. Estimate is an UPPER bound: cutoff is gate #1.
-  const inner = (layout.columnWidth - 12 - (opts.hasNote ? 52 : 0)) / (opts.fontFactor ?? 1);
+  const inner = (layout.columnWidth - 12 - (opts.hasMargin ? 52 : 0)) / (opts.fontFactor ?? 1);
   const w = layout.innerSideBySide && p.zh && p.en
     ? (inner - 20) / 2 : inner;
-  const zhH = p.zh ? estimateLines(p.zh, sizes.zh, w) * sizes.zh * 1.65 : 0;
+  const zhH = p.zh ? estimateLines(p.zh, sizes.zh, w) * sizes.zh * 1.65 * ls : 0;
   const pyH = p.py && opts.showPinyin
-    ? estimateLines(p.py, sizes.py, w) * sizes.py * 1.45 + 4 : 0;
+    ? estimateLines(p.py, sizes.py, w) * sizes.py * 1.45 * ls + 4 : 0;
   const enH = p.en && (opts.showEnglish || !p.zh)
-    ? estimateLines(p.en, sizes.en, w) * sizes.en * 1.6 : 0;
+    ? estimateLines(p.en, sizes.en, w) * sizes.en * 1.6 * ls : 0;
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH)
     : zhH + pyH + (zhH && enH ? 8 : 0) + enH;
   // Upper-bound safety factor: never cut off (gate #1) beats fill.
   // +28 = passage padding (12) + VStack gap (16).
   // Plugin markers live in the margin, adding no height.
-  return Math.max(body * 1.16 + 28, opts.hasNote ? (opts.marginHeight ?? 68) + 16 : 0);
+  return Math.max(body * 1.16 + 28, opts.hasMargin ? (opts.marginHeight ?? 68) + 16 : 0);
 }
 
 export interface Spread<T> { columns: T[][]; firstIndex: number; }
@@ -115,7 +163,7 @@ export interface Spread<T> { columns: T[][]; firstIndex: number; }
 // reader makes that column scrollable rather than clipping it).
 export function paginate<T extends Passage>(
   passages: T[], layout: ReaderLayout, sizes: TypeSizes,
-  optsFor: (p: T) => {showPinyin: boolean; showEnglish: boolean; spanCount: number; hasNote: boolean; fontFactor?: number; marginHeight?: number},
+  optsFor: (p: T) => EstimateOpts,
 ): Spread<T>[] {
   const spreads: Spread<T>[] = [];
   let columns: T[][] = [[]];
@@ -209,18 +257,18 @@ function splitToFit<T extends Passage>(p: T, remaining: number, h: number): [T, 
 /** Split a passage taller than a whole column into continuation chunks
  * (same line ref, `#2`, `#3`…) so no page ever clips or scrolls. */
 export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
-  sizes: TypeSizes, opts: {showPinyin: boolean; showEnglish: boolean;
-  spanCount: number; hasNote: boolean; fontFactor?: number; marginHeight?: number}): T[] {
+  sizes: TypeSizes, opts: EstimateOpts): T[] {
   const h = estimatePassageHeight(p, layout, sizes, opts);
   if (h <= layout.availableHeight) return [p];
   // Margin floor alone exceeds the column (AX text, short window):
   // splitting cannot shrink it — return unsplit rather than recurse.
-  if (opts.hasNote && (opts.marginHeight ?? 68) + 16 >= layout.availableHeight) return [p];
+  if (opts.hasMargin && (opts.marginHeight ?? 68) + 16 >= layout.availableHeight) return [p];
   // Degenerate tiny height: even a 1-line-per-layer chunk cannot fit;
   // keep passage whole, reader column scrolls (never clips).
-  const minChunk = ((p.zh ? sizes.zh * 1.65 : 0) +
-    (p.py && opts.showPinyin ? sizes.py * 1.45 + 4 : 0) +
-    (p.en && (opts.showEnglish || !p.zh) ? sizes.en * 1.6 : 0)) * 1.16 + 28;
+  const ls = lineSpacingFactor(opts.lineSpacing);
+  const minChunk = ((p.zh ? sizes.zh * 1.65 * ls : 0) +
+    (p.py && opts.showPinyin ? sizes.py * 1.45 * ls + 4 : 0) +
+    (p.en && (opts.showEnglish || !p.zh) ? sizes.en * 1.6 * ls : 0)) * 1.16 + 28;
   if (layout.availableHeight < minChunk * 2) return [p];
   if ((p.zh?.length ?? 0) + (p.py?.length ?? 0) + (p.en?.length ?? 0) <= 2) return [p];
   const frac = Math.min(0.85, (layout.availableHeight / h) * 0.9);

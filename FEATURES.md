@@ -6,7 +6,7 @@ right column. Builder does not self-certify a release: an independent
 validator runs `native/scripts/validate.py` + this ledger before ship
 (see AGENTS.md / VALIDATION.md).
 
-Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified.
+Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified. Build 9 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes highlights + export + spacing/margins, margin-marker floor fix, and Highlights-panel Highlight ¶n current button.
 
 ## Core reader
 
@@ -24,8 +24,8 @@ Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/righ
 | Pinyin / English toggles, stacked vs side-by-side | done | done | book-declared settings schema; side-by-side inner columns single-wide only |
 | Themes (Neutral/Midnight/Matcha/Wada), book pref + user override | done | partial | native = token overrides on neutral, not full defineTheme palettes; light/dark via light-dark() values |
 | Progress / auto-bookmark / bookmarks | done | partial (build 7) | build 6 Bookmarks panel could not add; build 7 Bookmark ¶n add/remove current + list/go/remove; progress in detail sheet only |
-| Search in book / Contents | missing | done (build 6) | search panel (zh/py/en) jump+mark; contents panel chapters+destinations; highlights still missing |
-| Highlights (text selection) | missing | missing | annotations are passage-level; no selection highlight yet |
+| Search in book / Contents | missing | done (build 6) | search panel (zh/py/en) jump+mark; contents panel chapters+destinations incl. Highlights |
+| Highlights | missing | partial (build 9 shipped, Duo verdict pending) | passage-level (not text-selection): long-press menu toggle + Highlights-panel Highlight ¶n current button, backgroundYellow tint incl. continuations, margin marker (floor derived from real stack annotation 20/icons 28/gaps 6 at uncapped fontScale, validate.py asserts stack<=floor 1/2/3 markers × fs 1/1.25/2/3.5), rail+contents panel list/go/remove, persisted per book; text-range selection still missing; not device-verified |
 | Chapter navigation (multi-chapter) | partial (Ch.1 only) | partial | contents panel lists declared chapters; packages still present Ch.1 only |
 | Widgets / lock screen | missing | missing | spec'd, not built |
 | Anchored Popover for spans | done | partial | native uses centered Modal card, not anchored Popover |
@@ -37,7 +37,7 @@ Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/righ
 |---|---|---|---|
 | Book settings schema (toggle/segmented/slider) | done | done | Astryx Switch/SegmentedControl/Slider (build 6 slider) |
 | Vocab/practice (Three Kingdoms spans) | done | done (build 6) | rail Practice button; drill Reveal/Again/Got-it, trace-over-character pad, dictionary list w/ typographic definitions; stroke-order animation missing |
-| Annotations (Alice) | done | done (build 6) | Citation margin markers + panel (quoted passage, destructive delete right, Go highlights passage); export missing |
+| Annotations (Alice) | done | partial (build 9 shipped, Duo verdict pending) | Citation margin markers + panel (quoted passage, destructive delete right, Go marks passage); markdown export of highlights+annotations+bookmarks via Astryx host share (RN Share sheet incl. Copy; no direct clipboard button — no clipboard module in app); creation still annotations-plugin-gated |
 | Entity index (Alice) | done | done (build 6) | entities moved into alice/views/entity-index.json package data; inline underlined entities → popover; Entity index panel w/ passage counts |
 | Pinyin layer (sanguo, machine-generated Ch.1) | done | done | views fetched at install (build 6); Ch.1 only, polyphone errors possible |
 | English layer (sanguo Ch.1, 31/31) | done | done | views fetched at install (build 6); no English past Ch.1 |
@@ -72,8 +72,15 @@ Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/righ
 - Build 8 (shipped to TestFlight 2026-12-23; validator GO round 2;
   Duo verdict pending): safe-area background paint, centered measure,
   glass auto-height rail, fill calibration.
-- Remaining, in priority order: highlights + annotation export;
-  spacing/margins; chapter picker + multi-chapter sanguo; anchored
+- Build 9 (shipped to TestFlight 2026-12-23; validator GO;
+  Duo verdict pending): passage highlights + markdown export
+  (share sheet) + line-spacing (85–130%) / margins (12–40pt) sliders
+  re-paginating; margin-marker floor derived from real stack
+  (20/28/6, uncapped fontScale) feeding container + minHeight +
+  estimator; Highlights-panel Highlight current button; validate.py
+  extremes (spacing×margins×margin-marker overflow=0) + export unit
+  checks; build bumped to 9 in app.json + package.json.
+- Remaining, in priority order: text-selection highlights; chapter picker + multi-chapter sanguo; anchored
   Popover; full native themes; dictionary lookup; user catalogs;
   EPUB unzip; widgets; HTML SDK; agent lane; sync/stats/TTS.
 
@@ -89,10 +96,10 @@ note apps + read-aloud.
 | Gap vs benchmark | Priority | Status |
 |---|---|---|
 | TOC / search / bookmarks / progress bar | P0 | done build 6 |
-| Font selector, themes, text size | P0 | done/partial build 6 (spacing/margins/brightness missing) |
-| Highlights + notes export (markdown) | P1 | missing — next |
+| Font selector, themes, text size | P0 | done/partial build 6; spacing/margins shipped build 9, Duo verdict pending (brightness missing) |
+| Highlights + notes export (markdown) | P1 | partial, build 9 shipped, Duo verdict pending (passage-level; share sheet, no direct clipboard) |
 | Dictionary lookup beyond book spans | P1 | partial (book vocab/entities only) |
-| Line spacing / margins / justification | P1 | missing |
+| Line spacing / margins / justification | P1 | partial, build 9 shipped, Duo verdict pending (spacing+margins sliders; justification missing) |
 | Reading stats/goals, time-left | P2 | missing |
 | Sync progress/notes across devices | P2 | missing (on-device only by design; needs user-owned store) |
 | Read-aloud / TTS, audiobook pairing | P2 | missing |
