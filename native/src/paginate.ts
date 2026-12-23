@@ -176,13 +176,17 @@ export function paginate<T extends Passage>(
   expanded.forEach(p => { const base = lineRef(p.id);
     const n = (seen[base] = (seen[base] ?? 0) + 1);
     p.id = n === 1 ? base : `${base}#${n}`; });
-  const queue = [...expanded];
+  // Index pointer + one pending fill-split tail, not shift/unshift:
+  // a 120-chapter book expands to ~5000 chunks and shift() is O(n^2).
+  let queueAt = 0;
+  let pending: T | null = null;
   const advanceColumn = (first: T, h: number, orig: number) => {
     if (columns.length < layout.columns) { columns.push([first]); used = h; }
     else { spreads.push({columns, firstIndex}); columns = [[first]]; used = h; firstIndex = orig; }
   };
-  while (queue.length) {
-    const p = queue.shift()!;
+  while (pending || queueAt < expanded.length) {
+    const p: T = pending ?? expanded[queueAt++];
+    pending = null;
     if (!p.id.includes('#')) origIndex++;
     const h = estimatePassageHeight(p, layout, sizes, optsFor(p));
     const col = columns[columns.length - 1];
@@ -191,11 +195,11 @@ export function paginate<T extends Passage>(
       // Fill-split (epub-like): if a meaningful strip remains, flow the
       // head of this passage into it instead of leaving a blank band —
       // this is what keeps 24pt pages from underfilling.
-      const head = remaining > layout.availableHeight * 0.26
+      const head: [T, T] | null = remaining > layout.availableHeight * 0.26
         ? splitToFit(p, remaining, h) : null;
       if (head && estimatePassageHeight(head[0], layout, sizes, optsFor(head[0])) <= remaining) {
         col.push(head[0]);
-        queue.unshift(head[1]);
+        pending = head[1];
         // Next item starts a fresh column/spread.
         if (columns.length < layout.columns) { columns.push([]); used = 0; }
         else { spreads.push({columns, firstIndex}); columns = [[]]; used = 0; firstIndex = origIndex; }
@@ -215,6 +219,74 @@ export function paginate<T extends Passage>(
   }));
   if (columns.some(c => c.length > 0)) spreads.push({columns, firstIndex});
   return spreads.length ? spreads : [{columns: [[]], firstIndex: 0}];
+}
+
+/** Chapter starts from the package's declared chapter passage counts
+ * (meta.json chapters[].passages, in reading order): chapter i starts
+ * at the cumulative count of the chapters before it. Contents jumps
+ * and the header's current-chapter title both derive from this, so a
+ * 120-chapter package needs no per-chapter code. */
+export function chapterStarts(
+  chapters: {passages: number}[] | undefined,
+): number[] {
+  const starts: number[] = [];
+  let at = 0;
+  for (const c of chapters ?? []) { starts.push(at); at += c.passages; }
+  return starts;
+}
+/** Index of the chapter containing a passage index (-1: no chapters). */
+export function chapterIndexAt(starts: number[], passageIndex: number): number {
+  let idx = -1;
+  for (let i = 0; i < starts.length; i++) {
+    if (starts[i] <= passageIndex) idx = i; else break;
+  }
+  return idx;
+}
+
+/** Human reference for a passage index. Multi-chapter books qualify
+ * by chapter — Ch.90 ¶3, the passage's number within its chapter —
+ * because a bare ¶n repeats/ambiguates across 120 chapters (and the
+ * package's raw p-numbers are EPUB artifacts, not chapter-local).
+ * Single-chapter books keep the plain ¶n. */
+export function chapterRef(passageIndex: number, starts: number[]): string {
+  const ci = chapterIndexAt(starts, passageIndex);
+  if (starts.length > 1 && ci >= 0)
+    return `Ch.${ci + 1} ¶${passageIndex - starts[ci] + 1}`;
+  return `¶${passageIndex + 1}`;
+}
+
+export interface AnchoredPopover {
+  left: number; width: number; maxHeight: number;
+  placement: 'above' | 'below';
+  top?: number; bottom?: number;
+}
+/** Anchor a span card to its tap point (build 10). Astryx RN Popover
+ * wraps its trigger in a View around a button control — it cannot
+ * nest inside the reader's inline Text flow without breaking line
+ * breaking/pagination — so the span surface is a Modal card placed
+ * adjacent to the tap: below it when there is room, above otherwise,
+ * clamped inside the window, phi-capped width from readerLayout.
+ * `bottom` (not top) anchors the above form so the card's lower edge
+ * stays next to the tap whatever its content height. */
+export function anchoredPopoverLayout(
+  tap: {x: number; y: number},
+  win: {width: number; height: number},
+  cardWidth: number,
+): AnchoredPopover {
+  const margin = 12;
+  const width = Math.max(160, Math.min(cardWidth, win.width - margin * 2));
+  const left = Math.min(
+    Math.max(margin, tap.x - width / 2),
+    Math.max(margin, win.width - width - margin));
+  const belowSpace = win.height - tap.y - margin - 12;
+  const aboveSpace = tap.y - margin - 12;
+  const placement = belowSpace >= 260 || belowSpace >= aboveSpace
+    ? 'below' : 'above';
+  const space = placement === 'below' ? belowSpace : aboveSpace;
+  const maxHeight = Math.max(160, Math.min(win.height * 0.82, space));
+  return placement === 'below'
+    ? {left, width, maxHeight, placement, top: tap.y + 12}
+    : {left, width, maxHeight, placement, bottom: win.height - tap.y + 12};
 }
 
 /** Stable reference for a passage, independent of variable pagination:

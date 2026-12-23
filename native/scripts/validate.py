@@ -20,13 +20,16 @@ app = open(os.path.join(NATIVE, 'src/App.tsx')).read()
 check('no BUNDLED import', 'BUNDLED' not in app and 'bundled' not in app.split('install-only')[0][-200:])
 
 # 2. Astryx usage
-for comp in ['Grid', 'Layout', 'Slider', 'Switch', 'SegmentedControl', 'BottomSheet', 'Card', 'Badge', 'AppHeader', 'EmptyState', 'Citation', 'IconButton', 'ProgressBar', 'Selector']:
+for comp in ['Grid', 'Layout', 'Slider', 'Switch', 'SegmentedControl', 'BottomSheet', 'Card', 'Badge', 'AppHeader', 'EmptyState', 'Citation', 'IconButton', 'ProgressBar', 'Selector', 'List', 'ListItem']:
     check(f'Astryx {comp} used', bool(re.search(rf'\b{comp}\b', app)))
 
-# 3. No hardcoded colors outside theme defs (THEMES block + scrim)
-body = re.sub(r"const THEMES.*?^};", "", app, flags=re.S | re.M)
-hexes = [h for h in re.findall(r"#[0-9a-fA-F]{6}\b", body)]
-check('no hardcoded hex colors outside themes', not hexes, str(hexes))
+# 3. No hardcoded colors outside theme defs (src/themes.ts palettes)
+hexes = [h for h in re.findall(r"#[0-9a-fA-F]{6}\b", app)]
+check('no hardcoded hex colors in App.tsx', not hexes, str(hexes))
+themes_src = open(os.path.join(NATIVE, 'src/themes.ts')).read()
+check('full theme palettes via withTokenOverrides (RN defineTheme equiv)',
+      'THEME_PALETTES' in themes_src and 'withTokenOverrides(neutralTheme' in themes_src
+      and "from './themes'" in app)
 
 # 4. Plugin package data
 for slug, view in [('alice', 'entity-index'), ('sanguo', 'pinyin-layer'),
@@ -63,7 +66,7 @@ check('AppHeader inline (not absolute overlay)', 'placement="inline"' in app)
 check('reader measured safe dims', 'onLayout={e => setDims' in app and 'readerLayout(width, height' in app)
 check('rail inset reserved in layout', 'railInset: 76' in app)
 check('no raw passage ID in chrome', 'currentRef,' not in app.split('subtitle=')[1][:200]
-      and 'humanRef(currentRef)' in app)
+      and 'displayRef(currentRef)' in app)
 check('no raw ID badges', not re.search(r'Badge label=\{(pid|ref|p\.id)\}', app))
 check('footer does not duplicate header', app.count('chapterTitle,') == 1)
 check('no stray Up to date notice', 'Up to date' not in app)
@@ -73,7 +76,7 @@ check('library minimalist: add slot, no Remove/progress/subtitle on page',
 check('catalog excludes installed', 'available = catalog.filter' in app)
 check('install button fixed width, text flexes', 'width: 112' in app and 'minWidth: 0' in app)
 check('book corner ... menu', 'moreHorizontal' in app and 'bookMenu' in app)
-check('bookmark add current', 'Bookmark ${humanRef(currentRef)}' in app)
+check('bookmark add current', 'Bookmark ${displayRef(currentRef)}' in app)
 check('render chunk as-is (no aug re-merge)', 'aug[lineRef(raw.id)]' not in app)
 check('dynamic type in estimator', 'fontScale' in app)
 check('margin floor split guard', 'Margin floor alone exceeds' in open(os.path.join(NATIVE,'src/paginate.ts')).read())
@@ -123,7 +126,7 @@ check('margin floor derived, uncapped, one value x3 uses',
       and 'styles.marginWidgets, {height: marginHeightFor(ref)}' in app
       and '48 * Math.min(3.5' not in app and '40 * fontScale' not in app)
 check('highlight current button in highlights panel',
-      'Highlight ${humanRef(currentRef)}' in app
+      'Highlight ${displayRef(currentRef)}' in app
       and 'toggleHighlight(currentRef)' in app)
 _appjson = json.load(open(os.path.join(NATIVE, 'app.json')))
 _pkgjson = json.load(open(os.path.join(NATIVE, 'package.json')))
@@ -131,45 +134,115 @@ check('build numbers agree (app.json = package.json)',
       _appjson['expo']['ios']['buildNumber'] == str(_pkgjson['astryx']['shell']['build']),
       f"{_appjson['expo']['ios']['buildNumber']} vs {_pkgjson['astryx']['shell']['build']}")
 
-# 4d. WCAG contrast, every theme x light/dark (settings-sheet screenshot:
-# translucent sheet + low-contrast demo/badge/labels). Token pairs must
-# pass 4.5:1 for text; sheets must be opaque + capped, no opacity text.
+# 4d. WCAG contrast, every theme x light/dark (build 10 full palettes
+# in src/themes.ts). Every text/icon token on every background token
+# (incl. highlight yellow: span marks + secondary text sit on it),
+# onAccent on accent, onError on error — all >= 4.5:1, alpha
+# composited. Sheets opaque + capped, no opacity-dimmed text.
 check('sheets capped not hug', 'height="hug"' not in app and app.count('height="capped"') >= 3)
 check('sheet opaque surface', app.count('backgroundColor: tokens.color.backgroundSurface') >= 3)
 check('no opacity-dimmed reader text', 'opacity: 0.68' not in app)
-def _lum(h):
-    h = h.lstrip('#')[:6]
-    rgb = [int(h[i:i+2], 16) / 255 for i in (0, 2, 4)]
-    rgb = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
-    return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2]
-def _cr(a, b):
-    x, y = _lum(a), _lum(b)
+def _rgba(h):
+    h = h.lstrip('#')
+    if len(h) == 6: h += 'ff'
+    return [int(h[i:i+2], 16) / 255 for i in (0, 2, 4)] + [int(h[6:8], 16) / 255]
+def _lum(rgb):
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in rgb]
+    return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]
+def _cr(fg, bg, under='#ffffff'):
+    f, b, u = _rgba(fg), _rgba(bg), _rgba(under)
+    bgc = [b[i] * b[3] + u[i] * (1 - b[3]) for i in range(3)]
+    comp = [f[i] * f[3] + bgc[i] * (1 - f[3]) for i in range(3)]
+    x, y = _lum(comp), _lum(bgc)
     return (max(x, y) + .05) / (min(x, y) + .05)
-# Neutral base tokens (Astryx neutralTheme light/dark) + our overrides
-_base = {'light': dict(body='#f1f1f1', surface='#ffffff', primary='#000000',
-                       secondary='#474747', accent='#1b1b1b'),
-         'dark': dict(body='#1b1b1b', surface='#262626', primary='#ffffff',
-                      secondary='#9e9e9e', accent='#f1f1f1')}
-_themes = {'neutral': {}}
-for _name, _body in re.findall(r"'(cindy-midnight|cindy-matcha|wada-garden)': \{([^}]*)\}", app):
-    _themes[_name] = {k: (lo, hi) for k, lo, hi in re.findall(
-        r"'--color-(background-body|accent)': 'light-dark\((#[0-9a-fA-F]+),(#[0-9a-fA-F]+)\)'", _body)}
-for _tname, _over in _themes.items():
+_FG = ['textPrimary', 'textSecondary', 'textAccent', 'accent',
+       'iconPrimary', 'iconSecondary', 'iconAccent', 'error',
+       'textError', 'textInfo', 'textSuccess', 'textWarning',
+       'iconError', 'iconInfo', 'iconSuccess', 'iconWarning']
+# Every token a used Astryx surface can paint with (Badge on-colors,
+# disabled, overlays, semantic text/icon/borders, inverted/gray) must
+# be overridden per palette, not inherited from neutral base.
+_USED_TOKENS = _FG + ['accentMuted', 'backgroundGray', 'backgroundInverted',
+       'border', 'borderControl', 'borderEmphasized', 'borderError',
+       'borderInfo', 'borderSuccess', 'borderWarning', 'iconDisabled',
+       'info', 'neutral', 'onAccent', 'onDark', 'onError', 'onInfo',
+       'onLight', 'onSuccess', 'onWarning', 'overlay', 'overlayHover',
+       'overlayPressed', 'success', 'textDisabled', 'tintHover',
+       'track', 'warning']
+_BG = ['backgroundBody', 'backgroundSurface', 'backgroundCard',
+       'backgroundPopover', 'backgroundMuted', 'backgroundYellow']
+for _slug in ['neutral', 'cindy-midnight', 'cindy-matcha', 'wada-garden']:
+    _at = themes_src.index(f"'{_slug}':") if _slug != 'neutral' \
+        else themes_src.index('neutral: {')
+    _chunk = themes_src[_at:_at + 8000]
     for _mode in ('light', 'dark'):
-        t = dict(_base[_mode])
-        for _k, _v in _over.items():
-            t['body' if _k == 'background-body' else 'accent'] = _v[0] if _mode == 'light' else _v[1]
-        for _fg, _bg in [('primary','body'),('secondary','body'),('primary','surface'),
-                         ('secondary','surface'),('accent','body'),('accent','surface')]:
-            r = _cr(t[_fg], t[_bg])
-            check(f'contrast {_tname}-{_mode} {_fg}/{_bg} >=4.5', r >= 4.5, f'{r:.2f}')
+        _m = re.search(_mode + r": \{(.*?)\n    \}", _chunk, re.S)
+        _t = dict(re.findall(r"(\w+): '(#[0-9a-fA-F]+)'", _m.group(1))) if _m else {}
+        check(f'palette {_slug}-{_mode} complete (used tokens overridden)',
+              len(_t) >= 50 and all(k in _t for k in _USED_TOKENS + _BG),
+              f"{len(_t)} tokens, missing {[k for k in _USED_TOKENS + _BG if k not in _t]}")
+        _pairs = [( _cr(_t[fg], _t[bg]), fg, bg) for fg in _FG for bg in _BG
+                  if fg in _t and bg in _t]
+        _pairs += [(_cr(_t['onAccent'], _t['accent']), 'onAccent', 'accent'),
+                   (_cr(_t['onError'], _t['error']), 'onError', 'error')]
+        # Badge pairs (Badge.styles: neutral/info/success/warning/
+        # error fills with their on-colors; neutral is an alpha tint
+        # over the card/surface/body it sits on).
+        _pairs += [(_cr(_t['onInfo'], _t['info']), 'onInfo', 'info'),
+                   (_cr(_t['onSuccess'], _t['success']), 'onSuccess', 'success'),
+                   (_cr(_t['onWarning'], _t['warning']), 'onWarning', 'warning')]
+        for _under in ('backgroundSurface', 'backgroundCard', 'backgroundBody'):
+            _pairs.append((_cr(_t['textPrimary'], _t['neutral'], _t[_under]),
+                           'badge-neutral', _under))
+        # Selected-row pair (Item selected = accentMuted fill, label
+        # textPrimary + description textSecondary; highlighted/pressed
+        # = overlayHover/overlayPressed), composited over the sheet
+        # surface and the body. Neutral-dark opaque accentMuted put
+        # secondary at 3.91:1 — the build-10 validator NO-GO.
+        for _fill in ('accentMuted', 'overlayHover', 'overlayPressed'):
+            for _under in ('backgroundSurface', 'backgroundBody'):
+                for _fg in ('textPrimary', 'textSecondary'):
+                    _pairs.append((_cr(_t[_fg], _t[_fill], _t[_under]),
+                                   f'selected-{_fg}', f'{_fill}/{_under}'))
+        _worst = min(_pairs) if _pairs else (0, '?', '?')
+        check(f'contrast {_slug}-{_mode} all pairs >=4.5',
+              _worst[0] >= 4.5,
+              f'worst {_worst[1]}/{_worst[2]} {_worst[0]:.2f} of {len(_pairs)} pairs')
 
-# Highlight tint: textPrimary on backgroundYellow (neutral values;
-# our theme overrides touch only body/accent, so yellow is constant)
-for _mode, _fg, _bg in [('light', '#000000', '#fae19e'),
-                        ('dark', '#ffffff', '#453a1c')]:
-    r = _cr(_fg, _bg)
-    check(f'contrast highlight-{_mode} primary/backgroundYellow >=4.5', r >= 4.5, f'{r:.2f}')
+# 4g. Build-10: chapter picker / multi-chapter sanguo / anchored spans.
+_smeta = json.load(open(os.path.join(ROOT, 'sanguo/meta.json')))
+_spas = json.load(open(os.path.join(ROOT, 'sanguo/passages.json')))['passages']
+_sch = _smeta.get('chapters', [])
+check('sanguo declares all 120 chapters, counts sum to passages',
+      len(_sch) == 120 and sum(c['passages'] for c in _sch) == len(_spas)
+      and _smeta.get('passageCount') == len(_spas),
+      f"{len(_sch)} chapters, {sum(c['passages'] for c in _sch)} vs {len(_spas)}")
+check('sanguo pinyin/english labeled Ch.1 only',
+      _sch[0].get('note') == 'Pinyin + English'
+      and all('note' not in c for c in _sch[1:])
+      and 'pinyin + English Ch. 1' in _smeta.get('subtitle', '')
+      and 'Chapter 1 only' in _smeta['source']['note'])
+check('chapter jump uses cumulative starts (not ch1-only stub)',
+      'chapterStarts(chapters)' in app and 'goToPassage(starts[i])' in app
+      and 'i === 0 ? 0 : anchorRef.current' not in app
+      and 'chapterIndexAt(starts, currentIndex)' in app
+      and 'isSelected={i === currentChapter}' in app)
+check('chapter-qualified refs in header/panels/export (multi-chapter)',
+      'chapterRef(i, starts)' in app and 'displayRef(currentRef)' in app
+      and app.count('displayRef(') >= 10
+      and 'chapters: book.meta.chapters' in app
+      and 'chapterRef(i, starts)' in open(os.path.join(NATIVE, 'src/export.ts')).read()
+      and 'Ch.${ci + 1} ¶' in pag)
+check('search truncation counted, not silent',
+      'searchMatches' in app
+      and 'Showing ${searchResults.length} of ${searchMatches.length} results' in app)
+check('contents scrolls to current chapter on open',
+      'panelScrollRef' in app and 'scrollContentsToCurrent' in app
+      and 'panelScrollRef.current?.scrollTo' in app)
+check('span card anchored to tap (Popover cannot nest in Text)',
+      'anchoredPopoverLayout(spanAt, window' in app
+      and 'nativeEvent.pageX' in app and 'openSpan(mark, e)' in app
+      and "alignSelf: 'center'" not in app.split('Span card anchored')[1][:900])
 
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
@@ -183,7 +256,7 @@ with tempfile.TemporaryDirectory() as td:
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
     if r.returncode == 0:
         script = r'''
-const {paginate, readerLayout, typeSizes, estimatePassageHeight, marginFloorHeight} = require(process.argv[1] + '/paginate.js');
+const {paginate, readerLayout, typeSizes, estimatePassageHeight, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout} = require(process.argv[1] + '/paginate.js');
 const fs = require('fs');
 const books = {};
 for (const slug of ['alice','three-kingdoms','sanguo']) {
@@ -241,10 +314,10 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
       }
       if (label==='unfolded' && ts===17)
         console.log('INFO', slug, 'unfolded spreads', spreads.length, 'cols/spread', spreads[0].columns.length,
-          'passages/spread', spreads.map(s=>s.columns.flat().length).join(','));
+          'passages/spread', spreads.slice(0,40).map(s=>s.columns.flat().length).join(',') + (spreads.length>40?'…':''));
       if (label==='folded' && ts===17)
         console.log('INFO', slug, 'folded pages', spreads.length,
-          'passages/page', spreads.map(s=>s.columns.flat().length).join(','));
+          'passages/page', spreads.slice(0,40).map(s=>s.columns.flat().length).join(',') + (spreads.length>40?'…':''));
     }
   }
 }
@@ -256,7 +329,7 @@ if (!(n(24) > n(14))) { console.log('FAIL text-size reflow', n(14), n(24)); fail
 // Boundary regression: AX margin floor near availableHeight must not crash
 try {
   const l2 = {...readerLayout(393,309,'',{railInset:76,headerHeight:64,footerHeight:30}), availableHeight:193};
-  const sp2 = paginate(books['sanguo'], l2, typeSizes(30),
+  const sp2 = paginate(books['sanguo'].slice(0, 31), l2, typeSizes(30),
     () => ({showPinyin:true,showEnglish:true,spanCount:0,hasMargin:true,marginHeight:174}));
   if (sp2.length > 200) { console.log('FAIL split boundary chunk explosion', sp2.length); fail++; }
 } catch (e) { console.log('FAIL split boundary crash', e.message); fail++; }
@@ -321,6 +394,53 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
       marginFloorHeight({bookmark:true,highlight:true},fs),
       marginFloorHeight({annotation:true,bookmark:true,highlight:true},fs)].join('/')).join(' '));
 }
+// Chapter picker math (build 10): cumulative starts from declared
+// counts, current-chapter lookup, sanguo's real 120-chapter meta.
+{
+  const meta = JSON.parse(fs.readFileSync(process.argv[2] + '/sanguo/meta.json'));
+  const starts = chapterStarts(meta.chapters);
+  if (!(starts.length === 120 && starts[0] === 0 && starts[1] === 31 &&
+        starts[119] + meta.chapters[119].passages === 3694)) {
+    console.log('FAIL chapter starts', starts.length, starts[1], starts[119]); fail++; }
+  const cases = [[0,0],[30,0],[31,1],[starts[89],89],[starts[89]-1,88],[3693,119]];
+  for (const [idx, want] of cases)
+    if (chapterIndexAt(starts, idx) !== want) {
+      console.log('FAIL chapterIndexAt', idx, chapterIndexAt(starts, idx), want); fail++; }
+  if (!(chapterStarts(undefined).length === 0 && chapterIndexAt([], 5) === -1)) {
+    console.log('FAIL chapter empty'); fail++; }
+  console.log('INFO sanguo chapters', starts.length, 'ch90 start', starts[89],
+    'ch120 start', starts[119]);
+  // Chapter-qualified refs: chapter-local ¶n, plain ¶n single-chapter
+  const refs = [[0,'Ch.1 ¶1'],[30,'Ch.1 ¶31'],[31,'Ch.2 ¶1'],
+    [starts[89]+2,'Ch.90 ¶3'],[3693,'Ch.120 ¶' + (3693-starts[119]+1)]];
+  for (const [idx, want] of refs)
+    if (chapterRef(idx, starts) !== want) {
+      console.log('FAIL chapterRef', idx, chapterRef(idx, starts), want); fail++; }
+  if (!(chapterRef(4, [0]) === '¶5' && chapterRef(4, []) === '¶5')) {
+    console.log('FAIL chapterRef single', chapterRef(4, [0])); fail++; }
+}
+// Anchored span card: below/above choice, clamping, phi width kept.
+{
+  const win = {width: 912, height: 669};
+  const below = anchoredPopoverLayout({x: 450, y: 100}, win, 380);
+  if (!(below.placement === 'below' && below.top === 112 && below.width === 380 &&
+        below.left >= 12 && below.left + below.width <= win.width - 12 &&
+        below.maxHeight <= win.height - 112)) {
+    console.log('FAIL anchor below', JSON.stringify(below)); fail++; }
+  const above = anchoredPopoverLayout({x: 450, y: 620}, win, 380);
+  if (!(above.placement === 'above' && above.bottom === win.height - 620 + 12 &&
+        above.maxHeight <= 620 - 24)) {
+    console.log('FAIL anchor above', JSON.stringify(above)); fail++; }
+  const edge = anchoredPopoverLayout({x: 905, y: 330}, win, 380);
+  if (!(edge.left + edge.width <= win.width - 12 && edge.left >= 12)) {
+    console.log('FAIL anchor clamp', JSON.stringify(edge)); fail++; }
+  const folded = anchoredPopoverLayout({x: 20, y: 800}, {width: 393, height: 852}, 243);
+  if (!(folded.left === 12 && folded.width === 243 && folded.placement === 'above')) {
+    console.log('FAIL anchor folded', JSON.stringify(folded)); fail++; }
+  console.log('INFO anchor below/above/edge/folded',
+    [below, above, edge, folded].map(a =>
+      a.placement + '@' + Math.round(a.left) + 'x' + Math.round(a.maxHeight)).join(' '));
+}
 // Markdown export: sections, reading order, human refs, no raw IDs
 {
   const {buildMarkdownExport, exportCount} = require(process.argv[1] + '/export.js');
@@ -339,6 +459,11 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
     console.log('FAIL export highlight order'); fail++; }
   if (exportCount({title:'x',passages:ps,highlights:[ps[0].id],notes:{},bookmarks:[]}) !== 1) {
     console.log('FAIL exportCount'); fail++; }
+  const multi = buildMarkdownExport({title:'Sanguo',passages:ps,
+    chapters:[{passages:2},{passages:4}],
+    highlights:[ps[3].id],notes:{},bookmarks:[ps[0].id]});
+  if (!multi.includes('### Ch.2 ¶2') || !multi.includes('### Ch.1 ¶1')) {
+    console.log('FAIL export chapter-qualified refs', multi); fail++; }
   const empty = buildMarkdownExport({title:'Alice',passages:ps,highlights:[],notes:{},bookmarks:[]});
   if (!empty.includes('No highlights')) { console.log('FAIL export empty'); fail++; }
   console.log('INFO export sample bytes', md.length);

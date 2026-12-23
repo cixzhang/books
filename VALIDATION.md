@@ -42,6 +42,17 @@ checklist; record pass/fail + evidence per item, don't wave through.
       stack visible at Dynamic Type up to AX (validate.py asserts
       stack<=floor 1/2/3 markers × fontScale 1/1.25/2/3.5); Highlights
       panel Highlight ¶n current toggles without long-press
+- [ ] Build-10 candidate: contents chapter picker jumps to chapter
+      starts (sanguo Ch.1/2/90/120), header chapter follows, resume
+      after jump; pinyin/English labeled Ch.1 only; span card anchors
+      above/below the tap and clamps at edges (folded + unfolded);
+      all 4 themes × light/dark on library/reader/settings/span card
+      (validate.py automated for palette completeness over used
+      tokens + 116 contrast pairs/mode incl. selected-row/Badge,
+      chapter math + Ch.N ¶n refs, anchor geometry, full-book
+      pagination); contents opens scrolled to current chapter
+      (Ch.90/120), search shows Showing-30-of-N count, header/
+      panels/export refs chapter-qualified on sanguo
 - [ ] Highlights/export/spacing (post-build-8): long-press toggle on/off,
       tint+margin marker in all themes × light/dark, panel go/remove,
       export share sheet markdown (¶ refs, no raw IDs), line-spacing

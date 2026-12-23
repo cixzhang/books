@@ -17,7 +17,11 @@ export interface BookMeta {
   slug: string; title: string; subtitle?: string; author?: string;
   kind: string; enhanced?: boolean; languagePair?: string[];
   theme?: string; demoText?: string; version?: number;
-  chapters?: { id: string; title: string; passages: number }[];
+  /** Declared chapters in reading order; `passages` is the chapter's
+   * passage count (starts are cumulative). `note` labels layer
+   * coverage that applies to this chapter only (e.g. sanguo Ch. 1
+   * pinyin + English) so contents never implies it book-wide. */
+  chapters?: { id: string; title: string; passages: number; note?: string }[];
   settings?: SettingDef[]; plugins?: PluginDef[];
 }
 export interface Passage { id: string; zh?: string; py?: string; en?: string; }

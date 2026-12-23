@@ -12,7 +12,7 @@
       "android": {
         "applicationId": "com.cixzhang.books"
       },
-      "build": 9,
+      "build": 10,
       "displayName": "Threadbound Books",
       "entry": "index",
       "ios": {

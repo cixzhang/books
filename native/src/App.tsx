@@ -10,44 +10,26 @@ import {
   FlatList, Image, Modal, Pressable, ScrollView, StyleSheet,
   Text as RNText, TextInput, View, useWindowDimensions,
 } from 'react-native';
+import type {GestureResponderEvent, ScrollViewInstance} from 'react-native';
 import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
   Center, Citation, Divider, EmptyState, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
-  LayoutContent, ProgressBar, SegmentedControl, SegmentedControlItem,
+  LayoutContent, List, ListItem, ProgressBar, SegmentedControl, SegmentedControlItem,
   SafeAreaView, Selector, Slider, Switch, Text, VStack, HStack, useHostServices,
-  neutralTheme, tokenOverridesFromCssVariables, withTokenOverrides, useAstryx,
+  useAstryx,
 } from '@astryxdesign/react-native';
-import type {ThemeDefinition} from '@astryxdesign/react-native';
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
   DEFAULT_CATALOG, checkUpdate, fetchCatalog, fetchPackage, getJSON, key,
   loadInstalled, saveInstalled, setJSON, type CatalogEntry,
 } from './store';
 import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
-import {humanRef, lineRef, lineSpacingFactor, marginFloorHeight, paginate, readerLayout, typeSizes} from './paginate';
+import {
+  anchoredPopoverLayout, chapterIndexAt, chapterRef, chapterStarts, humanRef, lineRef,
+  lineSpacingFactor, marginFloorHeight, paginate, readerLayout, typeSizes,
+} from './paginate';
 import {buildMarkdownExport, exportCount} from './export';
-
-const THEMES: Record<string, Record<string, string>> = {
-  'cindy-midnight': {'--color-background-body': 'light-dark(#faf6ee,#171410)',
-    '--color-accent': 'light-dark(#7d6234,#c9a86a)'},
-  'cindy-matcha': {'--color-background-body': 'light-dark(#f6f8f1,#141a12)',
-    '--color-accent': 'light-dark(#526e42,#9db98a)'},
-  'wada-garden': {'--color-accent': 'light-dark(#9b5a6b,#c48a99)'},
-};
-export const THEME_OPTIONS = [
-  {slug: 'auto', label: 'Auto'},
-  {slug: 'neutral', label: 'Neutral'},
-  {slug: 'cindy-midnight', label: 'Midnight'},
-  {slug: 'cindy-matcha', label: 'Matcha'},
-  {slug: 'wada-garden', label: 'Wada'},
-] as const;
-function themeFor(slug?: string): ThemeDefinition {
-  const t = slug ? THEMES[slug] : undefined;
-  if (!t) return neutralTheme;
-  return {...withTokenOverrides(neutralTheme, {
-    light: tokenOverridesFromCssVariables(t, 'light'),
-    dark: tokenOverridesFromCssVariables(t, 'dark')}), name: slug ?? 'neutral'};
-}
+import {THEME_OPTIONS, themeFor} from './themes';
 const FONTS = [
   {value: 'system', label: 'System'},
   {value: 'serif', label: 'Serif'},
@@ -297,7 +279,18 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const height = dims.height;
   const [settings, setSettings] = useState<SettingsValues>(defaultSettings(book.meta));
   const [panel, setPanel] = useState<Panel>('none');
-  const [span, setSpan] = useState<Span | null>(null);
+  // Span card anchored to its tap point (window coords from the press
+  // event). Astryx RN Popover wraps a button trigger in a View — it
+  // cannot nest inside inline Text flow — so this is the anchored
+  // Modal form (paginate.ts anchoredPopoverLayout), not centered.
+  const [spanAt, setSpanAt] = useState<
+    {span: Span; x: number; y: number} | null>(null);
+  const span = spanAt?.span ?? null;
+  const openSpan = (sp: Span, e?: GestureResponderEvent) => setSpanAt({
+    span: sp,
+    x: e?.nativeEvent.pageX ?? window.width / 2,
+    y: e?.nativeEvent.pageY ?? window.height / 2,
+  });
   const [practice, setPractice] = useState<string[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [bookmarks, setBookmarks] = useState<string[]>([]);
@@ -397,22 +390,62 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const listRef = useRef<FlatList>(null);
   const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${textSize}-${fontScale}-${rawFontScale}-${lineSpacing}-${marginWidth}-${settings.font}-${settings.showPinyin}-${settings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}`;
   const goToPassage = useCallback((passageIndex: number) => {
-    passageIndex = Math.max(0, passageIndex); // stale ref after update
+    passageIndex = Math.min(Math.max(0, passageIndex),
+      Math.max(0, merged.length - 1)); // stale ref after update
     anchorRef.current = passageIndex;
     const ref = merged[passageIndex]?.id ?? '';
     setCurrentRef(ref);
-    setPercent(Math.min(100, Math.round(passageIndex / Math.max(1, merged.length) * 100)));
+    const pct = Math.min(100, Math.round(passageIndex / Math.max(1, merged.length) * 100));
+    setPercent(pct);
+    // Persist on jump too (chapter/search/bookmark), not only on
+    // swipe: closing right after a chapter jump must resume there.
+    void setJSON(key.progress(book.meta.slug),
+      {percent: pct, ref, updatedAt: Date.now()});
     const idx = spreads.findIndex(sp => sp.firstIndex > passageIndex);
     const target = idx === -1 ? spreads.length : idx;
     listRef.current?.scrollToIndex(
       {index: Math.min(target, spreads.length), animated: false});
-  }, [spreads, merged]);
+  }, [spreads, merged, book.meta.slug]);
   useEffect(() => {
     const t = setTimeout(() => goToPassage(anchorRef.current), 50);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spreadKey]);
-  const chapterTitle = book.meta.chapters?.[0]?.title ?? '';
+  // Chapters from the package's declared passage counts: starts are
+  // cumulative, current chapter follows the current passage.
+  const chapters = book.meta.chapters ?? [];
+  const starts = useMemo(() => chapterStarts(chapters),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [book]);
+  const currentIndex = Math.max(0,
+    merged.findIndex(p => p.id === currentRef));
+  const currentChapter = chapterIndexAt(starts, currentIndex);
+  const chapterTitle = chapters[currentChapter]?.title ?? '';
+  // Human ref for chrome/panels: Ch.N ¶n (chapter-local) on
+  // multi-chapter books, plain ¶n otherwise; a stale ref whose
+  // passage vanished in an update falls back to its bare ¶n.
+  const displayRef = (ref: string) => {
+    const i = merged.findIndex(p => p.id === ref);
+    return i >= 0 ? chapterRef(i, starts) : humanRef(ref);
+  };
+  // Contents scroll-to-current: the chapter List flows inside the
+  // panel ScrollView (no ListHandle there), so measure the List's
+  // offset/height and scroll the panel to the current chapter's
+  // estimated row (rows are near-uniform; average height lands the
+  // selected row in view). Once per contents opening.
+  const panelScrollRef = useRef<ScrollViewInstance>(null);
+  const contentsScrolledFor = useRef(-1);
+  const scrollContentsToCurrent = (listY: number, listHeight: number) => {
+    if (panel !== 'contents' || chapters.length < 2 ||
+        contentsScrolledFor.current === currentChapter) return;
+    contentsScrolledFor.current = currentChapter;
+    const row = listHeight / chapters.length;
+    const y = Math.max(0, 8 + listY + currentChapter * row - row);
+    setTimeout(() => panelScrollRef.current?.scrollTo({y, animated: false}), 60);
+  };
+  useEffect(() => {
+    if (panel !== 'contents') contentsScrolledFor.current = -1;
+  }, [panel]);
   const noteNumbers = useMemo(() => {
     const out: Record<string, number> = {};
     Object.keys(notes).sort().forEach((pid, i) => { out[pid] = i + 1; });
@@ -434,7 +467,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       const mark = hit;
       parts.push(
         <RNText key={`${pid}-m${k++}`} accessibilityRole="button"
-          onPress={() => setSpan(mark)}
+          onPress={e => openSpan(mark, e)}
           style={{color: tokens.color.accent, textDecorationLine: 'underline'}}>
           {mark.text}</RNText>);
       rest = rest.slice(best + mark.text.length);
@@ -515,9 +548,10 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     {icon: 'settings', label: 'Settings', panel: 'settings' as Panel},
   ].filter((item, i, arr) => arr.findIndex(x => x.panel === item.panel) === i);
   const demoPassage = merged[0];
-  const searchResults = search.trim()
-    ? merged.filter(p => [p.zh, p.py, p.en].some(t => t?.toLowerCase().includes(search.toLowerCase()))).slice(0, 30)
+  const searchMatches = search.trim()
+    ? merged.filter(p => [p.zh, p.py, p.en].some(t => t?.toLowerCase().includes(search.toLowerCase())))
     : [];
+  const searchResults = searchMatches.slice(0, 30);
   const toggleBookmark = (ref: string) => {
     const next = bookmarks.includes(ref)
       ? bookmarks.filter(b => b !== ref) : [...bookmarks, ref];
@@ -532,7 +566,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // which includes Copy / Save to Files / notes apps). No clipboard
   // module ships in the app, so there is no separate copy button.
   const exportInput = {title: book.meta.title, author: book.meta.author,
-    passages: merged, highlights, notes, bookmarks};
+    passages: merged, highlights, notes, bookmarks,
+    chapters: book.meta.chapters};
   const exportMarks = () => {
     void share.share({title: `${book.meta.title} — highlights & notes`,
       message: buildMarkdownExport(exportInput)});
@@ -547,7 +582,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       onLayout={e => setDims(e.nativeEvent.layout)}>
       <View onLayout={e => setHeaderHeight(e.nativeEvent.layout.height)}>
         <TopBar title={book.meta.title}
-          subtitle={[chapterTitle, humanRef(currentRef), `${percent}%`]
+          subtitle={[chapterTitle, displayRef(currentRef), `${percent}%`]
             .filter(Boolean).join(' · ')}
           onBack={onBack} />
       </View>
@@ -633,12 +668,28 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         paddingBottom: 10, height: 30, justifyContent: 'center'}}>
         <ProgressBar label="Reading progress" isLabelHidden value={percent} max={100} />
       </View>
-      <Modal visible={!!span} transparent animationType="fade" onRequestClose={() => setSpan(null)}>
-        <Pressable style={styles.scrim} onPress={() => setSpan(null)}>
-          <View style={{width: layout.popoverWidth, alignSelf: 'center',
-            maxHeight: height * 0.82}}>
+      {/* Span card anchored to the tap (above/below, clamped, phi
+          width) — Astryx Popover's trigger is a View-wrapped button
+          and cannot nest in inline Text; see anchoredPopoverLayout. */}
+      <Modal visible={!!spanAt} transparent animationType="fade"
+        onRequestClose={() => setSpanAt(null)}>
+        <Pressable style={styles.scrim} onPress={() => setSpanAt(null)}>
+          {spanAt && (() => {
+            const anchor = anchoredPopoverLayout(spanAt, window,
+              layout.popoverWidth);
+            return (
+          <View onStartShouldSetResponder={() => true}
+            style={{position: 'absolute', left: anchor.left,
+              width: anchor.width, maxHeight: anchor.maxHeight,
+              ...(anchor.placement === 'below'
+                ? {top: anchor.top} : {bottom: anchor.bottom})}}>
           <Card padding={3}><ScrollView showsVerticalScrollIndicator={false}>
           <VStack gap={3}>
+            <HStack gap={2} vAlign="center">
+              <View style={{flex: 1}} />
+              <IconButton icon="close" label="Close" variant="secondary"
+                size="sm" onPress={() => setSpanAt(null)} />
+            </HStack>
             {span && <SpanDetail span={span} />}
             {plugins.has('character-practice') && span && (
               <Button label={practice.includes(span.text) ? 'Remove from practice' : 'Add to practice'}
@@ -648,13 +699,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                   setPractice(next); void setJSON(key.practice(book.meta.slug), next);
                 }} />)}
           </VStack></ScrollView></Card>
-          </View>
+          </View>); })()}
         </Pressable>
       </Modal>
 
       <BottomSheet isOpen={panel !== 'none'} label="Reader panel" height="capped"
         onOpenChange={open => { if (!open) { setPanel('none'); setMenuPassage(null); } }}>
-        <ScrollView showsVerticalScrollIndicator={false}
+        <ScrollView ref={panelScrollRef} showsVerticalScrollIndicator={false}
           style={{backgroundColor: tokens.color.backgroundSurface}}
           contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
             alignItems: 'center'}}>
@@ -662,7 +713,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         {panel === 'menu' && (
           <VStack gap={2}>
             <HStack gap={2} vAlign="center">
-              <Heading level={3}>{menuPassage ? humanRef(menuPassage) : ''}</Heading>
+              <Heading level={3}>{menuPassage ? displayRef(menuPassage) : ''}</Heading>
               <Badge label="selected" variant="info" />
             </HStack>
             <Button label={menuPassage && bookmarks.includes(menuPassage) ? 'Remove bookmark' : 'Bookmark'}
@@ -754,10 +805,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </VStack>)}
         {panel === 'contents' && (
           <VStack gap={3}><Heading level={3}>Contents</Heading>
-            {(book.meta.chapters ?? []).map((c, i) => (
-              <Button key={c.id} label={c.title} variant="secondary"
-                onPress={() => { goToPassage(i === 0 ? 0 : anchorRef.current); setPanel('none'); }} />
-            ))}
+            {/* Destinations first: with 120 chapters they would
+                otherwise sit below the whole chapter list. */}
             <Button label="Bookmarks" variant="secondary" onPress={() => setPanel('bookmarks')} />
             <Button label="Highlights" variant="secondary" onPress={() => setPanel('highlights')} />
             {plugins.has('annotations') &&
@@ -766,6 +815,28 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <Button label="Entity index" variant="secondary" onPress={() => setPanel('entities')} />}
             {plugins.has('character-practice') &&
               <Button label="Practice" variant="secondary" onPress={() => setPanel('practice')} />}
+            {chapters.length > 0 && <Divider />}
+            {/* Chapter picker: Astryx List/ListItem, jump to the
+                chapter's first passage (cumulative declared counts).
+                A chapter note labels layer coverage for that chapter
+                only (sanguo Ch. 1 pinyin + English). */}
+            <View onLayout={e => scrollContentsToCurrent(
+              e.nativeEvent.layout.y, e.nativeEvent.layout.height)}>
+            <List>
+              {chapters.map((c, i) => (
+                <ListItem key={c.id} label={c.title}
+                  description={[`${c.passages} passages`, c.note]
+                    .filter(Boolean).join(' · ')}
+                  isSelected={i === currentChapter}
+                  stateLabel={i === currentChapter ? 'Current chapter' : undefined}
+                  onPress={() => {
+                    goToPassage(starts[i]);
+                    setMenuPassage(merged[starts[i]]?.id ?? null);
+                    setPanel('none');
+                  }} />
+              ))}
+            </List>
+            </View>
           </VStack>)}
         {panel === 'search' && (
           <VStack gap={3}><Heading level={3}>Search</Heading>
@@ -773,13 +844,19 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               placeholder="Search this book" placeholderTextColor={tokens.color.textSecondary} accessibilityLabel="Search this book"
               style={[styles.input, {color: tokens.color.textPrimary, borderColor: tokens.color.border}]} />
             {!!search.trim() && searchResults.length === 0 && <EmptyState title="No results" isCompact />}
+            {searchMatches.length > 0 && (
+              <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
+                {searchMatches.length > searchResults.length
+                  ? `Showing ${searchResults.length} of ${searchMatches.length} results`
+                  : `${searchMatches.length} result${searchMatches.length === 1 ? '' : 's'}`}
+              </Text>)}
             {searchResults.map(p => (
-              <Pressable key={p.id} accessibilityLabel={humanRef(p.id)} onPress={() => {
+              <Pressable key={p.id} accessibilityLabel={displayRef(p.id)} onPress={() => {
                 goToPassage(merged.findIndex(m => m.id === p.id));
                 setMenuPassage(p.id); setPanel('none');
               }}>
                 <Card padding={3}><VStack gap={1}>
-                  <Badge label={humanRef(p.id)} variant="neutral" />
+                  <Badge label={displayRef(p.id)} variant="neutral" />
                   <Text type="body">{p.zh ?? p.en ?? ''}</Text>
                   {!!p.zh && !!p.en && <Text type="body" color="secondary">{p.en}</Text>}
                 </VStack></Card>
@@ -790,15 +867,15 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {!!currentRef && (
               <Button
                 label={bookmarks.includes(currentRef)
-                  ? `Remove bookmark ${humanRef(currentRef)}`
-                  : `Bookmark ${humanRef(currentRef)}`}
+                  ? `Remove bookmark ${displayRef(currentRef)}`
+                  : `Bookmark ${displayRef(currentRef)}`}
                 icon="bookmark" variant="secondary"
                 onPress={() => toggleBookmark(currentRef)} />)}
             {bookmarks.length === 0
               ? <EmptyState title="No bookmarks" isCompact />
               : bookmarks.map(ref => (
                 <Card key={ref} padding={3}><VStack gap={2}>
-                  <Badge label={humanRef(ref)} variant="neutral" />
+                  <Badge label={displayRef(ref)} variant="neutral" />
                   <Text type="body">{merged.find(m => m.id === ref)?.zh ??
                     merged.find(m => m.id === ref)?.en ?? ''}</Text>
                   <HStack gap={2}>
@@ -819,8 +896,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {!!currentRef && (
               <Button
                 label={highlights.includes(currentRef)
-                  ? `Remove highlight ${humanRef(currentRef)}`
-                  : `Highlight ${humanRef(currentRef)}`}
+                  ? `Remove highlight ${displayRef(currentRef)}`
+                  : `Highlight ${displayRef(currentRef)}`}
                 icon="notebookText" variant="secondary"
                 onPress={() => toggleHighlight(currentRef)} />)}
             <Button label="Export markdown" icon="share" variant="primary"
@@ -834,7 +911,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                     (merged.findIndex(m => m.id === b) + 1 || Number.MAX_SAFE_INTEGER))
                   .map(ref => (
                 <Card key={ref} padding={3}><VStack gap={2}>
-                  <Badge label={humanRef(ref)} variant="neutral" />
+                  <Badge label={displayRef(ref)} variant="neutral" />
                   <Text type="body">{merged.find(m => m.id === ref)?.zh ??
                     merged.find(m => m.id === ref)?.en ?? ''}</Text>
                   {!!merged.find(m => m.id === ref)?.zh &&
@@ -893,7 +970,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 <Card key={pid} padding={3}><VStack gap={2}>
                   <HStack gap={2} vAlign="center">
                     <Citation source={{title: 'Annotation'}} number={noteNumbers[pid]} variant="number" />
-                    <Badge label={humanRef(pid)} variant="neutral" />
+                    <Badge label={displayRef(pid)} variant="neutral" />
                   </HStack>
                   <RNText style={{fontFamily: 'Georgia', fontSize: 15, lineHeight: 22,
                     color: tokens.color.textSecondary}}>
@@ -917,7 +994,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               const count = merged.filter(pg => (pg.en ?? '').includes(ent.name)).length;
               return (
                 <Pressable key={ent.name} accessibilityLabel={ent.name}
-                  onPress={() => setSpan({passageId: '', kind: ent.kind, text: ent.name, detail: ent.detail})}>
+                  onPress={e => openSpan({passageId: '', kind: ent.kind, text: ent.name, detail: ent.detail}, e)}>
                   <Card padding={3}><VStack gap={1}>
                     <HStack gap={2} vAlign="center">
                       <Text type="body" weight="semibold">{ent.name}</Text>
@@ -1000,8 +1077,7 @@ const styles = StyleSheet.create({
   row: {flexDirection: 'row', gap: 20},
   col: {flex: 1},
   demo: {borderWidth: 1, borderRadius: 12, padding: 14, gap: 6},
-  scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)',
-    justifyContent: 'center', padding: 24},
+  scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)'},
   passage: {borderWidth: 1, borderColor: 'transparent', borderRadius: 10, padding: 6},
   marginWidgets: {position: 'absolute', right: 0, top: 0, gap: 6, alignItems: 'center', overflow: 'hidden'},
   trace: {height: 180, borderWidth: 1, borderRadius: 12, overflow: 'hidden',

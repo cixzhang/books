@@ -1,8 +1,8 @@
 // Markdown export of the reader's own marks: highlights, annotations,
 // bookmarks. Pure (no RN imports) so validate.py can compile and run
-// it. Human line refs only (¶n) — raw passage IDs never leave the app,
-// same rule as the UI (AGENTS.md #20).
-import {humanRef, lineRef} from './paginate';
+// it. Human line refs only (¶n, Ch.N ¶n multi-chapter) — raw passage
+// IDs never leave the app, same rule as the UI (AGENTS.md #20).
+import {chapterRef, chapterStarts, humanRef, lineRef} from './paginate';
 import type {Passage} from './types';
 
 export interface ExportInput {
@@ -12,6 +12,7 @@ export interface ExportInput {
   highlights: string[]; // passage refs
   notes: Record<string, string>; // passage ref -> annotation
   bookmarks: string[]; // passage refs
+  chapters?: {passages: number}[]; // declared chapters: refs become Ch.N ¶n
 }
 
 function quote(p: Passage | undefined): string {
@@ -31,9 +32,17 @@ function ordered(refs: string[], passages: Passage[]): string[] {
 
 export function buildMarkdownExport(input: ExportInput): string {
   const byRef = new Map(input.passages.map(p => [lineRef(p.id), p]));
+  const indexOf = new Map(input.passages.map((p, i) => [lineRef(p.id), i]));
+  const starts = chapterStarts(input.chapters);
+  // Multi-chapter: Ch.N ¶n (chapter-local). A ref whose passage is
+  // gone (book updated) keeps its bare ¶n — no chapter to qualify by.
+  const displayRef = (ref: string) => {
+    const i = indexOf.get(ref);
+    return i === undefined ? humanRef(ref) : chapterRef(i, starts);
+  };
   const entry = (ref: string, extra?: string) => {
     const q = quote(byRef.get(ref));
-    return [`### ${humanRef(ref)}`, q, extra].filter(Boolean).join('\n\n');
+    return [`### ${displayRef(ref)}`, q, extra].filter(Boolean).join('\n\n');
   };
   const sections: string[] = [];
   const hl = ordered(input.highlights, input.passages);

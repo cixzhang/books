@@ -6,7 +6,7 @@ right column. Builder does not self-certify a release: an independent
 validator runs `native/scripts/validate.py` + this ledger before ship
 (see AGENTS.md / VALIDATION.md).
 
-Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified. Build 9 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes highlights + export + spacing/margins, margin-marker floor fix, and Highlights-panel Highlight ¶n current button.
+Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified. Build 9 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes highlights + export + spacing/margins, margin-marker floor fix, and Highlights-panel Highlight ¶n current button. Build 10 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes chapter picker + multi-chapter sanguo, tap-anchored span card, full native theme palettes; validator NO-GO round fixed (neutral-dark selected-row contrast, chapter-qualified refs, remaining used tokens, contents scroll-to-current, search truncation count); typecheck + validate.py pass.
 
 ## Core reader
 
@@ -22,13 +22,13 @@ Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/righ
 | **Epub-like pagination, never clips** | partial (fixed passages/page) | done (build 6) | space/text-size fill, long passages split into continuations, columns never scroll; validate.py overflow=0 at 14–24pt folded/unfolded; line refs (passage IDs) not page numbers |
 | **Text size setting** | done (slider) | done (build 6) | Astryx Slider 14–24 + A−/A+, persisted per book, re-paginates; demo-text preview |
 | Pinyin / English toggles, stacked vs side-by-side | done | done | book-declared settings schema; side-by-side inner columns single-wide only |
-| Themes (Neutral/Midnight/Matcha/Wada), book pref + user override | done | partial | native = token overrides on neutral, not full defineTheme palettes; light/dark via light-dark() values |
+| Themes (Neutral/Midnight/Matcha/Wada), book pref + user override | done | done (build 10 shipped, Duo verdict pending, not device-verified) | palettes in native/src/themes.ts (50 color tokens × 4 themes × light/dark — every token the used Astryx surfaces can paint with: body/surface/card/popover/muted/highlight/gray/inverted, text/icons incl. disabled+semantic, accent, borders incl. semantic, status + on-colors, overlays; data/syntax/category tokens no used component reaches stay neutral-base) via withTokenOverrides — Astryx RN has no web defineTheme(), this is its documented equivalent; accentMuted is an alpha tint in all palettes (neutral-dark opaque #474747 put selected-row secondary text at 3.91:1, validator NO-GO; now #f1f1f11a, 4.73:1 on surface); validate.py contrast: 116 pairs/mode (text/icon incl. semantic on every background incl. highlight yellow, selected-row primary/secondary on accentMuted+hover/pressed overlays over surface/body, Badge neutral/info/success/warning/error pairs, onAccent/onError) all ≥4.5:1, worst 4.51 (Midnight-light accent/yellow) |
 | Progress / auto-bookmark / bookmarks | done | partial (build 7) | build 6 Bookmarks panel could not add; build 7 Bookmark ¶n add/remove current + list/go/remove; progress in detail sheet only |
-| Search in book / Contents | missing | done (build 6) | search panel (zh/py/en) jump+mark; contents panel chapters+destinations incl. Highlights |
+| Search in book / Contents | missing | done (build 10 shipped, Duo verdict pending) | search panel (zh/py/en) jump+mark, results capped at 30 with "Showing 30 of N results" count (never silent truncation); contents panel destinations first, then Astryx List/ListItem chapter picker (current chapter selected; panel scrolls to the current chapter on open — measured List offset + average row height, List flows in the panel ScrollView so no ListHandle; not device-verified) |
 | Highlights | missing | partial (build 9 shipped, Duo verdict pending) | passage-level (not text-selection): long-press menu toggle + Highlights-panel Highlight ¶n current button, backgroundYellow tint incl. continuations, margin marker (floor derived from real stack annotation 20/icons 28/gaps 6 at uncapped fontScale, validate.py asserts stack<=floor 1/2/3 markers × fs 1/1.25/2/3.5), rail+contents panel list/go/remove, persisted per book; text-range selection still missing; not device-verified |
-| Chapter navigation (multi-chapter) | partial (Ch.1 only) | partial | contents panel lists declared chapters; packages still present Ch.1 only |
+| Chapter navigation (multi-chapter) | partial (Ch.1 only) | done (build 10 shipped, Duo verdict pending, not device-verified) | contents jumps to chapter starts from cumulative declared passage counts (chapterStarts/chapterIndexAt, unit-checked); header shows current chapter; jump persists progress; refs are chapter-qualified Ch.N ¶n (chapter-local) in header, search/bookmarks/highlights/annotations/menu panels, bookmark/highlight buttons, and markdown export on multi-chapter books (chapterRef, unit-checked incl. Ch.90 ¶3 + multi-chapter export; single-chapter keeps ¶n, stale refs keep bare ¶n). sanguo meta v3 declares all 120 chapters already in passages.json (3694 passages, counts sum-checked; Ch.90 heading appended to last Ch.89 passage in source import, that passage starts Ch.90); subtitle + contents note label pinyin/English Ch.1 only. Alice/three-kingdoms packages still declare Ch.1 only (their passages.json has no more) |
 | Widgets / lock screen | missing | missing | spec'd, not built |
-| Anchored Popover for spans | done | partial | native uses centered Modal card, not anchored Popover |
+| Anchored Popover for spans | done | partial (build 10 shipped, Duo verdict pending, not device-verified) | Astryx RN Popover checked: trigger is a View-wrapped button control, cannot nest inside inline Text flow without breaking line-breaking/pagination (gate #1), so span card is a Modal anchored to the tap point (above/below by room, clamped, phi width, close button; anchoredPopoverLayout unit-checked) instead of centered. Not the Popover component itself — revisit if Astryx gains an inline-text anchor |
 | Font selector | partial | partial (build 6) | Selector System/Serif/Sans/Songti/PingFang applied reader+demo; per-script pairing + bundled fonts missing |
 
 ## Plugins & views (book-declared, capability-based)
@@ -37,10 +37,10 @@ Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/righ
 |---|---|---|---|
 | Book settings schema (toggle/segmented/slider) | done | done | Astryx Switch/SegmentedControl/Slider (build 6 slider) |
 | Vocab/practice (Three Kingdoms spans) | done | done (build 6) | rail Practice button; drill Reveal/Again/Got-it, trace-over-character pad, dictionary list w/ typographic definitions; stroke-order animation missing |
-| Annotations (Alice) | done | partial (build 9 shipped, Duo verdict pending) | Citation margin markers + panel (quoted passage, destructive delete right, Go marks passage); markdown export of highlights+annotations+bookmarks via Astryx host share (RN Share sheet incl. Copy; no direct clipboard button — no clipboard module in app); creation still annotations-plugin-gated |
+| Annotations (Alice) | done | partial (build 9 shipped, Duo verdict pending) | Citation margin markers + panel (quoted passage, destructive delete right, Go marks passage); markdown export of highlights+annotations+bookmarks (Ch.N ¶n refs on multi-chapter books) via Astryx host share (RN Share sheet incl. Copy; no direct clipboard button — no clipboard module in app); creation still annotations-plugin-gated |
 | Entity index (Alice) | done | done (build 6) | entities moved into alice/views/entity-index.json package data; inline underlined entities → popover; Entity index panel w/ passage counts |
-| Pinyin layer (sanguo, machine-generated Ch.1) | done | done | views fetched at install (build 6); Ch.1 only, polyphone errors possible |
-| English layer (sanguo Ch.1, 31/31) | done | done | views fetched at install (build 6); no English past Ch.1 |
+| Pinyin layer (sanguo, machine-generated Ch.1) | done | done | views fetched at install (build 6); Ch.1 only — labeled in book subtitle + contents Ch.1 note (build 10); polyphone errors possible |
+| English layer (sanguo Ch.1, 31/31) | done | done | views fetched at install (build 6); no English past Ch.1 — labeled Ch.1 only (build 10) |
 | Agent view rendering (declarative JSON) | done | partial | augmentations+settings merged; layout columns not generic; no code/data() views |
 | MCP server (list/packet/passages/install_view/import_epub) | done (local) | n/a | mcp/server.py tested; not shipped in app |
 | Agent access in-app (MCP/App Intents) | missing | missing | spec'd; external lane (package URL/QR) only |
@@ -80,9 +80,35 @@ Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/righ
   estimator; Highlights-panel Highlight current button; validate.py
   extremes (spacing×margins×margin-marker overflow=0) + export unit
   checks; build bumped to 9 in app.json + package.json.
-- Remaining, in priority order: text-selection highlights; chapter picker + multi-chapter sanguo; anchored
-  Popover; full native themes; dictionary lookup; user catalogs;
-  EPUB unzip; widgets; HTML SDK; agent lane; sync/stats/TTS.
+- Build 10 (shipped to TestFlight 2026-12-23; validator GO;
+  Duo verdict pending): chapter
+  picker (Astryx List/ListItem, cumulative-count starts, current
+  chapter in header, jump persists progress) + sanguo meta v3
+  exposing all 120 chapters/3694 passages already in the package
+  (pinyin/English labeled Ch.1 only in subtitle + contents note);
+  tap-anchored span card (Astryx Popover trigger cannot nest in
+  inline Text — checked contract/implementation — so anchored Modal,
+  placement math unit-checked); theme palettes
+  (native/src/themes.ts, 50 used tokens × 4 × light/dark, contrast
+  ≥4.5:1 all 116 pairs/mode incl. selected-row + Badge pairs, worst
+  4.51); paginate queue O(n)
+  (120-chapter book). Typecheck clean, validate.py ALL PASS
+  (full-book pagination overflow=0, Duo median fill 0.93, 1127
+  spreads). Build bumped to 10. Validator NO-GO round fixed:
+  neutral accentMuted alpha tint (dark selected-row secondary
+  3.91→4.73:1), validate.py contrast extended to selected/badge
+  pairs + semantic text/icon (116 pairs/mode) and palette
+  completeness over all used tokens (onInfo/onSuccess/onWarning,
+  disabled, overlays, semantic borders/text/icons, gray/inverted
+  now overridden, not neutral-inherited); Ch.N ¶n refs in
+  header/panels/export; contents scroll-to-current on open;
+  search "Showing 30 of N" truncation count. Typecheck clean,
+  validate.py ALL PASS. Independent validator GO on re-validation;
+  not device-verified, Duo verdict pending.
+- Remaining, in priority order: text-selection highlights; true
+  Astryx Popover if an inline-text anchor lands; dictionary lookup;
+  user catalogs; EPUB unzip; widgets; HTML SDK; agent lane;
+  sync/stats/TTS.
 
 ## Reader-app benchmark (Apple Books / Kindle / Kobo / Libby / Readwise, 2026-12-22)
 

@@ -1,7 +1,7 @@
 {
  "slug": "sanguo",
  "title": "三國志演義",
- "subtitle": "Gutenberg text · pinyin + English",
+ "subtitle": "Gutenberg text · 120 chapters · pinyin + English Ch. 1",
  "author": "Luo Guanzhong 羅貫中",
  "kind": "epub",
  "enhanced": true,
@@ -15,13 +15,609 @@
   "url": "https://www.gutenberg.org/ebooks/23950",
   "license": "Public domain in the USA (Project Gutenberg License)",
   "epub": "https://www.gutenberg.org/ebooks/23950.epub3.images",
-  "note": "Traditional Chinese, 120 chapters. Base text is the real EPUB, imported via Threadbound MCP import_epub; pinyin and English are agent-built plugin layers, not in the EPUB."
+  "note": "Traditional Chinese, all 120 chapters (3694 passages) in passages.json. Base text is the real EPUB, imported via Threadbound MCP import_epub; pinyin and English are agent-built plugin layers covering Chapter 1 only, not in the EPUB. Chapter 90 heading is appended to the final Chapter 89 passage in the source import; that passage starts Chapter 90 in the contents."
  },
  "chapters": [
   {
    "id": "ch1",
    "title": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功",
+   "passages": 31,
+   "note": "Pinyin + English"
+  },
+  {
+   "id": "ch2",
+   "title": "第二回 張翼德怒鞭督郵，何國舅謀誅宦豎",
+   "passages": 29
+  },
+  {
+   "id": "ch3",
+   "title": "第三回 議溫明董卓叱丁原，餽金珠李肅說呂布",
+   "passages": 27
+  },
+  {
+   "id": "ch4",
+   "title": "第四回 廢漢帝陳留為皇，謀董賊孟德獻刀",
+   "passages": 27
+  },
+  {
+   "id": "ch5",
+   "title": "第五回 發矯詔諸鎮應曹公，破關兵三英戰呂布",
+   "passages": 27
+  },
+  {
+   "id": "ch6",
+   "title": "第六回 焚金闕董卓行兇，匿玉璽孫堅背約",
+   "passages": 21
+  },
+  {
+   "id": "ch7",
+   "title": "第七回 袁紹磐河戰公孫，孫堅跨江擊劉表",
+   "passages": 29
+  },
+  {
+   "id": "ch8",
+   "title": "第八回 王司徒巧使連環計，董太師大鬧鳳儀亭",
+   "passages": 27
+  },
+  {
+   "id": "ch9",
+   "title": "第九回 除暴兇呂布助司徒，犯長安李傕聽賈詡",
+   "passages": 37
+  },
+  {
+   "id": "ch10",
+   "title": "第十回 勤王室馬騰舉義，報父讎曹操興師",
+   "passages": 24
+  },
+  {
+   "id": "ch11",
+   "title": "第十一回 劉皇叔北海救孔融，呂溫侯濮陽破曹操",
+   "passages": 34
+  },
+  {
+   "id": "ch12",
+   "title": "第十二回 陶恭祖三讓徐州，曹孟德大戰呂布",
+   "passages": 25
+  },
+  {
+   "id": "ch13",
+   "title": "第十三回 李傕郭汜大交兵，楊奉董承雙救駕",
+   "passages": 36
+  },
+  {
+   "id": "ch14",
+   "title": "第十四回 曹孟德移駕幸許都，呂奉先乘夜襲徐郡",
+   "passages": 42
+  },
+  {
+   "id": "ch15",
+   "title": "第十五回 太史慈酣鬥小霸王，孫伯符大戰嚴白虎",
+   "passages": 47
+  },
+  {
+   "id": "ch16",
+   "title": "第十六回 呂奉先射戟轅門，曹孟德拜師淯水",
+   "passages": 44
+  },
+  {
+   "id": "ch17",
+   "title": "第十七回 袁公路大起七軍，曹孟德會合三將",
+   "passages": 28
+  },
+  {
+   "id": "ch18",
+   "title": "第十八回 賈文和料敵決勝，夏侯惇拔失啖睛",
+   "passages": 27
+  },
+  {
+   "id": "ch19",
+   "title": "第十九回 下邳城曹操鏖兵，白門樓呂布殞命",
+   "passages": 50
+  },
+  {
+   "id": "ch20",
+   "title": "第二十回 曹阿瞞許田打圍，董國舅內閣受詔",
+   "passages": 26
+  },
+  {
+   "id": "ch21",
+   "title": "第二十一回 曹操煮酒論英雄，關公賺城斬車胄",
+   "passages": 30
+  },
+  {
+   "id": "ch22",
+   "title": "第二十二回 袁曹各起馬步三軍，關張共擒王劉二將",
+   "passages": 32
+  },
+  {
+   "id": "ch23",
+   "title": "第二十三回 禰正平裸衣罵賊，吉太醫下毒遭刑",
    "passages": 31
+  },
+  {
+   "id": "ch24",
+   "title": "第二十四回 國賊行兇殺貴妃，皇叔敗走投袁紹",
+   "passages": 20
+  },
+  {
+   "id": "ch25",
+   "title": "第二十五回 屯土山關公約三事，救白馬曹操解重圍",
+   "passages": 30
+  },
+  {
+   "id": "ch26",
+   "title": "第二十六回 袁本初敗兵折將，關雲長挂印封金",
+   "passages": 27
+  },
+  {
+   "id": "ch27",
+   "title": "第二十七回 美髯公千里走單騎，漢壽侯五關斬六將",
+   "passages": 34
+  },
+  {
+   "id": "ch28",
+   "title": "第二十八回 斬蔡陽兄弟釋疑，會古城主臣聚義",
+   "passages": 34
+  },
+  {
+   "id": "ch29",
+   "title": "第二十九回 小霸王怒斬于吉，碧眼兒坐領江東",
+   "passages": 33
+  },
+  {
+   "id": "ch30",
+   "title": "第三十回 戰官渡本初敗績，劫烏巢孟德燒糧",
+   "passages": 35
+  },
+  {
+   "id": "ch31",
+   "title": "第三十一回 曹操倉亭破本初，玄德荊州依劉表",
+   "passages": 32
+  },
+  {
+   "id": "ch32",
+   "title": "第三十二回 奪冀州袁尚爭鋒，決漳河許攸獻計",
+   "passages": 34
+  },
+  {
+   "id": "ch33",
+   "title": "第三十三回 曹丕乘亂納甄氏，郭嘉遺計定遼東",
+   "passages": 40
+  },
+  {
+   "id": "ch34",
+   "title": "第三十四回 蔡夫人隔屏聽密語，劉皇叔躍馬過檀溪",
+   "passages": 30
+  },
+  {
+   "id": "ch35",
+   "title": "第三十五回 玄德南漳逢隱淪，單福新野遇英主",
+   "passages": 25
+  },
+  {
+   "id": "ch36",
+   "title": "第三十六回 玄德用計襲樊城，元直走馬薦諸葛",
+   "passages": 26
+  },
+  {
+   "id": "ch37",
+   "title": "第三十七回 司馬徽再薦名士，劉玄德三顧草廬",
+   "passages": 32
+  },
+  {
+   "id": "ch38",
+   "title": "第三十八回 定三分隆中決策，戰長江孫氏報讎",
+   "passages": 32
+  },
+  {
+   "id": "ch39",
+   "title": "第三十九回 荊州城公子三求計，博望坡軍師初用兵",
+   "passages": 35
+  },
+  {
+   "id": "ch40",
+   "title": "第四十回 蔡夫人議獻荊州，諸葛亮火燒新野",
+   "passages": 35
+  },
+  {
+   "id": "ch41",
+   "title": "第四十一回 劉玄德攜民渡江，趙子龍單騎救主",
+   "passages": 47
+  },
+  {
+   "id": "ch42",
+   "title": "第四十二回 張翼德大鬧長板橋，劉豫州敗走漢津",
+   "passages": 29
+  },
+  {
+   "id": "ch43",
+   "title": "第四十三回 諸葛亮舌戰群儒，魯子敬力排眾議",
+   "passages": 30
+  },
+  {
+   "id": "ch44",
+   "title": "第四十四回 孔明用智激周瑜，孫權決計破曹操",
+   "passages": 29
+  },
+  {
+   "id": "ch45",
+   "title": "第四十五回 三江口曹操折兵，群英會蔣幹中計",
+   "passages": 39
+  },
+  {
+   "id": "ch46",
+   "title": "第四十六回 用奇謀孔明借箭，獻密計黃蓋受刑",
+   "passages": 31
+  },
+  {
+   "id": "ch47",
+   "title": "第四十七回 闞澤密獻詐書，龐統巧授連環計",
+   "passages": 26
+  },
+  {
+   "id": "ch48",
+   "title": "第四十八回 宴長江曹操賦詩，鎖戰船北軍用武",
+   "passages": 21
+  },
+  {
+   "id": "ch49",
+   "title": "第四十九回 七星壇諸葛祭風，三江口周瑜縱火",
+   "passages": 37
+  },
+  {
+   "id": "ch50",
+   "title": "第五十回 諸葛亮智算華容，關雲長義釋曹操",
+   "passages": 26
+  },
+  {
+   "id": "ch51",
+   "title": "第五十一回 曹仁大戰東吳兵，孔明一氣周公瑾",
+   "passages": 34
+  },
+  {
+   "id": "ch52",
+   "title": "第五十二回 諸葛亮智辭魯肅，趙子龍計取桂陽",
+   "passages": 27
+  },
+  {
+   "id": "ch53",
+   "title": "第五十三回 關雲長義釋黃漢升，孫仲謀大戰張文遠",
+   "passages": 34
+  },
+  {
+   "id": "ch54",
+   "title": "第五十四回 吳國太佛寺看新郎，劉皇叔洞房續佳偶",
+   "passages": 34
+  },
+  {
+   "id": "ch55",
+   "title": "第五十五回 玄德智激孫夫人，孔明二氣周公瑾",
+   "passages": 24
+  },
+  {
+   "id": "ch56",
+   "title": "第五十六回 曹操大宴銅雀臺，孔明三氣周公瑾",
+   "passages": 18
+  },
+  {
+   "id": "ch57",
+   "title": "第五十七回 柴桑口臥龍弔喪，耒陽縣鳳雛理事",
+   "passages": 34
+  },
+  {
+   "id": "ch58",
+   "title": "第五十八回 馬孟起興兵雪恨，曹阿瞞割鬚棄袍",
+   "passages": 29
+  },
+  {
+   "id": "ch59",
+   "title": "第五十九回 許褚裸衣鬥馬超，曹操抹書間韓遂",
+   "passages": 29
+  },
+  {
+   "id": "ch60",
+   "title": "第六十回 張永年反難楊脩，龐士元議取西蜀",
+   "passages": 42
+  },
+  {
+   "id": "ch61",
+   "title": "第六十一回 趙雲截江奪阿斗，孫權遺書退老瞞",
+   "passages": 32
+  },
+  {
+   "id": "ch62",
+   "title": "第六十二回 取涪關楊高授首，攻雒城黃魏爭功",
+   "passages": 32
+  },
+  {
+   "id": "ch63",
+   "title": "第六十三回 諸葛亮痛哭龐統，張翼德義釋嚴顏",
+   "passages": 21
+  },
+  {
+   "id": "ch64",
+   "title": "第六十四回 孔明定計捉張任，楊阜借兵破馬超",
+   "passages": 40
+  },
+  {
+   "id": "ch65",
+   "title": "第六十五回 馬超大戰葭萌關，劉備自領益州牧",
+   "passages": 34
+  },
+  {
+   "id": "ch66",
+   "title": "第六十六回 關雲長單刀赴會，伏皇后為國捐生",
+   "passages": 34
+  },
+  {
+   "id": "ch67",
+   "title": "第六十七回 曹操平定漢中地，張遼威震逍遙津",
+   "passages": 34
+  },
+  {
+   "id": "ch68",
+   "title": "第六十八回 甘寧百騎劫魏營，左慈擲盃戲曹操",
+   "passages": 28
+  },
+  {
+   "id": "ch69",
+   "title": "第六十九回 卜周易管輅知機，討漢賊五臣死節",
+   "passages": 28
+  },
+  {
+   "id": "ch70",
+   "title": "第七十回 猛張飛智取瓦口隘，老黃忠計奪天蕩山",
+   "passages": 33
+  },
+  {
+   "id": "ch71",
+   "title": "第七十一回 占對山黃忠逸待勞，據漢水趙雲寡勝眾",
+   "passages": 30
+  },
+  {
+   "id": "ch72",
+   "title": "第七十二回 諸葛亮智取漢中，曹阿瞞兵退斜谷",
+   "passages": 29
+  },
+  {
+   "id": "ch73",
+   "title": "第七十三回 玄德進位漢中王，雲長攻拔襄陽郡",
+   "passages": 38
+  },
+  {
+   "id": "ch74",
+   "title": "第七十四回 龐令明臺櫬決死戰，關雲長放水渰七軍",
+   "passages": 28
+  },
+  {
+   "id": "ch75",
+   "title": "第七十五回 關雲長刮骨療毒，呂子明白衣渡江",
+   "passages": 27
+  },
+  {
+   "id": "ch76",
+   "title": "第七十六回 徐公明大戰沔水，關雲長敗走麥城",
+   "passages": 27
+  },
+  {
+   "id": "ch77",
+   "title": "第七十七回 玉泉山關公顯聖，洛陽城曹操感神",
+   "passages": 33
+  },
+  {
+   "id": "ch78",
+   "title": "第七十八回 治風疾神醫身死，傳遺命奸雄數終",
+   "passages": 25
+  },
+  {
+   "id": "ch79",
+   "title": "第七十九回 兄逼弟曹植賦詩，姪陷叔劉封伏法",
+   "passages": 30
+  },
+  {
+   "id": "ch80",
+   "title": "第八十回 曹丕廢帝篡炎劉，漢王正位續大統",
+   "passages": 30
+  },
+  {
+   "id": "ch81",
+   "title": "第八十一回 急兄讎張飛遇害，雪弟恨先主興兵",
+   "passages": 25
+  },
+  {
+   "id": "ch82",
+   "title": "第八十二回 孫權降魏受九錫，先主征吳賞六軍",
+   "passages": 25
+  },
+  {
+   "id": "ch83",
+   "title": "第八十三回 戰猇亭先主得讎人，守江口書生拜大將",
+   "passages": 34
+  },
+  {
+   "id": "ch84",
+   "title": "第八十四回 陸遜營燒七百里，孔明巧布八陣圖",
+   "passages": 32
+  },
+  {
+   "id": "ch85",
+   "title": "第八十五回 劉先主遺詔託孤兒，諸葛亮安居平五路",
+   "passages": 31
+  },
+  {
+   "id": "ch86",
+   "title": "第八十六回 難張溫秦宓逞天辯，破曹丕徐盛用火攻",
+   "passages": 26
+  },
+  {
+   "id": "ch87",
+   "title": "第八十七回 征南寇丞相大興師，抗天兵蠻王初受執",
+   "passages": 15
+  },
+  {
+   "id": "ch88",
+   "title": "第八十八回 渡瀘水再縛番王，識詐降三擒孟獲",
+   "passages": 14
+  },
+  {
+   "id": "ch89",
+   "title": "第八十九回 武鄉侯四番用計，南蠻王五次遭擒",
+   "passages": 22
+  },
+  {
+   "id": "ch90",
+   "title": "第九十回 驅巨獸六破蠻兵，燒藤甲七擒孟獲",
+   "passages": 49
+  },
+  {
+   "id": "ch91",
+   "title": "第九十一回 祭瀘水漢相班師，伐中原武侯上表",
+   "passages": 30
+  },
+  {
+   "id": "ch92",
+   "title": "第九十二回 趙子龍力斬五將，諸葛亮智取三城",
+   "passages": 12
+  },
+  {
+   "id": "ch93",
+   "title": "第九十三回 姜伯約歸降孔明，武鄉侯罵死王朗",
+   "passages": 15
+  },
+  {
+   "id": "ch94",
+   "title": "第九十四回 諸葛亮乘雪破羌兵，司馬懿剋日擒孟達",
+   "passages": 15
+  },
+  {
+   "id": "ch95",
+   "title": "第九十五回 馬謖拒諫失街亭，武侯彈琴退仲達",
+   "passages": 23
+  },
+  {
+   "id": "ch96",
+   "title": "第九十六回 孔明揮淚斬馬謖，周魴斷髮賺曹休",
+   "passages": 26
+  },
+  {
+   "id": "ch97",
+   "title": "第九十七回 討魏國武侯再上表，破曹兵姜維詐獻書",
+   "passages": 32
+  },
+  {
+   "id": "ch98",
+   "title": "第九十八回 追漢軍王雙受誅，襲陳倉武侯取勝",
+   "passages": 38
+  },
+  {
+   "id": "ch99",
+   "title": "第九十九回 諸葛亮大破魏兵，司馬懿入寇西蜀",
+   "passages": 47
+  },
+  {
+   "id": "ch100",
+   "title": "第一○○回 漢兵劫寨破曹真，武侯鬥陣辱仲達",
+   "passages": 35
+  },
+  {
+   "id": "ch101",
+   "title": "第一○一回 出隴上諸葛妝神，奔劍閣張郃中計",
+   "passages": 36
+  },
+  {
+   "id": "ch102",
+   "title": "第一○二回 司馬懿戰北原渭橋，諸葛亮造木牛流馬",
+   "passages": 48
+  },
+  {
+   "id": "ch103",
+   "title": "第一○三回 上方谷司馬受困，五丈原諸葛禳星",
+   "passages": 39
+  },
+  {
+   "id": "ch104",
+   "title": "第一○四回 隕大星漢丞相歸天，見木像魏都督喪膽",
+   "passages": 31
+  },
+  {
+   "id": "ch105",
+   "title": "第一○五回 武侯預伏錦囊計，魏主拆取承露盤",
+   "passages": 31
+  },
+  {
+   "id": "ch106",
+   "title": "第一○六回 公孫淵兵敗死襄平，司馬懿詐病賺曹爽",
+   "passages": 30
+  },
+  {
+   "id": "ch107",
+   "title": "第一○七回 魏主政歸司馬氏，姜維兵敗牛頭山",
+   "passages": 40
+  },
+  {
+   "id": "ch108",
+   "title": "第一○八回 丁奉雪中奮短兵，孫峻席間施密計",
+   "passages": 23
+  },
+  {
+   "id": "ch109",
+   "title": "第一○九回 困司馬漢將奇謀，廢曹芳魏家果報",
+   "passages": 32
+  },
+  {
+   "id": "ch110",
+   "title": "第一一○回 文鴦單騎退雄兵，姜維背水破大敵",
+   "passages": 30
+  },
+  {
+   "id": "ch111",
+   "title": "第一一一回 鄧士載智敗姜伯約，諸葛誕義討司馬昭",
+   "passages": 24
+  },
+  {
+   "id": "ch112",
+   "title": "第一一二回 救壽春于詮死節，取長城伯約鑿兵",
+   "passages": 28
+  },
+  {
+   "id": "ch113",
+   "title": "第一一三回 丁奉定計斬孫綝，姜維鬥陣破鄧艾",
+   "passages": 30
+  },
+  {
+   "id": "ch114",
+   "title": "第一一四回 曹髦驅車死南闕，姜維棄糧勝魏兵",
+   "passages": 24
+  },
+  {
+   "id": "ch115",
+   "title": "第一一五回 詔班師後主信纔，託屯田姜維避禍",
+   "passages": 24
+  },
+  {
+   "id": "ch116",
+   "title": "第一一六回 鍾會分兵漢中道，武侯顯聖定軍山",
+   "passages": 29
+  },
+  {
+   "id": "ch117",
+   "title": "第一一七回 鄧士載偷渡陰平，諸葛瞻戰死綿竹",
+   "passages": 33
+  },
+  {
+   "id": "ch118",
+   "title": "第一一八回 哭祖廟一王死孝，入西川二士爭功",
+   "passages": 27
+  },
+  {
+   "id": "ch119",
+   "title": "第一一九回 假投降巧計成虛話，再受禪依樣畫葫蘆",
+   "passages": 42
+  },
+  {
+   "id": "ch120",
+   "title": "第一二○回 薦杜預老將獻新謀，降孫皓三分歸一統",
+   "passages": 49
   }
  ],
  "demoText": "話說天下大勢，分久必合，合久必分。",
@@ -73,6 +669,6 @@
    ]
   }
  ],
- "version": 2,
+ "version": 3,
  "passageCount": 3694
 }
