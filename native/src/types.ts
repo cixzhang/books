@@ -2,6 +2,7 @@
 // passages/spans parsed from the book's EPUB (epub-src XHTML), same
 // folder format as the web repo. Adding a book = dropping in a package
 // (installed by URL/QR/catalog at runtime; none bundled).
+import type {ViewerPackage} from './viewer';
 export interface SettingDef {
   id: string; label: string;
   type: 'toggle' | 'slider' | 'segmented' | 'picker';
@@ -23,6 +24,10 @@ export interface BookMeta {
    * pinyin + English) so contents never implies it book-wide. */
   chapters?: { id: string; title: string; passages: number; note?: string }[];
   settings?: SettingDef[]; plugins?: PluginDef[];
+  /** Declarative picture-book viewer declaration (build 15):
+   * entry is views/viewer.json; fallback is always the standard
+   * frame. Arbitrary HTML viewers need a WebView dep decision. */
+  viewer?: {entry?: string; sdkVersion?: string; fallback?: string};
   note?: string; // package/importer note (description, coverage labels)
 }
 export interface Passage {
@@ -56,6 +61,9 @@ export interface BookPackage {
    * re-downloading the whole book. Absent = folder package. */
   sourceKind?: 'package' | 'epub';
   coverUrl?: string;
+  /** Guarded views/viewer.json (build 15); absent when the package
+   * declares none or it failed validation (standard-frame fallback). */
+  viewer?: ViewerPackage;
 }
 export type SettingsValues = Record<string, boolean | number | string>;
 export function defaultSettings(meta: BookMeta): SettingsValues {

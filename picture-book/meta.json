@@ -1,0 +1,43 @@
+{
+ "slug": "picture-book",
+ "title": "The Paper Boat",
+ "subtitle": "An interactive picture book",
+ "author": "Threadbound",
+ "kind": "picture-book",
+ "enhanced": true,
+ "languagePair": [
+  "en"
+ ],
+ "theme": "cindy-matcha",
+ "version": 1,
+ "chapters": [
+  {
+   "id": "ch1",
+   "title": "The Paper Boat",
+   "passages": 8
+  }
+ ],
+ "demoText": "Mina folded a paper boat on the kitchen table, crease by crease, until it could stand on its own.",
+ "viewer": {
+  "entry": "views/viewer.json",
+  "sdkVersion": "1.0",
+  "fallback": "standard"
+ },
+ "plugins": [
+  {
+   "id": "annotations",
+   "capabilities": [
+    "anchored-overlays",
+    "data-store",
+    "drawer-panel",
+    "export"
+   ],
+   "rail": {
+    "icon": "comment",
+    "label": "Annotations",
+    "panel": "notes"
+   }
+  }
+ ],
+ "note": "Declarative picture-book viewer demo (views/viewer.json): tap hotspots to sail; standard frame always available."
+}

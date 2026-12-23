@@ -60,6 +60,15 @@ function finiteOf(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+/** Untrusted values quoted in error messages are truncated and
+ * stripped of control characters (build-15 validator NO-GO): a
+ * pasted bundle/view must not mint a megabyte-long or
+ * newline-forged notice through an id/slug/format field. */
+export function shortUntrusted(v: unknown, max = 60): string {
+  const s = String(v).replace(/[\u0000-\u001f\u007f]/g, ' ');
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
 /** http/https only: catalog/package URLs a feed hands us must
  * never become javascript:/file:/data: fetches or image sources. */
 export function httpUrlOf(v: unknown, base?: string): string | undefined {
@@ -129,7 +138,7 @@ function guardPlugins(v: unknown): PluginDef[] | undefined {
     // package cannot mint a button to a nonexistent panel/icon.
     const PANELS = new Set(['settings', 'menu', 'practice', 'notes',
       'entities', 'contents', 'search', 'bookmarks', 'highlights',
-      'dictionary', 'stats', 'phrase']);
+      'dictionary', 'stats', 'phrase', 'agent']);
     const railOk = icon && label && panel && PANELS.has(panel) &&
       /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(icon);
     out.push({id,
@@ -198,6 +207,13 @@ export function guardMeta(raw: unknown): BookMeta {
       ? {version: finiteOf(raw.version)} : {}),
     ...(chapters ? {chapters} : {}),
     ...(metaSettings ? {settings: metaSettings} : {}),
+    ...(isRecord(raw.viewer) ? {viewer: {
+      ...(stringOf(raw.viewer.entry, 200)
+        ? {entry: stringOf(raw.viewer.entry, 200)} : {}),
+      ...(stringOf(raw.viewer.sdkVersion, 20)
+        ? {sdkVersion: stringOf(raw.viewer.sdkVersion, 20)} : {}),
+      fallback: 'standard',
+    }} : {}),
     ...(guardPlugins(raw.plugins)
       ? {plugins: guardPlugins(raw.plugins)} : {}),
     ...(stringOf(raw.note, 2000) ? {note: stringOf(raw.note, 2000)} : {}),

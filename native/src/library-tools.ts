@@ -95,22 +95,35 @@ export const LIBRARY_SORTS: {value: LibrarySort; label: string}[] = [
 export interface LibraryPrefs {
   sort: LibrarySort;
   lastOpened: Record<string, number>;
+  /** Presence (build-15 NO-GO round 2): sort always carries a
+   * value (the 'recent' default), so sync needs to know whether
+   * the reader ever chose it. Absent/false = never chosen; the
+   * collect path must not mint the default as a choice. */
+  sortChosen?: boolean;
 }
 
 export function guardLibraryPrefs(v: unknown): LibraryPrefs {
-  const out: LibraryPrefs = {sort: 'recent',
+  const out: LibraryPrefs = {sort: 'recent', sortChosen: false,
     lastOpened: Object.create(null)};
   if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
   const raw = v as Record<string, unknown>;
-  if (LIBRARY_SORTS.some(s => s.value === raw.sort))
+  if (LIBRARY_SORTS.some(s => s.value === raw.sort)) {
     out.sort = raw.sort as LibrarySort;
+    // Explicit flag wins; pre-flag stored data: a non-default
+    // sort must have been chosen/imported, a stored 'recent'
+    // may just be the default written by a lastOpened update.
+    out.sortChosen = raw.sortChosen === true ||
+      (raw.sortChosen !== false && out.sort !== 'recent');
+  }
   if (raw.lastOpened && typeof raw.lastOpened === 'object' &&
       !Array.isArray(raw.lastOpened)) {
     for (const [slug, t] of Object.entries(
         raw.lastOpened as Record<string, unknown>)
         .slice(0, MAX_COLLECTION_BOOKS))
       if (typeof t === 'number' && Number.isFinite(t) && t > 0)
-        out.lastOpened[slug] = t;
+        // Future last-opened (imported bundle) clamps to now +
+        // clock skew; it must not pin a book atop Recent forever.
+        out.lastOpened[slug] = Math.min(t, Date.now() + 5 * 60 * 1000);
   }
   return out;
 }
@@ -172,10 +185,14 @@ export function filterSortBooks(
 export interface DailyReading {
   days: Record<string, number>;
   goalMinutes: number;
+  /** Presence, same rule as LibraryPrefs.sortChosen: false/absent
+   * = the default goal, never chosen, must not sync as a choice. */
+  goalChosen?: boolean;
 }
 export const DEFAULT_GOAL_MINUTES = 20;
 export const MAX_GOAL_MINUTES = 240;
 const MAX_DAYS_KEPT = 400;
+export const MAX_DAILY_DAYS = MAX_DAYS_KEPT;
 
 export function dateKey(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');
@@ -183,17 +200,27 @@ export function dateKey(d: Date): string {
 }
 
 export function guardDailyReading(v: unknown): DailyReading {
-  const out: DailyReading = {days: {}, goalMinutes: DEFAULT_GOAL_MINUTES};
+  const out: DailyReading = {days: {},
+    goalMinutes: DEFAULT_GOAL_MINUTES, goalChosen: false};
   if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
   const raw = v as Record<string, unknown>;
   if (typeof raw.goalMinutes === 'number' &&
-      Number.isFinite(raw.goalMinutes))
+      Number.isFinite(raw.goalMinutes)) {
     out.goalMinutes = Math.min(120,
       Math.max(1, Math.round(raw.goalMinutes)));
+    out.goalChosen = raw.goalChosen === true ||
+      (raw.goalChosen !== false &&
+       out.goalMinutes !== DEFAULT_GOAL_MINUTES);
+  }
   if (raw.days && typeof raw.days === 'object' &&
       !Array.isArray(raw.days)) {
+    // Future days past timezone skew (tomorrow) are corruption /
+    // a poisoned import: dropped here, rejected by name at sync
+    // parse. They must not inflate streaks or evict real history
+    // from the 400-day retention window.
+    const limit = dateKey(new Date(Date.now() + 24 * 3600 * 1000));
     const entries = Object.entries(raw.days as Record<string, unknown>)
-      .filter(([k, s]) => /^\d{4}-\d{2}-\d{2}$/.test(k) &&
+      .filter(([k, s]) => /^\d{4}-\d{2}-\d{2}$/.test(k) && k <= limit &&
         !Number.isNaN(Date.parse(k)) &&
         dateKey(new Date(k + 'T12:00:00')) === k &&
         typeof s === 'number' && Number.isFinite(s) && s > 0)

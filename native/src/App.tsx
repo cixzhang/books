@@ -13,7 +13,7 @@ import {
 import type {GestureResponderEvent, ScrollViewInstance} from 'react-native';
 import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
-  Center, Citation, Divider, EmptyState, FileInput, GlassSurface, Grid, Heading, Icon, IconButton, Image as AstryxImage, Layout,
+  Center, Citation, Dialog, Divider, EmptyState, FileInput, GlassSurface, Grid, Heading, Icon, IconButton, Image as AstryxImage, Layout,
   LayoutContent, List, ListItem, MetadataList, MetadataListItem, ProgressBar,
   SearchInput, SegmentedControl, SegmentedControlItem,
   SafeAreaView, Selector, Slider, Switch, Text, TextInput as AstryxTextInput,
@@ -22,10 +22,12 @@ import {
 } from '@astryxdesign/react-native';
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
-  checkUpdate, fetchCatalog, fetchCatalogs, fetchPackage, getJSON,
-  importEpubBytes, key, loadCatalogUrls,
+  checkUpdate, exportSyncBundle, fetchCatalog, fetchCatalogs,
+  fetchPackage, getJSON, importEpubBytes, importSyncBundle, key,
+  loadCatalogUrls,
   loadCollections, loadDailyReading, loadInstalled,
-  loadLibraryPrefs, saveCatalogUrls, saveInstalled, setJSON,
+  loadLibraryPrefs, markSyncExported, saveCatalogUrls,
+  saveInstalled, setJSON,
   updateCollections, updateDailyReading, updateLibraryPrefs,
   type CatalogEntry, type CatalogSource,
 } from './store';
@@ -59,6 +61,21 @@ import {
   type Collections, type DailyReading, type LibrarySort,
 } from './library-tools';
 import {MAX_EPUB_BYTES} from './epub';
+import {
+  MAX_SYNC_CHARS, parseSyncBundle, serializeSyncBundle,
+  syncSummaryText,
+  type SyncBundle,
+} from './sync';
+import {
+  EMPTY_AGENT_STORE, MAX_AGENT_VIEW_CHARS, agentViewTotals,
+  buildBookPacket, enabledAgentViews, guardAgentStore,
+  installAgentView,
+  parseAgentView, rollbackAgentView, setAgentViewEnabled,
+  type AgentStore,
+} from './agent';
+import {
+  clampViewerPage, hotspotDestination, viewerPageForPassage,
+} from './viewer';
 import {expandSearchTemplate} from './opds';
 import {fetchCapped} from './download';
 import {THEME_OPTIONS, themeFor} from './themes';
@@ -80,6 +97,17 @@ function TopBar({title, subtitle, onBack, actions}: {
       ? <IconButton icon="chevronLeft" label="Back" variant="secondary" size="sm" onPress={onBack} />
       : undefined}
     endContent={actions} />;
+}
+
+/** Settings defaults from meta + book-provided views (meta wins,
+ * matching bookSettings precedence). Agent-view defaults apply
+ * in the settings panel until the reader sets a value. */
+function bookDefaultSettings(book: BookPackage): SettingsValues {
+  const out: SettingsValues = {};
+  for (const v of book.views ?? [])
+    for (const s of v.settings ?? [])
+      if (s.default !== undefined) out[s.id] = s.default;
+  return {...out, ...defaultSettings(book.meta)};
 }
 
 /** One catalog/OPDS row: title + subtitle flex, fixed-width action
@@ -147,6 +175,14 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   const [lastOpened, setLastOpened] =
     useState<Record<string, number>>(Object.create(null));
   const [newCollection, setNewCollection] = useState('');
+  // Sync export/import (build 15): bundle moves by share sheet +
+  // paste, no server. Import is two-step: parse + confirm summary,
+  // then merge (src/sync.ts semantics).
+  const {share} = useHostServices();
+  const [syncInput, setSyncInput] = useState('');
+  const [pendingSync, setPendingSync] = useState<SyncBundle | null>(null);
+  const [syncNotice, setSyncNotice] = useState('');
+  const [syncOverCap, setSyncOverCap] = useState(false);
   // Shared store queues (NO-GO rounds 1-2): ops merge into the
   // stored value even when issued in the pre-load window (the
   // Library remounts on every return from the reader).
@@ -288,6 +324,64 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
     catalogTouched.current = true;
     setCatalogUrls(next);
     void saveCatalogUrls(next); reloadCatalogs(next);
+  };
+  const exportSync = () => {
+    // The sync timestamp records only after the share completes:
+    // a dismissed sheet must not mark settings as synced.
+    void exportSyncBundle(books.map(b => b.meta.slug))
+      .then(async bundle => {
+        // Size-checked against the import cap before sharing:
+        // an over-cap bundle fails by name here, nothing shared,
+        // sync timestamp unmarked (serializeSyncBundle throws).
+        const message = serializeSyncBundle(bundle);
+        const result = await share.share({
+          title: 'Threadbound sync bundle', message});
+        if (result === 'shared') {
+          await markSyncExported(bundle.exportedAt);
+          setSyncNotice('Sync bundle exported.');
+        } else {
+          setSyncNotice(
+            'Export cancelled — sync timestamp unchanged.');
+        }
+      })
+      .catch((e: Error) => setSyncNotice(`Export failed: ${e.message}`));
+  };
+  const previewSyncImport = () => {
+    if (syncOverCap) {
+      setPendingSync(null);
+      setSyncNotice(
+        `Sync import: bundle too large (cap ${MAX_SYNC_CHARS} characters)`);
+      return;
+    }
+    try {
+      setPendingSync(parseSyncBundle(syncInput));
+      setSyncNotice('');
+    } catch (e) {
+      setPendingSync(null);
+      setSyncNotice(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const confirmSyncImport = () => {
+    if (!pendingSync) return;
+    const bundle = pendingSync;
+    setPendingSync(null);
+    void importSyncBundle(bundle, books.map(b => b.meta.slug))
+      .then(({summary, catalogs}) => {
+        setSyncInput('');
+        setSyncNotice(`Imported: ${syncSummaryText(summary)}`);
+        // Refresh everything the merge may have changed.
+        void loadCollections().then(setCollections);
+        void loadLibraryPrefs().then(prefs => {
+          setLibSort(prefs.sort); setLastOpened(prefs.lastOpened);
+        });
+        catalogTouched.current = true;
+        setCatalogUrls(catalogs); reloadCatalogs(catalogs);
+        progressLoadedFor.current.clear();
+        setProgress(Object.create(null));
+        setReadSeconds(Object.create(null));
+      })
+      .catch((e: Error) =>
+        setSyncNotice(`Import failed: ${e.message}`));
   };
   const progressLoadedFor = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -470,7 +564,8 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
               const sort = v as LibrarySort;
               setLibSort(sort);
               void updateLibraryPrefs(prefs =>
-                ({...prefs, sort})).catch(() => {});
+                ({...prefs, sort, sortChosen: true}))
+                .catch(() => {});
             }} />
           {allCollections(collections).length > 0 && (<>
             <Heading level={4}>Collections</Heading>
@@ -501,6 +596,51 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
           {filtering &&
             <Button label="Clear search" variant="secondary"
               onPress={() => { setLibQuery(''); setLibCollection(''); }} />}
+          <Divider />
+          <Heading level={4}>Sync</Heading>
+          <Button label="Export sync bundle" icon="share"
+            variant="secondary" onPress={exportSync} />
+          <AstryxTextInput label="Sync bundle JSON" isLabelHidden
+            placeholder="Paste sync bundle JSON" value={syncInput}
+            onChange={(v: string) => {
+              // Editing the paste invalidates any previewed
+              // bundle: confirm must never import stale text.
+              setPendingSync(null);
+              // Over-cap pastes get a named error, not a silently
+              // truncated bundle that fails as invalid JSON.
+              setSyncOverCap(v.length > MAX_SYNC_CHARS);
+              setSyncInput(v.slice(0, MAX_SYNC_CHARS));
+              if (v.length > MAX_SYNC_CHARS)
+                setSyncNotice(
+                  `Sync import: bundle too large (${v.length} ` +
+                  `characters, cap ${MAX_SYNC_CHARS})`);
+            }} />
+          {pendingSync ? (<>
+            <Text type="supporting" color="secondary"
+              maxFontSizeMultiplier={1.3}>
+              {`Bundle from ${new Date(pendingSync.exportedAt).toLocaleString()} · ` +
+                `${Object.keys(pendingSync.books).length} books · ` +
+                `${pendingSync.catalogs.length} catalogs. ` +
+                'Marks and notes merge; progress keeps the ' +
+                'furthest place. Catalogs in the bundle will be ' +
+                'added and fetched. If this bundle is newer than ' +
+                'your last sync, its settings, theme, library ' +
+                'sort, and daily goal overwrite this device’s; ' +
+                'on a first import they only fill in what this ' +
+                'device has not set.'}
+            </Text>
+            <HStack gap={2}>
+              <Button label="Import and merge" variant="primary"
+                onPress={confirmSyncImport} />
+              <Button label="Cancel import" variant="secondary"
+                onPress={() => setPendingSync(null)} />
+            </HStack>
+          </>) : (
+            <Button label="Import sync bundle" icon="download"
+              variant="secondary" isDisabled={!syncInput.trim()}
+              onPress={previewSyncImport} />)}
+          {!!syncNotice && <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>{syncNotice}</Text>}
           <Button label="Done" variant="secondary"
             onPress={() => setOrganizing(false)} />
         </VStack>
@@ -672,7 +812,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
 
 type Panel = 'none' | 'settings' | 'menu' | 'practice' | 'notes' |
   'entities' | 'contents' | 'search' | 'bookmarks' | 'highlights' |
-  'dictionary' | 'stats' | 'phrase';
+  'dictionary' | 'stats' | 'phrase' | 'agent';
 
 /** Trace pad: draw over a faint character (stroke practice). Custom —
  * Astryx has no drawing canvas. Points render as dots. */
@@ -789,7 +929,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [headerHeight, setHeaderHeight] = useState(64);
   const width = dims.width;
   const height = dims.height;
-  const [settings, setSettings] = useState<SettingsValues>(defaultSettings(book.meta));
+  const [settings, setSettings] = useState<SettingsValues>(bookDefaultSettings(book));
   const [panel, setPanel] = useState<Panel>('none');
   // Span card anchored to its tap point (window coords from the press
   // event). Astryx RN Popover wraps a button trigger in a View — it
@@ -825,6 +965,16 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [daily, setDaily] = useState<DailyReading>(
     {days: {}, goalMinutes: 20});
   const [drill, setDrill] = useState(0);
+  // Agent lane (build 15): per-book namespaced installed views +
+  // declarative picture-book viewer state.
+  const [agentStore, setAgentStore] =
+    useState<AgentStore>(EMPTY_AGENT_STORE);
+  const [agentInput, setAgentInput] = useState('');
+  const [agentNotice, setAgentNotice] = useState('');
+  const [agentOverCap, setAgentOverCap] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [viewerPage, setViewerPage] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const anchorRef = useRef(0);
   const [currentRef, setCurrentRef] = useState('');
@@ -839,17 +989,33 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // slug, not the book object — that reset anchor + session).
   const dirtyRef = useRef<Set<string>>(new Set());
   const markDirty = (k: string) => { dirtyRef.current.add(k); };
+  // Agent store load/queue (validator NO-GO): installs issued
+  // before the stored store loads queue behind the load and
+  // apply to the loaded store, never overwrite it from empty.
+  const agentStoreRef = useRef<AgentStore>(EMPTY_AGENT_STORE);
+  const agentLoadRef = useRef<Promise<AgentStore> | null>(null);
+  const agentQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const agentTouchedRef = useRef(false);
+  const agentAppliedRef = useRef(false);
   const bookRef = useRef(book);
   bookRef.current = book;
   useEffect(() => {
     dirtyRef.current = new Set();
+    agentStoreRef.current = EMPTY_AGENT_STORE;
+    agentTouchedRef.current = false;
+    agentAppliedRef.current = false;
+    agentQueueRef.current = Promise.resolve();
+    setAgentStore(EMPTY_AGENT_STORE);
     let alive = true;
     const apply = (k: string, fn: () => void) => {
       if (alive && !dirtyRef.current.has(k)) fn();
     };
     void getJSON<unknown>(key.settings(slug), null).then(v =>
-      apply('settings', () => setSettings(guardSettingsValues(
-        v, defaultSettings(bookRef.current.meta)))));
+      apply('settings', () => {
+        setSettings(guardSettingsValues(
+          v, bookDefaultSettings(bookRef.current)));
+        setSettingsLoaded(true);
+      }));
     void getJSON<unknown>(key.progress(slug), null).then(v =>
       apply('progress', () => {
         const pr = guardProgress(v);
@@ -873,6 +1039,16 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     void getJSON<unknown>(key.rangeHighlights(slug), null).then(v =>
       apply('rangeHighlights',
         () => setRangeHighlights(guardRangeHighlights(v))));
+    agentLoadRef.current =
+      getJSON<unknown>(key.agentViews(slug), null).then(v => {
+        const loaded = guardAgentStore(v);
+        if (alive && !agentTouchedRef.current) {
+          agentStoreRef.current = loaded;
+          agentAppliedRef.current = true;
+          setAgentStore(loaded);
+        }
+        return loaded;
+      });
     void getJSON<unknown>(key.theme(slug), null).then(v =>
       apply('theme', () => {
         const choice = guardThemeChoice(v);
@@ -1001,8 +1177,33 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     () => indexSpansByPassage(book.spans), [book]);
   const spansFor = useCallback(
     (pid: string) => spansByPassage.get(pid) ?? [], [spansByPassage]);
-  const entities = useMemo(() => (book.views ?? []).flatMap(v => v.entities ?? [])
-    .slice().sort((a, b) => b.name.length - a.name.length), [book]);
+  const passageIds = useMemo(
+    () => new Set(book.passages.map(p => p.id)), [book]);
+  const agentViews = useMemo(
+    () => enabledAgentViews(agentStore, passageIds),
+    [agentStore, passageIds]);
+  const allViews = useMemo(
+    () => [...(book.views ?? []), ...agentViews], [book, agentViews]);
+  // Agent setting defaults apply until the reader sets a value
+  // (validator NO-GO): fill missing keys from enabled agent
+  // views once stored settings have loaded; never overwrite an
+  // explicit value, never persist a default as a choice.
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    setSettings(prev => {
+      let next = prev;
+      for (const v of agentViews)
+        for (const def of v.settings ?? [])
+          if (def.default !== undefined &&
+              next[def.id] === undefined) {
+            if (next === prev) next = {...prev};
+            next[def.id] = def.default;
+          }
+      return next;
+    });
+  }, [agentViews, settingsLoaded]);
+  const entities = useMemo(() => allViews.flatMap(v => v.entities ?? [])
+    .slice().sort((a, b) => b.name.length - a.name.length), [allViews]);
   const entitySpans = useMemo<Span[]>(() => entities.map(e => ({
     passageId: '', kind: e.kind, text: e.name, detail: e.detail,
   })), [entities]);
@@ -1030,13 +1231,16 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     return marksInText(idx, text);
   };
   const aug = useMemo(() => {
-    const out: Record<string, Partial<(typeof book.passages)[number]>> = {};
-    (book.views ?? []).forEach(v => (v.augmentations ?? []).forEach(a => {
+    const out: Record<string, Partial<(typeof book.passages)[number]>> =
+      Object.create(null);
+    // Book views first, agent views last: user-built overrides
+    // book-provided on the same passage field (SPEC precedence).
+    allViews.forEach(v => (v.augmentations ?? []).forEach(a => {
       const {passageId, ...fields} = a;
       out[passageId] = {...(out[passageId] ?? {}), ...fields};
     }));
     return out;
-  }, [book]);
+  }, [allViews]);
   const merged = useMemo(
     () => book.passages.map(p => ({...p, ...(aug[p.id] ?? {})})),
     [book, aug]);
@@ -1310,7 +1514,96 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // core destinations + buttons book plugins declare in meta.json
   // (`rail: {icon,label,panel}`), so plugin surfaces like Practice are
   // discoverable — no long-press archaeology to reach a sheet.
-  const railItems: {icon: string; label: string; panel: Panel}[] = [
+  // Agent lane handlers (build 15). Every mutation queues behind
+  // the stored-store load, applies to the latest store, and
+  // persists BEFORE state commits — a failed write surfaces as
+  // an error, never as "Installed" (validator NO-GO).
+  const applyAgentOp = (
+    fn: (s: AgentStore) => AgentStore, success?: string,
+  ): Promise<void> => {
+    markDirty('agentViews');
+    agentTouchedRef.current = true;
+    const run = agentQueueRef.current.then(async () => {
+      const loaded = agentLoadRef.current
+        ? await agentLoadRef.current : agentStoreRef.current;
+      const base = agentAppliedRef.current
+        ? agentStoreRef.current : loaded;
+      const next = fn(base);
+      if (next !== base)
+        await setJSON(key.agentViews(book.meta.slug), next);
+      agentStoreRef.current = next;
+      agentAppliedRef.current = true;
+      setAgentStore(next);
+      if (success) setAgentNotice(success);
+    });
+    agentQueueRef.current = run.catch(() => {});
+    return run;
+  };
+  const persistAgentStore = (
+    fn: (s: AgentStore) => AgentStore,
+  ) => {
+    void applyAgentOp(fn).catch((e: Error) =>
+      setAgentNotice(`Agent view update failed: ${e.message}`));
+  };
+  const exportPacket = () => {
+    void share.share({
+      title: `${book.meta.title} — book packet`,
+      message: JSON.stringify(buildBookPacket(
+        book, Date.now(), agentViews))});
+  };
+  const installAgent = () => {
+    if (agentOverCap) {
+      setAgentNotice(
+        `Agent view: too large (cap ${MAX_AGENT_VIEW_CHARS} characters)`);
+      return;
+    }
+    try {
+      const {view, version} = parseAgentView(agentInput, passageIds);
+      const bookTotals = {
+        entities: 0, augmentations: 0,
+        settings: book.meta.settings?.length ?? 0,
+        settingOptions: (book.meta.settings ?? []).reduce(
+          (n, x) => n + (x.options?.length ?? 0), 0),
+        entityNameChars: 0, textChars: 0};
+      for (const v of book.views ?? []) {
+        const t = agentViewTotals(v);
+        bookTotals.entities += t.entities;
+        bookTotals.augmentations += t.augmentations;
+        bookTotals.settings += t.settings;
+        bookTotals.settingOptions += t.settingOptions;
+        bookTotals.entityNameChars += t.entityNameChars;
+        bookTotals.textChars += t.textChars;
+      }
+      void applyAgentOp(
+        s => installAgentView(
+          s, view, version, Date.now(), bookTotals),
+        `Installed ${view.title} v${version}`)
+        .then(() => setAgentInput(''))
+        .catch((e: Error) =>
+          setAgentNotice(`Install failed: ${e.message}`));
+    } catch (e) {
+      setAgentNotice(e instanceof Error ? e.message : String(e));
+    }
+  };
+  // Picture-book viewer (build 15): host owns progress; page and
+  // hotspot navigation move it through goToPassage.
+  const openViewer = () => {
+    if (!book.viewer) return;
+    setViewerPage(viewerPageForPassage(
+      book.viewer, currentRef, indexById));
+    setPanel('none');
+    setViewerOpen(true);
+  };
+  const viewerGo = (page: number, passageId?: string) => {
+    if (!book.viewer) return;
+    setViewerPage(clampViewerPage(book.viewer, page));
+    const ref = passageId ??
+      book.viewer.pages[clampViewerPage(book.viewer, page)]?.passageId;
+    if (ref && indexById.has(ref))
+      goToPassage(indexById.get(ref)!);
+  };
+  const railItems: {icon: string; label: string; panel: Panel;
+    action?: 'viewer'}[] = [
     {icon: 'list', label: 'Contents', panel: 'contents' as Panel},
     {icon: 'search', label: 'Search', panel: 'search' as Panel},
     {icon: 'fileText', label: 'Dictionary', panel: 'dictionary' as Panel},
@@ -1320,9 +1613,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       ? [{icon: pl.rail.icon, label: pl.rail.label, panel: pl.rail.panel as Panel}] : []),
     ...(entities.length && !(book.meta.plugins ?? []).some(pl => pl.rail?.panel === 'entities')
       ? [{icon: 'users', label: 'Entity index', panel: 'entities' as Panel}] : []),
+    ...(book.viewer
+      ? [{icon: 'eye', label: 'Picture book', panel: 'none' as Panel,
+          action: 'viewer' as const}] : []),
+    {icon: 'sparkle', label: 'Agent', panel: 'agent' as Panel},
     {icon: 'clock', label: 'Reading stats', panel: 'stats' as Panel},
     {icon: 'settings', label: 'Settings', panel: 'settings' as Panel},
-  ].filter((item, i, arr) => arr.findIndex(x => x.panel === item.panel) === i);
+  ].filter((item, i, arr) => item.action ||
+    arr.findIndex(x => x.panel === item.panel && !x.action) === i);
   const demoPassage = merged[0];
   // Whole-book derivations are memoized (NO-GO round 6): search,
   // dictionary lookup/occurrences, and time-left used to rescan
@@ -1472,14 +1770,15 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   };
   const bookSettings = useMemo(() => {
     const byId = new Map<string, NonNullable<BookPackage['meta']['settings']>[number]>();
-    for (const s of [...(book.meta.settings ?? []),
+    for (const s of [...agentViews.flatMap(v => v.settings ?? []),
+        ...(book.meta.settings ?? []),
         ...(book.views ?? []).flatMap(v => v.settings ?? [])])
       if (!byId.has(s.id)) byId.set(s.id, s);
     return [...byId.values()]
       .filter(s => !['fontSize', 'columnMode', 'lineSpacing',
         'marginWidth'].includes(s.id))
       .slice(0, 128);
-  }, [book]);
+  }, [book, agentViews]);
   const vocabSpans = useMemo(
     () => book.spans.filter(sp => sp.kind === 'vocab'), [book]);
   const spanDetailByText = useMemo(() => {
@@ -1491,11 +1790,11 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const practiceDetail = (w: string) => spanDetailByText.get(w) ?? '';
   const strokePaths = useMemo(() => {
     const m = new Map<string, string[]>();
-    for (const v of book.views ?? [])
+    for (const v of [...agentViews, ...(book.views ?? [])])
       for (const st of v.strokes ?? [])
         if (!m.has(st.char)) m.set(st.char, st.paths);
     return m;
-  }, [book]);
+  }, [book, agentViews]);
   if (!width || !height) return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)} />);
@@ -1595,12 +1894,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         <ScrollView showsVerticalScrollIndicator={false}
           contentContainerStyle={{gap: 6, alignItems: 'center'}}>
         {railItems.map(item => (
-          <IconButton key={item.panel} icon={item.icon as never} label={item.label}
+          <IconButton key={item.action ?? item.panel} icon={item.icon as never} label={item.label}
             accessibilityLabel={panel === item.panel
               ? `${item.label}, open` : item.label}
             variant={panel === item.panel ? 'primary' : 'secondary'}
             surface="glass" size="sm"
-            onPress={() => setPanel(panel === item.panel ? 'none' : item.panel)} />
+            onPress={() => item.action === 'viewer' ? openViewer()
+              : setPanel(panel === item.panel ? 'none' : item.panel)} />
         ))}
         </ScrollView>
       </GlassSurface>
@@ -1652,6 +1952,97 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         </Pressable>
       </Modal>
 
+      {/* Declarative picture-book viewer (build 15): full-screen
+          Astryx Dialog, host chrome always present — escape to
+          the standard frame, progress, prev/next — the book's
+          pages/hotspots render inside and can never trap the
+          reader. Invalid viewer data never reaches here (guarded
+          at install/load; standard frame is the fallback). */}
+      {!!book.viewer && (
+        <Dialog isOpen={viewerOpen} variant="fullscreen"
+          onOpenChange={open => setViewerOpen(open)}>
+          <View style={{flex: 1,
+            backgroundColor: tokens.color.backgroundBody}}>
+            <TopBar title={book.viewer.title ?? book.meta.title}
+              subtitle={`${viewerPage + 1} of ${book.viewer.pages.length}`}
+              onBack={() => setViewerOpen(false)}
+              actions={<IconButton icon="close" label="Exit picture book"
+                variant="secondary" size="sm"
+                onPress={() => setViewerOpen(false)} />} />
+            <ScrollView showsVerticalScrollIndicator={false}
+              contentContainerStyle={{padding: 16, paddingBottom: 24,
+                alignItems: 'center'}}>
+              <View style={{width: '100%',
+                maxWidth: Math.min(760, width)}}>
+                <VStack gap={3}>
+                  {(() => {
+                    const page = book.viewer.pages[
+                      clampViewerPage(book.viewer, viewerPage)];
+                    const img = page.image ??
+                      (page.passageId
+                        ? passageAt(page.passageId)?.image : undefined);
+                    return (<>
+                      {!!img && (
+                        <View style={{position: 'relative'}}>
+                          <AstryxImage src={img} fit="contain"
+                            radius="container" ratio={4 / 3}
+                            alt={page.text || book.meta.title} />
+                          {page.hotspots.map((h, hi) => (
+                            <Pressable key={hi}
+                              accessibilityLabel={h.label}
+                              onPress={() => {
+                                const dest = hotspotDestination(
+                                  book.viewer!, viewerPage, h,
+                                  indexById);
+                                viewerGo(dest.page, dest.passageId);
+                              }}
+                              style={{position: 'absolute',
+                                left: `${h.x * 100}%`,
+                                top: `${h.y * 100}%`,
+                                width: `${h.w * 100}%`,
+                                height: `${h.h * 100}%`,
+                                minWidth: 44, minHeight: 44,
+                                alignItems: 'center',
+                                justifyContent: 'flex-end',
+                                paddingBottom: 4}}>
+                              <Badge label={h.label} variant="info" />
+                            </Pressable>))}
+                        </View>)}
+                      {!!page.text &&
+                        <Text type="body" maxFontSizeMultiplier={1.3}>
+                          {page.text}</Text>}
+                      {!img && page.hotspots.map((h, hi) => (
+                        <Button key={hi} label={h.label}
+                          variant="secondary" onPress={() => {
+                            const dest = hotspotDestination(
+                              book.viewer!, viewerPage, h, indexById);
+                            viewerGo(dest.page, dest.passageId);
+                          }} />))}
+                    </>);
+                  })()}
+                  <ProgressBar label="Picture book progress"
+                    isLabelHidden
+                    value={Math.round((viewerPage + 1) /
+                      book.viewer.pages.length * 100)} max={100} />
+                  <HStack gap={2}>
+                    <Button label="Previous" variant="secondary"
+                      icon="chevronLeft"
+                      isDisabled={viewerPage <= 0}
+                      onPress={() => viewerGo(viewerPage - 1)} />
+                    <View style={{flex: 1}} />
+                    <Button label="Next" variant="primary"
+                      icon="chevronRight"
+                      isDisabled={viewerPage >=
+                        book.viewer.pages.length - 1}
+                      onPress={() => viewerGo(viewerPage + 1)} />
+                  </HStack>
+                  <Button label="Standard reader" variant="secondary"
+                    onPress={() => setViewerOpen(false)} />
+                </VStack>
+              </View>
+            </ScrollView>
+          </View>
+        </Dialog>)}
       <BottomSheet isOpen={panel !== 'none'} label="Reader panel" height="capped"
         onOpenChange={open => { if (!open) { setPanel('none'); setMenuPassage(null); } }}>
         <ScrollView ref={panelScrollRef} showsVerticalScrollIndicator={false}
@@ -1748,7 +2139,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 update('brightness', Math.round(v * 20) / 20)} />
             <Divider />
             {bookSettings.map(s => s.type === 'toggle' ? (
-              <Switch key={s.id} label={s.label} value={settings[s.id] !== false}
+              <Switch key={s.id} label={s.label}
+                value={settings[s.id] !== undefined
+                  ? settings[s.id] !== false : s.default !== false}
                 onChange={(v: boolean) => update(s.id, v)} />
             ) : (s.type === 'segmented' || s.type === 'picker') &&
                 (s.options ?? []).length > 8 ? (
@@ -1784,6 +2177,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Button label="Highlights" variant="secondary" onPress={() => setPanel('highlights')} />
             <Button label="Dictionary" variant="secondary" onPress={() => setPanel('dictionary')} />
             <Button label="Reading stats" variant="secondary" onPress={() => setPanel('stats')} />
+            <Button label="Agent" variant="secondary" icon="sparkle" onPress={() => setPanel('agent')} />
+            {!!book.viewer &&
+              <Button label="Picture book" variant="secondary" icon="eye" onPress={openViewer} />}
             {plugins.has('annotations') &&
               <Button label="Annotations" variant="secondary" onPress={() => setPanel('notes')} />}
             {entities.length > 0 &&
@@ -2041,6 +2437,66 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 </Text>}
             </>}
           </VStack>)}
+        {panel === 'agent' && (
+          <VStack gap={3}><Heading level={3}>Agent</Heading>
+            <Button label="Export book packet" icon="share"
+              variant="secondary" onPress={exportPacket} />
+            <AstryxTextInput label="Agent view JSON" isLabelHidden
+              placeholder="Paste agent view JSON" value={agentInput}
+              onChange={(v: string) => {
+                setAgentOverCap(v.length > MAX_AGENT_VIEW_CHARS);
+                setAgentInput(v.slice(0, MAX_AGENT_VIEW_CHARS));
+                if (v.length > MAX_AGENT_VIEW_CHARS)
+                  setAgentNotice(
+                    `Agent view: too large (${v.length} ` +
+                    `characters, cap ${MAX_AGENT_VIEW_CHARS})`);
+              }} />
+            <Button label="Install agent view" icon="sparkle"
+              variant="primary" isDisabled={!agentInput.trim()}
+              onPress={installAgent} />
+            {!!agentNotice && <Text type="supporting" color="secondary"
+              maxFontSizeMultiplier={1.3}>{agentNotice}</Text>}
+            {Object.values(agentStore.views).length === 0
+              ? <EmptyState title="No agent views installed" isCompact />
+              : Object.values(agentStore.views).slice(0, 32).map(entry => (
+                <Card key={entry.current.view.id} padding={3}>
+                  <VStack gap={2}>
+                    <HStack gap={2} vAlign="center">
+                      <View style={{flex: 1, minWidth: 0}}>
+                        <Text type="body" weight="semibold" maxLines={2}>
+                          {entry.current.view.title}</Text>
+                      </View>
+                      <Badge label={`v${entry.current.version}`}
+                        variant="info" />
+                    </HStack>
+                    <Switch label="Enabled"
+                      value={entry.current.enabled}
+                      onChange={(v: boolean) => persistAgentStore(
+                        s => setAgentViewEnabled(s,
+                          entry.current.view.id, v, Date.now()))} />
+                    {!!entry.previous &&
+                      <Button
+                        label={`Roll back to v${entry.previous.version}`}
+                        variant="secondary"
+                        onPress={() => persistAgentStore(
+                          s => rollbackAgentView(s,
+                            entry.current.view.id, Date.now()))} />}
+                  </VStack>
+                </Card>))}
+            {agentStore.log.length > 0 && (<>
+              <Heading level={4}>Install log</Heading>
+              {agentStore.log.slice(0, 20).map((e, i) => (
+                <Text key={`${e.at}-${i}`} type="supporting"
+                  color="secondary" maxFontSizeMultiplier={1.3}>
+                  {`${new Date(e.at).toLocaleString()} · ${e.action} · ${e.title} v${e.version}`}
+                </Text>))}
+              {agentStore.log.length > 20 &&
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3}>
+                  {`Showing 20 of ${agentStore.log.length} log entries`}
+                </Text>}
+            </>)}
+          </VStack>)}
         {panel === 'stats' && (
           <VStack gap={4}><Heading level={3}>Reading stats</Heading>
             <ProgressBar label="Reading progress" isLabelHidden
@@ -2096,7 +2552,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               onChange={(v: number) => {
                 const goalMinutes = Math.round(v / 5) * 5;
                 setDaily(d => ({...d, goalMinutes}));
-                void updateDailyReading(d => ({...d, goalMinutes}))
+                void updateDailyReading(d =>
+                  ({...d, goalMinutes, goalChosen: true}))
                   .then(setDaily).catch(() => {});
               }} />
             <Divider />

@@ -6,7 +6,7 @@ right column. Builder does not self-certify a release: an independent
 validator runs `native/scripts/validate.py` + this ledger before ship
 (see AGENTS.md / VALIDATION.md).
 
-Build 14 shipped to TestFlight 2026-12-23 (validator GO round 9; Duo verdict pending, not device-verified; incl. folded Duo library fix from Cindy's 2026-12-23 front-screen screenshot: 3-across narrow grid, scroll paddingBottom 64->24 inside safe area, smaller top-bar/… buttons; safe-area edges explicit — top 16dp floor, bottom inset off so progress sits at bottom, layout diagnostics in stats panel; CI real iPhone+iPad Simulator screenshots, empty library, no Duo form factor in Simulator): OPDS search (Atom search link + OpenSearch description + OPDS 2.0 templated link; auth still missing — credential storage decision), EPUB illustrations (img passages, capped data URIs, alt captions, fixed-layout still missing), stroke-order practice (package strokes data on Astryx Vector, three-kingdoms 天/下/大/义/人; other books need package data). Typecheck + validate.py pass incl. build-14 units. Build 13 shipped to TestFlight 2026-12-23 (validator GO round 3; Duo verdict pending, not device-verified): collections/tags + library search/sort (organize sheet, minimalist page kept), justification + reader brightness (dim overlay, no system-brightness API), daily reading goal + streak (global daily seconds), Latin/CJK font pairing (legacy font migrates; bundled fonts still missing). Typecheck + validate.py pass incl. library-tools units. Last evaluated: build 10 Duo screenshot 2026-12-23 (Alice columns ending ~60%, progress at very bottom, rail top white segment) — build 11 shipped 2026-12-23 (validator GO round 4) addresses it, Duo verdict pending, not device-verified. Build 12 shipped to TestFlight 2026-12-23 (validator GO round 11; commit 028b8a63, run 51414116590; Duo verdict pending, not device-verified): in-app EPUB import + OPDS catalogs + phrase highlights; typecheck + validate.py pass incl. NO-GO round 10 fixtures (aggregate entity/augmentation/settings caps, AC dictionary-suffix links, stored user-data guards + dirty-load guards, search/mark indexes + query cap, margin Sets + pagination height cache + slider debounce, capped panel/catalog lists, library aggregate caps + save-then-commit, download semaphore/abort + install dedupe/tombstones, trace cap, chunked decode, AppState stats) (spans index/entity single-pass/memoized aug+stats, meta-only update probe, download timeouts, catalog concurrency, serialized library mutations + generation guards, XML comment/CDATA metadata scanning, TOC pending anchor ids, slug content hash, OPDS typeless links, phrase continuation offsets). Earlier: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified. Build 9 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes highlights + export + spacing/margins, margin-marker floor fix, and Highlights-panel Highlight ¶n current button. Build 10 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes chapter picker + multi-chapter sanguo, tap-anchored span card, full native theme palettes; validator NO-GO round fixed (neutral-dark selected-row contrast, chapter-qualified refs, remaining used tokens, contents scroll-to-current, search truncation count); typecheck + validate.py pass. Build 11 shipped 2026-12-23 (validator GO round 4; Duo verdict pending, not device-verified): dictionary lookup beyond spans, user-configurable catalogs, reading stats/time-left, read-aloud queue (honest partial — no speech engine in RN/Expo core, no new native dep), Alice actual-fill fix + rail segment fix; typecheck + validate.py pass incl. actual-fill simulation.
+Build 15 candidate (not shipped, not device-verified; validator NO-GO rounds 1–2 fixed, independent re-validation pending): sync export/import bundle (share + paste, merge semantics in src/sync.ts), external agent lane (book packet export, paste-install declarative views with passage-ID validation, per-book store + install log/rollback/enable-disable, merged into augmentation/settings pipeline), declarative picture-book viewer (views/viewer.json SDK-contract partial — no WebView dep exists or was added; full-screen Astryx Dialog host renderer with escape/progress/hotspots, standard-frame fallback) + picture-book demo package in the catalog. Typecheck + validate.py pass incl. build-15 fixtures (see burn-down log). Build 14 shipped to TestFlight 2026-12-23 (validator GO round 9; Duo verdict pending, not device-verified; incl. folded Duo library fix from Cindy's 2026-12-23 front-screen screenshot: 3-across narrow grid, scroll paddingBottom 64->24 inside safe area, smaller top-bar/… buttons; safe-area edges explicit — top 16dp floor, bottom inset off so progress sits at bottom, layout diagnostics in stats panel; CI real iPhone+iPad Simulator screenshots, empty library, no Duo form factor in Simulator): OPDS search (Atom search link + OpenSearch description + OPDS 2.0 templated link; auth still missing — credential storage decision), EPUB illustrations (img passages, capped data URIs, alt captions, fixed-layout still missing), stroke-order practice (package strokes data on Astryx Vector, three-kingdoms 天/下/大/义/人; other books need package data). Typecheck + validate.py pass incl. build-14 units. Build 13 shipped to TestFlight 2026-12-23 (validator GO round 3; Duo verdict pending, not device-verified): collections/tags + library search/sort (organize sheet, minimalist page kept), justification + reader brightness (dim overlay, no system-brightness API), daily reading goal + streak (global daily seconds), Latin/CJK font pairing (legacy font migrates; bundled fonts still missing). Typecheck + validate.py pass incl. library-tools units. Last evaluated: build 10 Duo screenshot 2026-12-23 (Alice columns ending ~60%, progress at very bottom, rail top white segment) — build 11 shipped 2026-12-23 (validator GO round 4) addresses it, Duo verdict pending, not device-verified. Build 12 shipped to TestFlight 2026-12-23 (validator GO round 11; commit 028b8a63, run 51414116590; Duo verdict pending, not device-verified): in-app EPUB import + OPDS catalogs + phrase highlights; typecheck + validate.py pass incl. NO-GO round 10 fixtures (aggregate entity/augmentation/settings caps, AC dictionary-suffix links, stored user-data guards + dirty-load guards, search/mark indexes + query cap, margin Sets + pagination height cache + slider debounce, capped panel/catalog lists, library aggregate caps + save-then-commit, download semaphore/abort + install dedupe/tombstones, trace cap, chunked decode, AppState stats) (spans index/entity single-pass/memoized aug+stats, meta-only update probe, download timeouts, catalog concurrency, serialized library mutations + generation guards, XML comment/CDATA metadata scanning, TOC pending anchor ids, slug content hash, OPDS typeless links, phrase continuation offsets). Earlier: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified. Build 9 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes highlights + export + spacing/margins, margin-marker floor fix, and Highlights-panel Highlight ¶n current button. Build 10 shipped 2026-12-23 (validator GO) — Duo verdict pending, not device-verified. Includes chapter picker + multi-chapter sanguo, tap-anchored span card, full native theme palettes; validator NO-GO round fixed (neutral-dark selected-row contrast, chapter-qualified refs, remaining used tokens, contents scroll-to-current, search truncation count); typecheck + validate.py pass. Build 11 shipped 2026-12-23 (validator GO round 4; Duo verdict pending, not device-verified): dictionary lookup beyond spans, user-configurable catalogs, reading stats/time-left, read-aloud queue (honest partial — no speech engine in RN/Expo core, no new native dep), Alice actual-fill fix + rail segment fix; typecheck + validate.py pass incl. actual-fill simulation.
 
 ## Core reader
 
@@ -41,11 +41,11 @@ Build 14 shipped to TestFlight 2026-12-23 (validator GO round 9; Duo verdict pen
 | Entity index (Alice) | done | done (build 6) | entities moved into alice/views/entity-index.json package data; inline underlined entities → popover; Entity index panel w/ passage counts (round 6: one Aho-Corasick pass over the book, computed only while the panel is open — was a full book filter per entity per render; spans likewise indexed by passage once, augmentations/stats/search/lookup memoized) |
 | Pinyin layer (sanguo, machine-generated Ch.1) | done | done | views fetched at install (build 6); Ch.1 only — labeled in book subtitle + contents Ch.1 note (build 10); polyphone errors possible |
 | English layer (sanguo Ch.1, 31/31) | done | done | views fetched at install (build 6); no English past Ch.1 — labeled Ch.1 only (build 10) |
-| Agent view rendering (declarative JSON) | done | partial | augmentations+settings merged; layout columns not generic; no code/data() views |
+| Agent view rendering (declarative JSON) | done | partial (build 15 candidate, not device-verified) | augmentations+settings merged; layout columns not generic; no code/data() views; agent-installed views override book views on collision |
 | MCP server (list/packet/passages/install_view/import_epub) | done (local) | n/a | mcp/server.py tested; not shipped in app |
-| Agent access in-app (MCP/App Intents) | missing | missing | spec'd; external lane (package URL/QR) only |
-| Custom HTML viewers + client SDK | missing | missing | spec'd (build-order step 9); picture-book demo not built |
-| Plugin sandbox/permissions/kill switch | missing | missing | declarative JSON only today, so no code execution surface yet |
+| Agent access in-app (MCP/App Intents) | missing | partial (build 15 candidate) | external lane built: book packet export (meta/settings schema/capped passages/existing views) via share sheet, paste-install view JSON validated against passage IDs (unknown IDs/caps reject by name), per-book namespaced store, install log + rollback + enable/disable kill switch, wired into augmentation/settings/entities merge. In-app MCP/App Intents still missing — native-module decision |
+| Custom HTML viewers + client SDK | missing | partial (build 15 candidate) | declarative SDK-contract form only: views/viewer.json {sdkVersion, pages:[passageId/image/text/hotspots]} validated/capped (src/viewer.ts), full-screen Astryx Dialog renderer, host escape + progress + prev/next always present, hotspot tap navigates host progress, invalid viewer falls back to standard frame at install/load; picture-book demo package (original story, generated PNG art) in library.json catalog. Arbitrary HTML/JS viewer + SDK bridge still missing — no WebView dependency exists in the app and none was added; that is a native-module decision |
+| Plugin sandbox/permissions/kill switch | missing | partial (build 15 candidate) | declarative JSON only, so no code execution surface; agent views get enable/disable kill switch + rollback + install log; per-capability permission grants still missing |
 
 ## Distribution
 
@@ -265,14 +265,88 @@ Build 14 shipped to TestFlight 2026-12-23 (validator GO round 9; Duo verdict pen
   invalidates on merged identity. Fixtures in validate.py;
   typecheck clean, validate.py ALL PASS. Not device-verified,
   independent re-validation + Duo verdict pending.
-- Build 13 candidate: collections/search/sort, justification +
-  reader brightness, daily goal/streak, font pairing (validator
-  NO-GO round 1 fixed: prototype-slug safety, daily/library
-  pre-load merges, collection cap labels + idempotent add).
+- Build 13 shipped to TestFlight 2026-12-23 (validator GO round 3;
+  Duo verdict pending, not device-verified): collections/search/
+  sort, justification + reader brightness, daily goal/streak,
+  font pairing (validator NO-GO round 1 fixed: prototype-slug
+  safety, daily/library pre-load merges, collection cap labels +
+  idempotent add).
+- Build 14 shipped to TestFlight 2026-12-23 (validator GO round 9;
+  Duo verdict pending, not device-verified): OPDS search (Atom
+  search link + OpenSearch description + OPDS 2.0 templated link;
+  auth still missing), EPUB illustrations (img passages, capped
+  data URIs, alt captions; fixed-layout missing), stroke-order
+  practice (package strokes on Astryx Vector, three-kingdoms
+  天/下/大/义/人), folded Duo library fix (3-across narrow grid,
+  scroll padding, smaller top-bar/… buttons), explicit safe-area
+  edges (top 16dp floor, bottom inset off), CI iPhone+iPad
+  Simulator screenshots (empty library, chrome evidence only).
+  Typecheck clean, validate.py ALL PASS incl. build-14 units.
+- Build 15 candidate (not shipped/dispatched; independent
+  validation + Duo verdict pending): sync export/import
+  (src/sync.ts pure bundle/parse/merge + store IO; organize-sheet
+  Export via share, paste-import with confirm + summary; merge
+  semantics documented in sync.ts), external agent lane
+  (src/agent.ts packet/parse/install/rollback/enable + guard;
+  reader rail Agent panel; enabled views merge into
+  augmentations/settings/entities/strokes, agent overrides book),
+  declarative picture-book viewer (src/viewer.ts guard/navigation;
+  views/viewer.json handled in package install + stored load with
+  standard-frame fallback; full-screen Astryx Dialog, host escape,
+  progress, hotspot navigation syncing host progress) +
+  picture-book/ demo package added to library.json. Build bumped
+  to 15 in app.json + package.json. Typecheck clean, validate.py
+  ALL PASS incl. build-15 sync/agent/viewer fixtures (merge
+  newer/stale, named rejections, packet caps, install/rollback/
+  disable, demo viewer guard + hotspot destinations). Validator
+  NO-GO round fixed: sync merge caps reject by name instead of
+  slicing books/collections/lastOpened/marks (merged bundle
+  re-guarded; export discovers retained removed-book slugs via
+  tracked index + storage-key enumeration), exportedAt/stats/
+  daily/progress sanity clamps + future daily days rejected,
+  confirm sheet discloses catalog fetch + settings overwrite,
+  missing sort/goal/theme no longer clobber (explicit theme
+  'auto' syncs), agent aggregate caps across views matching
+  package caps (entities/settings/options/chars/store size,
+  combined with book views at install, enforced on reload),
+  '__proto__'/reserved view ids rejected + null-prototype
+  stores, install-before-load queued behind the load with
+  persist-first failure surfacing, half-valid agent views reject
+  by name (malformed/unknown-field entries; strokes in contract,
+  layout/capabilities rejected). Also: serialized sync import
+  with snapshot rollback (best effort — AsyncStorage has no
+  transactions), sync timestamp only after a completed share,
+  agent setting defaults applied, rollback preserves disabled,
+  viewer meta entry honored or rejected, hotspot min size +
+  badge label cap, strict sdkVersion, truncated untrusted
+  strings in errors, paste over-cap named errors, packet
+  truncation flagged in rules + per passage. Validator NO-GO
+  round 2 fixed: viewer guard accepts its own stored action
+  shape (guard -> JSON -> re-guard roundtrip on the demo
+  package fixture-checked; invalid/conflicting actions reject),
+  sync presence tracked end-to-end (sortChosen/goalChosen on
+  guarded prefs/daily, set by the sort/goal controls and by
+  import, preserved across lastOpened/reading updates, legacy
+  stored defaults read as unchosen) so the collect path no
+  longer mints default sort/goal as choices, first import
+  (syncedAt 0) fills missing settings/theme/sort/goal only and
+  clobbers nothing set on this device (confirm + summary
+  wording say so), export serializes through a size check
+  against the 8M import cap before share/timestamp-mark with a
+  named error. Residuals: paste edit clears the previewed
+  bundle, slug index prunes empty retained slugs on
+  export/import, agent views colliding with core reader
+  setting ids or empty reject by name. Fixtures for each
+  blocking defect in validate.py; typecheck clean, validate.py
+  ALL PASS. Not device-verified, independent re-validation +
+  Duo verdict pending.
 - Remaining, in priority order: drag text-selection + document
   picker device verification (native-module decisions); true
-  Astryx Popover if an inline-text anchor lands; widgets; HTML
-  SDK; agent lane; sync; TTS engine (needs native dep decision);
+  Astryx Popover if an inline-text anchor lands; widgets
+  (native-module/App Group decision); arbitrary HTML viewer +
+  SDK bridge (WebView native-module decision); in-app MCP/App
+  Intents (native-module decision); automatic sync (user-owned
+  store decision); TTS engine (needs native dep decision);
   OPDS auth (credential-storage decision); EPUB fixed-layout.
 
 ## Reader-app benchmark (Apple Books / Kindle / Kobo / Libby / Readwise, 2026-12-22)
@@ -292,7 +366,7 @@ note apps + read-aloud.
 | Dictionary lookup beyond book spans | P1 | partial (build 11 shipped, Duo verdict pending) | Dictionary panel (rail/contents/menu/span-card Look up): book vocab+entity entries ranked exact/headword-in-phrase/prefix/substring/definition, plus occurrences of any word in the text with snippets + jump, counts never silently truncated (search cap 20 / browse cap 30 both labeled Showing X of Y — validator NO-GO round); system dictionary NOT available (no RN/Expo core API) and panel says so |
 | Line spacing / margins / justification | P1 | partial, build 13 shipped, Duo verdict pending (spacing+margins sliders build 9; Left/Justified alignment build 13, demo+reader, pagination unchanged — justification does not change line count) |
 | Reading stats/goals, time-left | P2 | partial (build 11 shipped, Duo verdict pending) | stats panel: progress, time left in chapter + book (one field only, bilingual not double-counted; 350 CJK chars/min, 200 Latin words/min stated rates), today/total reading time + sessions persisted per book (15s flush + on close, loaded-flag guard so a pre-load flush can't clobber stored totals with EMPTY_STATS — validator NO-GO round; today resets local day), reading time in library detail; goals build 13 shipped, Duo verdict pending (daily minutes goal, global today, streak; reminder missing) |
-| Sync progress/notes across devices | P2 | missing (on-device only by design; needs user-owned store) |
+| Sync progress/notes across devices | P2 | partial, build 15 candidate (not device-verified) | versioned JSON bundle (per-book progress/settings/bookmarks/highlights/rangeHighlights/notes/practice/stats/theme + collections/libraryPrefs/dailyReading/catalogs) export via share sheet, paste-import with confirm + result summary; untrusted import shape-guarded/capped with named errors; merge: union marks/notes/practice, furthest progress, stats max/merge, settings/theme/sort/goal imported-wins only when bundle newer than device's last sync timestamp (documented in src/sync.ts). No server/account — bundle moves by hand; automatic sync still missing |
 | Read-aloud / TTS, audiobook pairing | P2 | partial (build 11 shipped, honest, Duo verdict pending) | no speech engine in RN/Expo core and no new native dep added, so no audio is claimed: stats panel builds/previews the exact read-aloud queue from current passage (sentence chunks ≤180 chars, per-chunk language with zh fallback past sanguo Ch.1 English), language + rate persisted; panel labeled Not in this build. Audiobook pairing missing |
 | Collections/tags/library search+sort | P2 | partial, build 13 shipped, Duo verdict pending (collections per book in detail, search title/author/collection, sort recent/title/author/progress in organize sheet; library page stays minimalist) |
 | OPDS / federated catalogs, EPUB import | P1 | partial (build 12 shipped, Duo verdict pending: user catalogs + OPDS browse/acquisition + in-app EPUB import, Duo verdict pending; OPDS search/auth + picker device check missing, see Distribution) |

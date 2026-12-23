@@ -6,7 +6,8 @@ import {
   type Collections, type DailyReading, type LibraryPrefs,
 } from './library-tools';
 import {
-  MAX_CATALOG_CONCURRENCY, MAX_META_CONCURRENCY, dedupeCatalogUrls,
+  MAX_CATALOG_CONCURRENCY, MAX_META_CONCURRENCY, clampFutureMs,
+  createSerialQueue, dedupeCatalogUrls,
   mapWithConcurrency, probePackageUpdate, type PackageUpdate,
 } from './reader-tools';
 import {MAX_EPUB_BYTES, isEpubBytes, parseEpub} from './epub';
@@ -25,12 +26,18 @@ import {
   MAX_TOTAL_SETTINGS, MAX_TOTAL_SETTING_OPTIONS, guardLibrary,
   guardMeta, settingOptionCount,
   guardPassages, guardView, guardViewsIndex, httpUrlOf,
+  shortUntrusted,
 } from './package-guard';
 import {MAX_PACKAGE_VIEWS as MAX_STORED_VIEWS} from './download';
 import {
   MAX_INSTALLED_BOOKS, MAX_LIBRARY_PASSAGE_CHARS,
   packagePassageChars,
 } from './reader-tools';
+import {guardViewer, type ViewerPackage} from './viewer';
+import {
+  buildSyncBundle, mergeSyncBundles, syncSlugsFromStorageKeys,
+  syncSlugsToRetain, type SyncBundle, type SyncSummary,
+} from './sync';
 
 const INSTALLED = 'books.installed.v1'; // BookPackage[] installed by URL
 export const key = {
@@ -46,6 +53,9 @@ export const key = {
   collections: 'books.collections.v1',
   libraryPrefs: 'books.libraryPrefs.v1',
   dailyReading: 'books.dailyReading.v1',
+  agentViews: (slug: string) => `books.agentViews.${slug}`,
+  syncSyncedAt: 'books.syncSyncedAt.v1',
+  syncSlugIndex: 'books.syncSlugIndex.v1',
 };
 export async function loadInstalled(): Promise<BookPackage[]> {
   try {
@@ -94,8 +104,17 @@ export async function loadInstalled(): Promise<BookPackage[]> {
               views.push(g.view);
             } catch { /* drop the malformed view, keep the book */ }
           }
+        // Stored viewer re-guarded (build 15): an invalid stored
+        // viewer drops to the standard frame, never crashes.
+        let viewer: ViewerPackage | undefined;
+        if (pkg.viewer !== undefined) {
+          try {
+            viewer = guardViewer(pkg.viewer,
+              new Set(passages.map(p => p.id)));
+          } catch { viewer = undefined; }
+        }
         const pkgChars = packagePassageChars({meta, passages, spans,
-          views, source: typeof pkg.source === 'string'
+          views, viewer, source: typeof pkg.source === 'string'
             ? pkg.source : '',
           coverUrl: typeof pkg.coverUrl === 'string'
             ? pkg.coverUrl : undefined});
@@ -103,6 +122,7 @@ export async function loadInstalled(): Promise<BookPackage[]> {
           continue;
         libraryChars += pkgChars;
         out.push({meta, passages, spans, views,
+          ...(viewer ? {viewer} : {}),
           source: typeof pkg.source === 'string' ? pkg.source : '',
           ...(pkg.sourceKind === 'epub' || pkg.sourceKind === 'package'
             ? {sourceKind: pkg.sourceKind} : {}),
@@ -224,6 +244,23 @@ export async function fetchPackage(
   // Book-provided views/plugins travel with the package: views/index.json
   // lists view files (layers, entity index, agent views).
   const views: NonNullable<BookPackage['views']> = [];
+  let viewer: ViewerPackage | undefined;
+  // Viewer meta entry honored or rejected (validator NO-GO): the
+  // declared entry names the viewer file under views/; an entry
+  // pointing elsewhere (viewer.html, ../, absolute) or an
+  // unsupported declared sdkVersion means no declarative viewer
+  // (standard-frame fallback) — views/viewer.json is then NOT
+  // silently substituted. No declaration defaults to
+  // views/viewer.json, as before.
+  const declaredEntry = meta.viewer?.entry;
+  const declaredSdkOk = !meta.viewer?.sdkVersion ||
+    /^1\.\d{1,3}$/.test(meta.viewer.sdkVersion);
+  const declaredViewerFile = !declaredSdkOk ? null
+    : declaredEntry === undefined ? 'viewer.json'
+    : /^views\/[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(declaredEntry) &&
+        !declaredEntry.includes('..')
+      ? declaredEntry.slice('views/'.length) : null;
+  let viewsBytesTotal = 0;
   const idxRes = await fetchCappedJson<unknown>(
     base + 'views/index.json', MAX_META_BYTES, 'views/index.json')
     .catch((e: Error) => {
@@ -238,14 +275,19 @@ export async function fetchPackage(
     // Aggregate cap across index + every view file, enforced as
     // each file lands: per-file caps alone allowed 64 x 16 MB.
     let viewsBytes = idxRes.bytes.length;
+    viewsBytesTotal = viewsBytes;
     let viewsTextChars = 0;
     let viewsEntities = 0; let viewsAugmentations = 0;
     let viewsNames = 0;
     let viewsOptions = settingOptionCount(meta.settings);
     let viewsSettings = meta.settings?.length ?? 0;
     for (const f of files) {
-      if (typeof f !== 'string' || f.includes('..') || f.startsWith('/'))
-        throw new Error(`Package views: invalid view file name ${String(f)}`);
+      if (typeof f !== 'string' || f.length > 200 ||
+          f.includes('..') || f.startsWith('/'))
+        throw new Error(
+          `Package views: invalid view file name ${shortUntrusted(f)}`);
+      if (f === 'viewer.json' && declaredViewerFile !== 'viewer.json')
+        continue; // undeclared/rejected viewer: standard fallback
       const vRes = await fetchCappedJson<unknown>(
         base + 'views/' + f, MAX_VIEW_BYTES, `views/${f}`)
         .catch((e: Error) => {
@@ -254,10 +296,22 @@ export async function fetchPackage(
         });
       if (vRes?.ok) {
         viewsBytes += vRes.bytes.length;
+        viewsBytesTotal = viewsBytes;
         if (viewsBytes > MAX_VIEWS_TOTAL_BYTES)
           throw new Error(
             `Package views: total size past aggregate cap ` +
             `(${MAX_VIEWS_TOTAL_BYTES / 1048576} MB across all view files)`);
+        if (f === declaredViewerFile) {
+          // Declarative picture-book viewer (build 15): guarded
+          // against this edition's passage IDs; invalid = no
+          // viewer (standard-frame fallback), never a failed
+          // install. Aggregate bytes above still bound it.
+          try {
+            viewer = guardViewer(vRes.json,
+              new Set(passages.map(p => p.id)));
+          } catch { viewer = undefined; }
+          continue;
+        }
         const g = guardView(vRes.json, `views/${f}`);
         const {view, textChars} = g;
         viewsEntities += g.entities;
@@ -297,7 +351,22 @@ export async function fetchPackage(
       }
     }
   }
-  return {meta, passages, spans, views, source: base,
+  if (!viewer && declaredViewerFile) {
+    const vRes = await fetchCappedJson<unknown>(
+      base + 'views/' + declaredViewerFile, MAX_VIEW_BYTES,
+      `views/${declaredViewerFile}`)
+      .catch(() => null);
+    if (vRes?.ok &&
+        viewsBytesTotal + vRes.bytes.length <=
+          MAX_VIEWS_TOTAL_BYTES) {
+      try {
+        viewer = guardViewer(vRes.json,
+          new Set(passages.map(p => p.id)));
+      } catch { viewer = undefined; }
+    }
+  }
+  return {meta, passages, spans, views,
+    ...(viewer ? {viewer} : {}), source: base,
     sourceKind: 'package', coverUrl: base + 'cover.jpg',
     ...(epubCover ? {coverUrl: epubCover} : {})};
 }
@@ -478,7 +547,14 @@ export function updateDailyReading(
 ): Promise<DailyReading> {
   const run = dailyQueue.then(async () => {
     const cur = await loadDailyReading();
-    const next = fn(cur);
+    const raw = fn(cur);
+    // Presence: an update that changes the goal marks it chosen;
+    // one that carries it along (reading seconds, import fill)
+    // preserves the flag unless fn set it explicitly.
+    const next: DailyReading = {...raw,
+      goalChosen: raw.goalChosen ??
+        (raw.goalMinutes !== cur.goalMinutes
+          ? true : cur.goalChosen)};
     dailyCache = next;
     await setJSON(key.dailyReading, next);
     return next;
@@ -534,11 +610,220 @@ export function updateLibraryPrefs(
 ): Promise<LibraryPrefs> {
   const run = prefsQueue.then(async () => {
     const cur = await loadLibraryPrefs();
-    const next = fn(cur);
+    const raw = fn(cur);
+    // Presence: changing sort marks it chosen; carrying it along
+    // (lastOpened updates) preserves the flag. The sort selector
+    // sets sortChosen explicitly so re-choosing the current
+    // default still counts as a choice.
+    const next: LibraryPrefs = {...raw,
+      sortChosen: raw.sortChosen ??
+        (raw.sort !== cur.sort ? true : cur.sortChosen)};
     prefsCache = next;
     await setJSON(key.libraryPrefs, next);
     return next;
   });
   prefsQueue = run.catch(() => {});
   return run;
+}
+
+/** Sync bundle IO (build 15, pure merge in src/sync.ts): collect
+ * every per-book user-data key for the given slugs plus the
+ * global collections/prefs/daily/catalogs, or merge an imported
+ * bundle into current stored state and write it back. Import
+ * writes keys for slugs that are not installed too — retained
+ * user data applies when the book is (re)installed, same rule as
+ * removing a book. Export includes retained removed-book data:
+ * slugs are discovered from the installed list, a tracked slug
+ * index, collections/lastOpened keys, and AsyncStorage key
+ * enumeration, so a removed book's notes are never silently
+ * left out of the bundle (validator NO-GO). The last-sync
+ * timestamp records only after a completed export share (the
+ * caller marks it) and on import; imported settings win only
+ * when the bundle is newer than it (see sync.ts). Import/export
+ * are serialized through one queue; import snapshots every key
+ * it will write and rolls back best-effort on failure —
+ * AsyncStorage has no transactions, so a crash mid-import can
+ * still land partially, and the error says which happened. */
+const syncQueue = createSerialQueue();
+async function readBookUserData(slug: string) {
+  const [progress, settings, bookmarks, highlights,
+    rangeHighlights, notes, practice, stats, theme] =
+    await Promise.all([
+      getJSON<unknown>(key.progress(slug), null),
+      getJSON<unknown>(key.settings(slug), null),
+      getJSON<unknown>(key.bookmarks(slug), null),
+      getJSON<unknown>(key.highlights(slug), null),
+      getJSON<unknown>(key.rangeHighlights(slug), null),
+      getJSON<unknown>(key.notes(slug), null),
+      getJSON<unknown>(key.practice(slug), null),
+      getJSON<unknown>(key.stats(slug), null),
+      getJSON<unknown>(key.theme(slug), null),
+    ]);
+  return {progress, settings, bookmarks, highlights,
+    rangeHighlights, notes, practice, stats, theme};
+}
+async function loadSyncSlugIndex(): Promise<string[]> {
+  const raw = await getJSON<unknown>(key.syncSlugIndex, []);
+  return Array.isArray(raw)
+    ? raw.filter((x): x is string =>
+        typeof x === 'string' && x.length <= 200).slice(0, 5000)
+    : [];
+}
+async function setSyncSlugIndex(slugs: string[]) {
+  // Replace, never just grow (prune path): callers pass the
+  // retained set (syncSlugsToRetain), so slugs with no data left
+  // drop out instead of riding every future export.
+  await setJSON(key.syncSlugIndex, [...new Set(slugs)]);
+}
+async function discoverSyncSlugs(
+  seed: string[],
+): Promise<string[]> {
+  const slugs = new Set(seed);
+  for (const slug of await loadSyncSlugIndex()) slugs.add(slug);
+  try {
+    for (const slug of syncSlugsFromStorageKeys(
+        await AsyncStorage.getAllKeys())) slugs.add(slug);
+  } catch { /* enumeration unavailable: index + seed still cover */ }
+  const [collections, prefs] = await Promise.all(
+    [loadCollections(), loadLibraryPrefs()]);
+  for (const slug of Object.keys(collections)) slugs.add(slug);
+  for (const slug of Object.keys(prefs.lastOpened)) slugs.add(slug);
+  return [...slugs];
+}
+export async function collectSyncBundle(
+  slugs: string[], exportedAt: number,
+): Promise<SyncBundle> {
+  const books: Record<string, unknown> = Object.create(null);
+  for (const slug of [...new Set(slugs)])
+    books[slug] = await readBookUserData(slug);
+  const [collections, libraryPrefs, dailyReading, catalogs] =
+    await Promise.all([loadCollections(), loadLibraryPrefs(),
+      loadDailyReading(), loadCatalogUrls()]);
+  // Guarded prefs/daily carry sortChosen/goalChosen presence;
+  // buildSyncBundle omits unchosen defaults (NO-GO round 2).
+  return buildSyncBundle(
+    {books, collections, libraryPrefs, dailyReading, catalogs},
+    exportedAt);
+}
+/** Collect an export bundle (installed + retained removed-book
+ * slugs). Does NOT record the sync timestamp: the caller marks
+ * it only after the share actually completes, so a dismissed
+ * share sheet cannot make this device treat its own settings as
+ * already-synced. */
+export function exportSyncBundle(
+  installedSlugs: string[],
+): Promise<SyncBundle> {
+  return syncQueue.enqueue(async () => {
+    const slugs = await discoverSyncSlugs(installedSlugs);
+    const collected = await collectSyncBundle(slugs, Date.now());
+    // Prune empty retained slugs from bundle + index; installed
+    // books and slugs with data/collections/lastOpened stay.
+    const retain = syncSlugsToRetain(collected, installedSlugs);
+    const books: SyncBundle['books'] = Object.create(null);
+    for (const slug of retain) books[slug] = collected.books[slug];
+    const bundle = {...collected, books};
+    await setSyncSlugIndex(retain);
+    return bundle;
+  });
+}
+export async function markSyncExported(exportedAt: number) {
+  const raw = await getJSON<unknown>(key.syncSyncedAt, 0);
+  const prev = typeof raw === 'number' && Number.isFinite(raw)
+    ? clampFutureMs(raw) : 0;
+  await setJSON(key.syncSyncedAt,
+    Math.max(prev, clampFutureMs(exportedAt)));
+}
+const BOOK_SYNC_KEYS = [
+  key.progress, key.settings, key.bookmarks, key.highlights,
+  key.rangeHighlights, key.notes, key.practice, key.stats,
+  key.theme,
+];
+export function importSyncBundle(
+  imported: SyncBundle, installedSlugs: string[],
+): Promise<{summary: SyncSummary; catalogs: string[]}> {
+  return syncQueue.enqueue(async () => {
+    const slugs = await discoverSyncSlugs([...installedSlugs,
+      ...Object.keys(imported.books),
+      ...Object.keys(imported.collections),
+      ...Object.keys(imported.libraryPrefs.lastOpened)]);
+    const local = await collectSyncBundle(slugs, Date.now());
+    const syncedAtRaw = await getJSON<unknown>(key.syncSyncedAt, 0);
+    const localSyncedAt = typeof syncedAtRaw === 'number' &&
+      Number.isFinite(syncedAtRaw) && syncedAtRaw > 0
+      ? clampFutureMs(syncedAtRaw) : 0;
+    // Merge first: cap violations throw by name before any write.
+    const {bundle, summary} = mergeSyncBundles(
+      local, imported, localSyncedAt);
+    const writeKeys = [
+      ...Object.keys(bundle.books).flatMap(slug =>
+        BOOK_SYNC_KEYS.map(k => k(slug))),
+      key.collections, key.libraryPrefs, key.dailyReading,
+      CATALOGS, key.syncSyncedAt, key.syncSlugIndex,
+    ];
+    const snapshot = new Map<string, string | null>();
+    for (const k of writeKeys)
+      snapshot.set(k, await AsyncStorage.getItem(k));
+    const [prevCollections, prevPrefs, prevDaily] =
+      await Promise.all([loadCollections(), loadLibraryPrefs(),
+        loadDailyReading()]);
+    try {
+      for (const [slug, data] of Object.entries(bundle.books)) {
+        await setJSON(key.progress(slug), data.progress);
+        await setJSON(key.settings(slug), data.settings);
+        await setJSON(key.bookmarks(slug), data.bookmarks);
+        await setJSON(key.highlights(slug), data.highlights);
+        await setJSON(key.rangeHighlights(slug),
+          data.rangeHighlights);
+        await setJSON(key.notes(slug), data.notes);
+        await setJSON(key.practice(slug), data.practice);
+        await setJSON(key.stats(slug), data.stats);
+        // Absent theme stays absent (presence semantics): writing
+        // 'auto' would mint an explicit choice nobody made.
+        if (data.theme !== undefined)
+          await setJSON(key.theme(slug), data.theme);
+        else await AsyncStorage.removeItem(key.theme(slug));
+      }
+      // Global values go through the shared cache/queues so a
+      // reader or library already holding them sees the merged
+      // value; absent sort/goal keep this device's current ones.
+      await updateCollections(() => bundle.collections);
+      await updateLibraryPrefs(cur => ({
+        sort: bundle.libraryPrefs.sort ?? cur.sort,
+        // A sort that arrived in the bundle is a chosen sort;
+        // an absent one preserves this device's presence flag.
+        ...(bundle.libraryPrefs.sort !== undefined
+          ? {sortChosen: true} : {}),
+        lastOpened: bundle.libraryPrefs.lastOpened}));
+      await updateDailyReading(cur => ({
+        days: bundle.dailyReading.days,
+        goalMinutes: bundle.dailyReading.goalMinutes ??
+          cur.goalMinutes,
+        ...(bundle.dailyReading.goalMinutes !== undefined
+          ? {goalChosen: true} : {})}));
+      await saveCatalogUrls(bundle.catalogs);
+      await setSyncSlugIndex(
+        syncSlugsToRetain(bundle, installedSlugs));
+      await setJSON(key.syncSyncedAt,
+        Math.max(localSyncedAt, imported.exportedAt));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      try {
+        for (const [k, raw] of snapshot)
+          if (raw === null) await AsyncStorage.removeItem(k);
+          else await AsyncStorage.setItem(k, raw);
+        await updateCollections(() => prevCollections);
+        await updateLibraryPrefs(() => prevPrefs);
+        await updateDailyReading(() => prevDaily);
+      } catch (rollbackError) {
+        throw new Error(
+          `Sync import failed (${msg}) and rollback was ` +
+          `incomplete (${rollbackError instanceof Error
+            ? rollbackError.message : rollbackError}) — ` +
+          'some merged data may remain');
+      }
+      throw new Error(
+        `Sync import failed and was rolled back: ${msg}`);
+    }
+    return {summary, catalogs: bundle.catalogs};
+  });
 }

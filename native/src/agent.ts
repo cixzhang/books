@@ -1,0 +1,694 @@
+// Agent lane, external form (build 15): the reader exports a book
+// packet (meta + settings schema + capped passages + existing
+// views) through the share sheet; an external agent answers with a
+// declarative view JSON (augmentations/settings/entities/strokes —
+// data, never code) that the reader pastes back in. Install
+// validates the whole view against the contract and this
+// edition's passage IDs and rejects anything half-valid by name —
+// malformed entries are never silently dropped into a view that
+// then reports "Installed". Installed views live in a per-book
+// namespaced store with an install log, one-step rollback to the
+// previous version, and an enable/disable kill switch. Enabled
+// agent views merge into the same augmentation/settings pipeline
+// as book-provided views, overriding them on collision (SPEC
+// precedence: user-built > shared > book-provided). In-app MCP /
+// App Intents remain a native-module decision (FEATURES.md).
+// Pure module: validate.py fixture-checks it.
+import {
+  guardView, shortUntrusted, MAX_ENTITY_NAME_CHARS,
+  MAX_PACKAGE_PASSAGE_CHARS, MAX_PASSAGE_FIELD_CHARS,
+  MAX_TOTAL_AUGMENTATIONS, MAX_TOTAL_ENTITIES,
+  MAX_TOTAL_ENTITY_NAME_CHARS, MAX_TOTAL_SETTINGS,
+  MAX_TOTAL_SETTING_OPTIONS,
+} from './package-guard';
+import type {BookPackage, SettingDef, ViewPackage} from './types';
+
+export const PACKET_FORMAT = 'threadbound-book-packet';
+export const MAX_PACKET_PASSAGES = 2000;
+export const MAX_PACKET_FIELD_CHARS = 2000;
+export const MAX_PACKET_TOTAL_CHARS = 1_500_000;
+export const MAX_AGENT_VIEW_CHARS = 4_000_000;
+export const MAX_AGENT_AUGMENTATIONS = 10000;
+export const MAX_AGENT_ENTITIES = 5000;
+export const MAX_AGENT_SETTINGS = 32;
+export const MAX_AGENT_VIEWS = 32;
+export const MAX_AGENT_LOG = 50;
+/** Aggregate caps across ALL installed agent views (validator
+ * NO-GO): per-view caps alone allowed 32 views x 5k entities /
+ * 32 settings / 4M chars — past what the reader renders/scans.
+ * Totals match the package aggregate caps (package-guard), and
+ * the serialized store (current + previous + log) is bounded
+ * like a package's view files (32MB aggregate). */
+export const MAX_AGENT_TOTAL_ENTITIES = MAX_TOTAL_ENTITIES;
+export const MAX_AGENT_TOTAL_AUGMENTATIONS = MAX_TOTAL_AUGMENTATIONS;
+export const MAX_AGENT_TOTAL_SETTINGS = MAX_TOTAL_SETTINGS;
+export const MAX_AGENT_TOTAL_SETTING_OPTIONS =
+  MAX_TOTAL_SETTING_OPTIONS;
+export const MAX_AGENT_TOTAL_ENTITY_NAME_CHARS =
+  MAX_TOTAL_ENTITY_NAME_CHARS;
+export const MAX_AGENT_TOTAL_TEXT_CHARS = MAX_PACKAGE_PASSAGE_CHARS;
+export const MAX_AGENT_STORE_CHARS = 32_000_000;
+/** Core reader setting ids (App.tsx settings panel + layer
+ * toggles): an agent view defining one would hijack the host
+ * control sharing that settings key, so it rejects by name. */
+export const CORE_SETTING_IDS = new Set([
+  'textSize', 'fontSize', 'columnMode', 'lineSpacing',
+  'marginWidth', 'latinFont', 'cjkFont', 'textAlign',
+  'brightness', 'speechLang', 'speechRate',
+  'showPinyin', 'showEnglish',
+]);
+
+export interface BookPacket {
+  format: typeof PACKET_FORMAT;
+  version: 1;
+  exportedAt: number;
+  book: {
+    slug: string; title: string; subtitle?: string;
+    author?: string; kind: string; languagePair?: string[];
+    chapters?: BookPackage['meta']['chapters'];
+    settings: SettingDef[];
+    plugins?: {id: string; capabilities: string[]}[];
+  };
+  passageCount: number;
+  passagesTruncated: boolean;
+  passages: {id: string; zh?: string; py?: string; en?: string;
+    hasImage?: boolean; truncated?: boolean}[];
+  existingViews: {id: string; title: string; source: string}[];
+  viewContract: {
+    format: string; fields: string[]; caps: Record<string, number>;
+    rules: string[];
+  };
+}
+
+/** The packet an external agent builds a view from. Passage text
+ * is capped per field and in total (a share-sheet payload, not a
+ * book dump) and truncation is flagged per passage and overall;
+ * passage IDs are the anchor currency — the returned view
+ * references IDs, never copied text positions. */
+export function buildBookPacket(
+  book: BookPackage, exportedAt: number,
+  agentViews: ViewPackage[] = [],
+): BookPacket {
+  const settingsById = new Map<string, SettingDef>();
+  for (const s of [...(book.meta.settings ?? []),
+      ...(book.views ?? []).flatMap(v => v.settings ?? []),
+      ...agentViews.flatMap(v => v.settings ?? [])])
+    if (!settingsById.has(s.id)) settingsById.set(s.id, s);
+  const passages: BookPacket['passages'] = [];
+  let chars = 0;
+  for (const p of book.passages) {
+    if (passages.length >= MAX_PACKET_PASSAGES) break;
+    const cut = (v?: string) => v
+      ? v.slice(0, MAX_PACKET_FIELD_CHARS) : undefined;
+    const truncated = [p.zh, p.py, p.en].some(
+      v => v !== undefined && v.length > MAX_PACKET_FIELD_CHARS);
+    const entry = {id: p.id,
+      ...(cut(p.zh) ? {zh: cut(p.zh)} : {}),
+      ...(cut(p.py) ? {py: cut(p.py)} : {}),
+      ...(cut(p.en) ? {en: cut(p.en)} : {}),
+      ...(p.image ? {hasImage: true} : {}),
+      ...(truncated ? {truncated: true} : {})};
+    const n = (entry.zh?.length ?? 0) + (entry.py?.length ?? 0) +
+      (entry.en?.length ?? 0);
+    if (chars + n > MAX_PACKET_TOTAL_CHARS && passages.length) break;
+    chars += n;
+    passages.push(entry);
+  }
+  return {
+    format: PACKET_FORMAT, version: 1, exportedAt,
+    book: {
+      slug: book.meta.slug, title: book.meta.title,
+      ...(book.meta.subtitle ? {subtitle: book.meta.subtitle} : {}),
+      ...(book.meta.author ? {author: book.meta.author} : {}),
+      kind: book.meta.kind,
+      ...(book.meta.languagePair
+        ? {languagePair: book.meta.languagePair} : {}),
+      ...(book.meta.chapters ? {chapters: book.meta.chapters} : {}),
+      settings: [...settingsById.values()],
+      ...(book.meta.plugins ? {plugins: book.meta.plugins.map(
+        p => ({id: p.id, capabilities: p.capabilities}))} : {}),
+    },
+    passageCount: book.passages.length,
+    passagesTruncated: passages.length < book.passages.length,
+    passages,
+    existingViews: [
+      ...(book.views ?? []).map(v => ({
+        id: v.id, title: v.title, source: 'book'})),
+      ...agentViews.map(v => ({
+        id: v.id, title: v.title, source: 'agent'})),
+    ],
+    viewContract: {
+      format: 'Threadbound declarative view JSON (data, never code)',
+      fields: ['id', 'title', 'version?', 'augmentations?',
+        'settings?', 'entities?', 'strokes?'],
+      caps: {
+        augmentations: MAX_AGENT_AUGMENTATIONS,
+        entities: MAX_AGENT_ENTITIES,
+        settings: MAX_AGENT_SETTINGS,
+        totalChars: MAX_AGENT_VIEW_CHARS,
+        totalEntitiesAllViews: MAX_AGENT_TOTAL_ENTITIES,
+        totalSettingsAllViews: MAX_AGENT_TOTAL_SETTINGS,
+        totalSettingOptionsAllViews:
+          MAX_AGENT_TOTAL_SETTING_OPTIONS,
+      },
+      rules: [
+        'the packet is a capped excerpt: at most ' +
+          `${MAX_PACKET_PASSAGES} passages / ` +
+          `${MAX_PACKET_TOTAL_CHARS} characters, each field cut ` +
+          `at ${MAX_PACKET_FIELD_CHARS} characters (flagged ` +
+          'truncated) — passagesTruncated/passageCount say how ' +
+          'much of the book is shown; do not treat cut text as ' +
+          'the whole passage',
+        'augmentations: [{passageId, zh?, py?, en?}] — passageId ' +
+          'must exist in this edition; unknown IDs reject the ' +
+          'whole view by name',
+        'settings: [{id, label, type: toggle|slider|segmented|' +
+          'picker, default?, min?, max?, options?}] rendered by ' +
+          'the host in Settings; segmented/picker require ' +
+          'options and a default among them; ids colliding with ' +
+          'core reader settings (' +
+          [...CORE_SETTING_IDS].join(', ') + ') reject',
+        'entities: [{name, kind?, detail}] for the dictionary/index',
+        'strokes: [{char, paths}] SVG centerlines in a 100x100 box',
+        'only the fields above are accepted — layout, ' +
+          'capabilities, surface, or any other field rejects ' +
+          'the view by name; malformed entries reject, they ' +
+          'are never silently dropped',
+        'annotate, never mutate: a view adds layers, it cannot ' +
+          'change the book text',
+      ],
+    },
+  };
+}
+
+export interface InstalledAgentView {
+  view: ViewPackage;
+  version: number;
+  enabled: boolean;
+  installedAt: number;
+}
+export interface AgentLogEntry {
+  at: number;
+  action: 'install' | 'rollback' | 'enable' | 'disable';
+  viewId: string; title: string; version: number;
+}
+export interface AgentStore {
+  views: Record<string, {
+    current: InstalledAgentView;
+    previous?: InstalledAgentView;
+  }>;
+  log: AgentLogEntry[];
+}
+function emptyViews(): AgentStore['views'] {
+  // Null-prototype: view ids are agent-controlled; '__proto__'
+  // must never resolve to Object.prototype on lookup.
+  return Object.create(null);
+}
+export const EMPTY_AGENT_STORE: AgentStore = {views: emptyViews(), log: []};
+
+function isRec(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** View/setting ids are store keys and settings keys: a tight
+ * charset plus reserved-name rejection (validator NO-GO —
+ * '__proto__' as a view id corrupted plain-object stores). */
+export const AGENT_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+export function isAgentId(v: unknown): v is string {
+  return typeof v === 'string' && AGENT_ID_OK.test(v) &&
+    !RESERVED_IDS.has(v);
+}
+
+function fail(msg: string): never {
+  throw new Error(`Agent view: ${msg}`);
+}
+function checkKeys(
+  rec: Record<string, unknown>, allowed: string[], where: string,
+) {
+  for (const k of Object.keys(rec))
+    if (!allowed.includes(k))
+      fail(`${where}: unsupported field ${shortUntrusted(k)} ` +
+        `(contract fields: ${allowed.join(', ')})`);
+}
+function reqString(
+  v: unknown, where: string, max: number,
+): string {
+  if (typeof v !== 'string' || !v.trim())
+    fail(`${where} must be a non-empty string`);
+  if ((v as string).length > max)
+    fail(`${where} too large (cap ${max} characters)`);
+  return v as string;
+}
+
+/** Strict contract validation (validator NO-GO): guardView drops
+ * malformed package entries so a book still installs, but an
+ * agent view is one author's whole submission — every entry is
+ * checked here and anything malformed/unknown rejects by name
+ * before guardView normalizes the (now known-valid) shape. */
+function validateAgentViewShape(raw: Record<string, unknown>) {
+  checkKeys(raw, ['id', 'title', 'version', 'augmentations',
+    'settings', 'entities', 'strokes'], 'view');
+  if (!isAgentId(raw.id))
+    fail(`invalid id ${shortUntrusted(raw.id)} ` +
+      '(letters/digits/._-, not a reserved name)');
+  reqString(raw.title, 'title', 300);
+  if (raw.version !== undefined &&
+      (typeof raw.version !== 'number' ||
+       !Number.isInteger(raw.version) ||
+       raw.version < 1 || raw.version > 1_000_000))
+    fail(`invalid version ${shortUntrusted(raw.version)} ` +
+      '(positive integer)');
+  if (raw.augmentations !== undefined) {
+    if (!Array.isArray(raw.augmentations))
+      fail('augmentations must be a list');
+    if (raw.augmentations.length > MAX_AGENT_AUGMENTATIONS)
+      fail(`too many augmentations (cap ${MAX_AGENT_AUGMENTATIONS})`);
+    raw.augmentations.forEach((entry, i) => {
+      const where = `augmentations[${i}]`;
+      if (!isRec(entry)) fail(`${where} must be an object`);
+      checkKeys(entry, ['passageId', 'zh', 'py', 'en'], where);
+      reqString(entry.passageId, `${where}.passageId`, 500);
+      let fields = 0;
+      for (const f of ['zh', 'py', 'en'] as const)
+        if (entry[f] !== undefined) {
+          reqString(entry[f], `${where}.${f}`,
+            MAX_PASSAGE_FIELD_CHARS);
+          fields++;
+        }
+      if (!fields)
+        fail(`${where} needs at least one of zh/py/en`);
+    });
+  }
+  if (raw.entities !== undefined) {
+    if (!Array.isArray(raw.entities))
+      fail('entities must be a list');
+    if (raw.entities.length > MAX_AGENT_ENTITIES)
+      fail(`too many entities (cap ${MAX_AGENT_ENTITIES})`);
+    raw.entities.forEach((entry, i) => {
+      const where = `entities[${i}]`;
+      if (!isRec(entry)) fail(`${where} must be an object`);
+      checkKeys(entry, ['name', 'kind', 'detail'], where);
+      reqString(entry.name, `${where}.name`, MAX_ENTITY_NAME_CHARS);
+      if (entry.kind !== undefined)
+        reqString(entry.kind, `${where}.kind`, 100);
+      if (typeof entry.detail !== 'string')
+        fail(`${where}.detail must be a string`);
+      if ((entry.detail as string).length > MAX_PASSAGE_FIELD_CHARS)
+        fail(`${where}.detail too large ` +
+          `(cap ${MAX_PASSAGE_FIELD_CHARS} characters)`);
+    });
+  }
+  if (raw.settings !== undefined) {
+    if (!Array.isArray(raw.settings))
+      fail('settings must be a list');
+    if (raw.settings.length > MAX_AGENT_SETTINGS)
+      fail(`too many settings (cap ${MAX_AGENT_SETTINGS})`);
+    const seen = new Set<string>();
+    raw.settings.forEach((entry, i) => {
+      const where = `settings[${i}]`;
+      if (!isRec(entry)) fail(`${where} must be an object`);
+      checkKeys(entry, ['id', 'label', 'type', 'default', 'min',
+        'max', 'options'], where);
+      if (!isAgentId(entry.id) || (entry.id as string).length > 100)
+        fail(`${where}: invalid setting id ` +
+          shortUntrusted(entry.id));
+      if (seen.has(entry.id as string))
+        fail(`duplicate setting id ${shortUntrusted(entry.id)}`);
+      if (CORE_SETTING_IDS.has(entry.id as string))
+        fail(`setting id ${shortUntrusted(entry.id)} collides ` +
+          'with a core reader setting');
+      seen.add(entry.id as string);
+      reqString(entry.label, `${where}.label`, 200);
+      const type = entry.type;
+      if (type !== 'toggle' && type !== 'slider' &&
+          type !== 'segmented' && type !== 'picker')
+        fail(`${where}: invalid type ${shortUntrusted(type)}`);
+      const options = entry.options;
+      if (type === 'segmented' || type === 'picker') {
+        if (!Array.isArray(options) || !options.length)
+          fail(`${where}: ${type} requires options`);
+        if (options.length > 64)
+          fail(`${where}: too many options (cap 64)`);
+        const seenOpt = new Set<string>();
+        for (const o of options) {
+          reqString(o, `${where} option`, 200);
+          if (seenOpt.has(o as string))
+            fail(`${where}: duplicate option ${shortUntrusted(o)}`);
+          seenOpt.add(o as string);
+        }
+      } else if (options !== undefined) {
+        fail(`${where}: options only apply to segmented/picker`);
+      }
+      if (type === 'slider') {
+        for (const k of ['min', 'max'] as const)
+          if (entry[k] !== undefined &&
+              (typeof entry[k] !== 'number' ||
+               !Number.isFinite(entry[k]) ||
+               Math.abs(entry[k] as number) > 10000))
+            fail(`${where}.${k} must be a number within ±10000`);
+        if (typeof entry.min === 'number' &&
+            typeof entry.max === 'number' && entry.min >= entry.max)
+          fail(`${where}: min must be below max`);
+      } else if (entry.min !== undefined || entry.max !== undefined) {
+        fail(`${where}: min/max only apply to slider`);
+      }
+      if (entry.default !== undefined) {
+        const d = entry.default;
+        if (type === 'toggle' && typeof d !== 'boolean')
+          fail(`${where}.default must be a boolean`);
+        if (type === 'slider' &&
+            (typeof d !== 'number' || !Number.isFinite(d) ||
+             (typeof entry.min === 'number' && d < entry.min) ||
+             (typeof entry.max === 'number' && d > entry.max)))
+          fail(`${where}.default must be a number within min/max`);
+        if ((type === 'segmented' || type === 'picker') &&
+            (typeof d !== 'string' ||
+             !(options as string[]).includes(d)))
+          fail(`${where}.default must be one of its options`);
+      }
+    });
+  }
+  if (raw.strokes !== undefined) {
+    if (!Array.isArray(raw.strokes))
+      fail('strokes must be a list');
+    if (raw.strokes.length > 4096)
+      fail('too many strokes (cap 4096)');
+    const seen = new Set<string>();
+    raw.strokes.forEach((entry, i) => {
+      const where = `strokes[${i}]`;
+      if (!isRec(entry)) fail(`${where} must be an object`);
+      checkKeys(entry, ['char', 'paths'], where);
+      const char = entry.char;
+      if (typeof char !== 'string' || [...char].length !== 1)
+        fail(`${where}.char must be a single character`);
+      if (seen.has(char as string))
+        fail(`duplicate stroke char ${shortUntrusted(char)}`);
+      seen.add(char as string);
+      if (!Array.isArray(entry.paths) || !entry.paths.length)
+        fail(`${where}.paths must be a non-empty list`);
+      if (entry.paths.length > 64)
+        fail(`${where}: too many paths (cap 64)`);
+      for (const p of entry.paths)
+        if (typeof p !== 'string' || !p || p.length > 4000 ||
+            !/^[MLCQSTAZmlcqstaz0-9.,\s-]+$/.test(p))
+          fail(`${where}: invalid stroke path ` +
+            shortUntrusted(p));
+    });
+  }
+  // An empty view (no augmentations/settings/entities/strokes)
+  // installs as a named nothing in the panel: reject by name.
+  const entries = (Array.isArray(raw.augmentations)
+      ? raw.augmentations.length : 0) +
+    (Array.isArray(raw.settings) ? raw.settings.length : 0) +
+    (Array.isArray(raw.entities) ? raw.entities.length : 0) +
+    (Array.isArray(raw.strokes) ? raw.strokes.length : 0);
+  if (!entries)
+    fail('view is empty — needs at least one of augmentations, ' +
+      'settings, entities, strokes');
+}
+
+/** Parse + validate a pasted agent view against this edition's
+ * passage IDs. Unknown augmentation passage IDs, duplicate
+ * setting IDs, malformed entries, unsupported fields, and cap
+ * overruns reject by name — nothing installs half-valid. */
+export function parseAgentView(
+  text: string, passageIds: ReadonlySet<string>,
+): {view: ViewPackage; version: number} {
+  if (typeof text !== 'string' || !text.trim())
+    throw new Error('Agent view: paste a view JSON first');
+  if (text.length > MAX_AGENT_VIEW_CHARS)
+    throw new Error(
+      `Agent view: too large (${text.length} characters, ` +
+      `cap ${MAX_AGENT_VIEW_CHARS})`);
+  let raw: unknown;
+  try { raw = JSON.parse(text); }
+  catch { throw new Error('Agent view: not valid JSON'); }
+  if (!isRec(raw))
+    throw new Error('Agent view: must be a JSON object');
+  validateAgentViewShape(raw);
+  const {view} = guardView(raw, 'Agent view');
+  const unknown = [...new Set((view.augmentations ?? [])
+    .map(a => a.passageId).filter(id => !passageIds.has(id)))];
+  if (unknown.length)
+    throw new Error(
+      `Agent view: unknown passageId${unknown.length === 1 ? '' : 's'} ` +
+      `${unknown.slice(0, 5).map(id => shortUntrusted(id)).join(', ')}` +
+      (unknown.length > 5 ? ` and ${unknown.length - 5} more` : '') +
+      ' — not in this edition');
+  const version = typeof raw.version === 'number' ? raw.version : 1;
+  return {view: {...view, source: 'agent'}, version};
+}
+
+export interface AgentTotals {
+  entities: number; augmentations: number; settings: number;
+  settingOptions: number; entityNameChars: number;
+  textChars: number;
+}
+export function agentViewTotals(view: ViewPackage): AgentTotals {
+  let textChars = 0;
+  for (const a of view.augmentations ?? [])
+    textChars += (a.zh?.length ?? 0) + (a.py?.length ?? 0) +
+      (a.en?.length ?? 0);
+  let entityNameChars = 0;
+  for (const e of view.entities ?? []) {
+    entityNameChars += e.name.length;
+    textChars += e.name.length + e.detail.length;
+  }
+  for (const st of view.strokes ?? [])
+    textChars += st.paths.reduce((n, x) => n + x.length, 0);
+  return {
+    entities: view.entities?.length ?? 0,
+    augmentations: view.augmentations?.length ?? 0,
+    settings: view.settings?.length ?? 0,
+    settingOptions: (view.settings ?? []).reduce(
+      (n, s) => n + (s.options?.length ?? 0), 0),
+    entityNameChars, textChars,
+  };
+}
+function storeTotals(store: AgentStore): AgentTotals {
+  const out: AgentTotals = {entities: 0, augmentations: 0,
+    settings: 0, settingOptions: 0, entityNameChars: 0,
+    textChars: 0};
+  for (const entry of Object.values(store.views)) {
+    const t = agentViewTotals(entry.current.view);
+    out.entities += t.entities;
+    out.augmentations += t.augmentations;
+    out.settings += t.settings;
+    out.settingOptions += t.settingOptions;
+    out.entityNameChars += t.entityNameChars;
+    out.textChars += t.textChars;
+  }
+  return out;
+}
+/** Named aggregate-cap verdict for a prospective store, or null
+ * when it fits. Current views count toward the package-matching
+ * totals (they are what merges into the reader); current +
+ * previous + log count toward the serialized store size. */
+export function agentStoreCapError(
+  store: AgentStore, base?: AgentTotals,
+): string | null {
+  const own = storeTotals(store);
+  const t: AgentTotals = base ? {
+    entities: own.entities + base.entities,
+    augmentations: own.augmentations + base.augmentations,
+    settings: own.settings + base.settings,
+    settingOptions: own.settingOptions + base.settingOptions,
+    entityNameChars: own.entityNameChars + base.entityNameChars,
+    textChars: own.textChars + base.textChars,
+  } : own;
+  const checks: [string, number, number][] = [
+    ['entities', t.entities, MAX_AGENT_TOTAL_ENTITIES],
+    ['augmentations', t.augmentations,
+      MAX_AGENT_TOTAL_AUGMENTATIONS],
+    ['settings', t.settings, MAX_AGENT_TOTAL_SETTINGS],
+    ['setting options', t.settingOptions,
+      MAX_AGENT_TOTAL_SETTING_OPTIONS],
+    ['entity name characters', t.entityNameChars,
+      MAX_AGENT_TOTAL_ENTITY_NAME_CHARS],
+    ['view text characters', t.textChars,
+      MAX_AGENT_TOTAL_TEXT_CHARS],
+  ];
+  for (const [what, n, cap] of checks)
+    if (n > cap)
+      return `Agent views: too many ${what} across installed ` +
+        `views${base ? ' and book views' : ''} (${n}, cap ${cap})`;
+  const size = JSON.stringify(store).length;
+  if (size > MAX_AGENT_STORE_CHARS)
+    return `Agent views: installed store too large ` +
+      `(${size} characters, cap ${MAX_AGENT_STORE_CHARS})`;
+  return null;
+}
+
+function withLog(store: AgentStore, entry: AgentLogEntry): AgentStore {
+  return {...store,
+    log: [entry, ...store.log].slice(0, MAX_AGENT_LOG)};
+}
+function copyViews(store: AgentStore): AgentStore['views'] {
+  return Object.assign(emptyViews(), store.views);
+}
+
+/** Install (or replace) a view: the replaced version becomes the
+ * rollback target; store data is keyed by view id, so replacing
+ * in place keeps the reader's settings values. Aggregate caps
+ * across all installed views reject by name. */
+export function installAgentView(
+  store: AgentStore, view: ViewPackage, version: number, now: number,
+  base?: AgentTotals,
+): AgentStore {
+  if (!isAgentId(view.id))
+    fail(`invalid id ${shortUntrusted(view.id)}`);
+  if (!(view.augmentations?.length || view.settings?.length ||
+        view.entities?.length || view.strokes?.length))
+    fail('view is empty — needs at least one of augmentations, ' +
+      'settings, entities, strokes');
+  for (const setting of view.settings ?? [])
+    if (CORE_SETTING_IDS.has(setting.id))
+      fail(`setting id ${shortUntrusted(setting.id)} collides ` +
+        'with a core reader setting');
+  const existing = Object.prototype.hasOwnProperty.call(
+    store.views, view.id) ? store.views[view.id] : undefined;
+  if (!existing &&
+      Object.keys(store.views).length >= MAX_AGENT_VIEWS)
+    throw new Error(
+      `Agent views: limit reached (${MAX_AGENT_VIEWS} per book)`);
+  const views = copyViews(store);
+  views[view.id] = {
+    current: {view, version, enabled: true, installedAt: now},
+    ...(existing ? {previous: existing.current} : {}),
+  };
+  const next = withLog({...store, views}, {
+    at: now, action: 'install', viewId: view.id,
+    title: view.title, version});
+  const capError = agentStoreCapError(next, base);
+  if (capError) throw new Error(capError);
+  return next;
+}
+
+export function rollbackAgentView(
+  store: AgentStore, viewId: string, now: number,
+): AgentStore {
+  const entry = Object.prototype.hasOwnProperty.call(
+    store.views, viewId) ? store.views[viewId] : undefined;
+  if (!entry?.previous) return store;
+  const views = copyViews(store);
+  views[viewId] = {
+    // Rollback preserves the kill-switch state: rolling back a
+    // disabled view must not silently re-enable it.
+    current: {...entry.previous, enabled: entry.current.enabled},
+    previous: entry.current,
+  };
+  const next = withLog({...store, views}, {
+    at: now, action: 'rollback', viewId,
+    title: entry.previous.view.title,
+    version: entry.previous.version});
+  const capError = agentStoreCapError(next);
+  if (capError) throw new Error(capError);
+  return next;
+}
+
+export function setAgentViewEnabled(
+  store: AgentStore, viewId: string, enabled: boolean, now: number,
+): AgentStore {
+  const entry = Object.prototype.hasOwnProperty.call(
+    store.views, viewId) ? store.views[viewId] : undefined;
+  if (!entry || entry.current.enabled === enabled) return store;
+  const views = copyViews(store);
+  views[viewId] = {...entry, current: {...entry.current, enabled}};
+  return withLog({...store, views}, {
+    at: now, action: enabled ? 'enable' : 'disable', viewId,
+    title: entry.current.view.title,
+    version: entry.current.version});
+}
+
+/** Guard the stored per-book agent store on load: malformed
+ * entries drop, valid ones keep (same rule as user data), and
+ * the same aggregate caps as install are enforced — a stored
+ * store past the caps (legacy/corrupt) keeps the views that fit
+ * in stored order instead of reloading an unbounded merge. A
+ * previous version that alone busts the store-size cap drops
+ * before its current version does. */
+export function guardAgentStore(v: unknown): AgentStore {
+  if (!isRec(v)) return {views: emptyViews(), log: []};
+  const guardInstalled = (x: unknown): InstalledAgentView | undefined => {
+    if (!isRec(x) || !isRec(x.view)) return undefined;
+    try {
+      // Stored views carry the host-added source tag; the strict
+      // contract shape is checked on the author's fields.
+      const {source: _source, ...authored} = x.view;
+      validateAgentViewShape(authored);
+      const {view} = guardView(authored, 'stored agent view');
+      return {
+        view: {...view, source: 'agent'},
+        version: typeof x.version === 'number' &&
+          Number.isInteger(x.version) && x.version > 0
+          ? x.version : 1,
+        enabled: x.enabled !== false,
+        installedAt: typeof x.installedAt === 'number' &&
+          Number.isFinite(x.installedAt) ? x.installedAt : 0,
+      };
+    } catch { return undefined; }
+  };
+  const log: AgentLogEntry[] = [];
+  if (Array.isArray(v.log))
+    for (const e of v.log.slice(0, MAX_AGENT_LOG)) {
+      if (!isRec(e)) continue;
+      if (e.action !== 'install' && e.action !== 'rollback' &&
+          e.action !== 'enable' && e.action !== 'disable') continue;
+      if (!isAgentId(e.viewId)) continue;
+      log.push({
+        at: typeof e.at === 'number' && Number.isFinite(e.at)
+          ? e.at : 0,
+        action: e.action, viewId: e.viewId,
+        title: typeof e.title === 'string'
+          ? e.title.slice(0, 300) : e.viewId,
+        version: typeof e.version === 'number' &&
+          Number.isFinite(e.version) ? Math.floor(e.version) : 1,
+      });
+    }
+  let store: AgentStore = {views: emptyViews(), log};
+  if (isRec(v.views))
+    for (const [id, entry] of Object.entries(v.views)
+        .slice(0, MAX_AGENT_VIEWS)) {
+      if (!isAgentId(id) || !isRec(entry)) continue;
+      const current = guardInstalled(entry.current);
+      if (!current || current.view.id !== id) continue;
+      const previous = guardInstalled(entry.previous);
+      const withPrevious: AgentStore = {
+        views: Object.assign(copyViews(store), {
+          [id]: {current,
+            ...(previous && previous.view.id === id
+              ? {previous} : {})}}),
+        log};
+      if (!agentStoreCapError(withPrevious)) {
+        store = withPrevious;
+        continue;
+      }
+      const currentOnly: AgentStore = {
+        views: Object.assign(copyViews(store),
+          {[id]: {current}}),
+        log};
+      if (!agentStoreCapError(currentOnly)) store = currentOnly;
+      // else: this view busts an aggregate cap on reload — drop
+      // it, keep the views that fit.
+    }
+  return store;
+}
+
+/** Enabled agent views ready to merge. Augmentations pointing at
+ * passages this edition no longer has are dropped (degrade, never
+ * crash) — install-time validation is the strict gate. */
+export function enabledAgentViews(
+  store: AgentStore, passageIds: ReadonlySet<string>,
+): ViewPackage[] {
+  return Object.values(store.views)
+    .filter(e => e.current.enabled)
+    .map(e => {
+      const v = e.current.view;
+      const augmentations = (v.augmentations ?? [])
+        .filter(a => passageIds.has(a.passageId));
+      return {...v,
+        ...(augmentations.length ? {augmentations}
+          : {augmentations: undefined})};
+    });
+}

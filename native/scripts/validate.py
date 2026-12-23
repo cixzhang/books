@@ -44,8 +44,9 @@ check('alice entities occur in text', all(e['name'] in text for e in alice['enti
 check('no ghost buttons', "variant=\"ghost\"" not in app and "variant='ghost'" not in app)
 # surfaces: library detail, add-book, passage menu, practice, highlights export
 # surfaces: detail Open, add-book Install, save annotation, export,
-# practice Got-it, save phrase highlight (build 12)
-check('one primary max per surface (<=6 total)', app.count('variant="primary"') <= 6, str(app.count('variant="primary"')))
+# practice Got-it, save phrase highlight (build 12), sync Import and
+# merge, install agent view, picture-book Next (build 15)
+check('one primary max per surface (<=9 total)', app.count('variant="primary"') <= 9, str(app.count('variant="primary"')))
 check('AppHeader nav frame', 'AppHeader' in app and 'TopBar' in app)
 check('refresh top-right', 'icon="refresh"' in app)
 check('EmptyState not card', 'EmptyState' in app)
@@ -314,7 +315,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 14', _appjson['expo']['ios']['buildNumber'] == '14')
+check('build 15', _appjson['expo']['ios']['buildNumber'] == '15')
 
 # 4i. Build 12: in-app EPUB import / OPDS / phrase highlights.
 # No new dependency (native or JS): unzip/inflate/XML are pure TS in
@@ -557,13 +558,96 @@ check('safe area top floor / bottom off (Duo progress-at-bottom)',
       "edges={{top: 'maximum'" in app and "bottom: 'off'" in app
       and 'paddingTop: 16, paddingBottom: 8' in app
       and 'useInsets' in app and 'Layout' in app)
+
+# 4j. Build 15: sync bundle / agent lane / declarative viewer.
+_sync = open(os.path.join(NATIVE, 'src/sync.ts')).read()
+_agent = open(os.path.join(NATIVE, 'src/agent.ts')).read()
+_viewer = open(os.path.join(NATIVE, 'src/viewer.ts')).read()
+check('sync bundle pure + versioned + merge semantics documented',
+      'threadbound-sync' in _sync and 'mergeSyncBundles' in _sync
+      and 'react-native' not in _sync
+      and 'importedNewer' in _sync)
+check('sync UI organize sheet (export share, paste import, confirm)',
+      'Export sync bundle' in app and 'Paste sync bundle JSON' in app
+      and 'Import and merge' in app and 'parseSyncBundle' in app
+      and 'exportSyncBundle' in store and 'importSyncBundle' in store)
+check('agent lane pure (packet, validated install, log/rollback)',
+      'threadbound-book-packet' in _agent
+      and 'unknown passageId' in _agent
+      and 'rollbackAgentView' in _agent
+      and 'react-native' not in _agent)
+check('agent UI rail/panel + merge into aug/settings pipeline',
+      "label: 'Agent', panel: 'agent'" in app
+      and 'Export book packet' in app
+      and 'Install agent view' in app
+      and 'Install log' in app
+      and 'enabledAgentViews(agentStore, passageIds)' in app
+      and 'books.agentViews.' in store)
+check('viewer declarative (no WebView dep, host escape, hotspots)',
+      'guardViewer' in _viewer and 'hotspotDestination' in _viewer
+      and 'variant="fullscreen"' in app
+      and 'Exit picture book' in app
+      and 'Standard reader' in app
+      and 'react-native-webview' not in open(os.path.join(NATIVE, 'package.json')).read())
+check('viewer package install/load fallback (invalid = standard)',
+      'declaredViewerFile' in store and 'guardViewer(pkg.viewer' in store)
+# Build-15 validator NO-GO round: wiring that pure units cannot see.
+check('sync confirm discloses catalog fetch + settings overwrite',
+      'added and fetched' in app
+      and 'overwrite this device' in app)
+# Build-15 validator NO-GO round 2 wiring.
+check('sync first-import wording + export size gate + pending clear',
+      'on a first import they only fill in' in app
+      and 'serializeSyncBundle(bundle)' in app
+      and app.index('serializeSyncBundle(bundle)') <
+          app.index("result === 'shared'")
+      and 'setPendingSync(null);' in app
+      and 'sortChosen: true' in app and 'goalChosen: true' in app)
+check('sync presence flags + slug index prune path',
+      'sortChosen' in store and 'goalChosen' in store
+      and 'syncSlugsToRetain' in store
+      and 'setSyncSlugIndex' in store
+      and 'rememberSyncSlugs' not in store)
+check('sync export timestamp only after completed share',
+      "result === 'shared'" in app and 'markSyncExported' in app
+      and 'markSyncExported' in store
+      and 'Export cancelled' in app)
+check('sync import serialized + snapshot rollback (best effort)',
+      'syncQueue' in store and 'rolled back' in store
+      and 'discoverSyncSlugs' in store
+      and 'syncSlugIndex' in store
+      and 'getAllKeys' in store)
+check('agent install queues behind load, persist-first, failures named',
+      'agentLoadRef' in app and 'applyAgentOp' in app
+      and 'Install failed:' in app
+      and 'Agent view update failed:' in app)
+check('paste over-cap named errors (sync + agent)',
+      'syncOverCap' in app and 'agentOverCap' in app
+      and 'bundle too large' in app
+      and 'MAX_AGENT_VIEW_CHARS' in app)
+check('agent setting toggle default applied',
+      's.default !== false' in app
+      and 'bookDefaultSettings' in app)
+_pb_meta = json.load(open(os.path.join(ROOT, 'picture-book/meta.json')))
+_pb_pass = json.load(open(os.path.join(ROOT, 'picture-book/passages.json')))['passages']
+_pb_view = json.load(open(os.path.join(ROOT, 'picture-book/views/viewer.json')))
+_pb_lib = json.load(open(os.path.join(ROOT, 'library.json')))['books']
+check('picture-book demo package + catalog entry',
+      _pb_meta['slug'] == 'picture-book'
+      and _pb_meta['viewer']['entry'] == 'views/viewer.json'
+      and len(_pb_pass) == len(_pb_view['pages']) >= 6
+      and 'picture-book' in _pb_lib
+      and os.path.exists(os.path.join(ROOT, 'picture-book/cover.jpg'))
+      and all(pg['image'].startswith('data:image/png;base64,')
+              for pg in _pb_view['pages']))
+
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
 check('ledger statuses present', all(w in led for w in ['done', 'partial', 'missing']))
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -2786,6 +2870,633 @@ const expectCap = async (label, promise) => {
       console.log('INFO brace flood ms', ms);
     }
     console.log('INFO build14 units checked');
+    // Build 15 units: sync bundle, agent lane, declarative viewer.
+    const sync = require(process.argv[1] + '/sync.js');
+    const mkBundle = (exportedAt, book) => sync.buildSyncBundle({
+      books: {alice: book}, collections: {alice: ['Classics']},
+      libraryPrefs: {sort: 'title', lastOpened: {alice: 5}},
+      dailyReading: {days: {'2026-12-22': 600}, goalMinutes: 30},
+      catalogs: ['https://example.com/library.json']}, exportedAt);
+    const local15 = mkBundle(1000, {
+      progress: {percent: 40, ref: 'p4'}, settings: {textSize: 17},
+      bookmarks: ['p1'], highlights: ['p2'], practice: ['cat'],
+      rangeHighlights: [{id: 'x', ref: 'p2', field: 'en',
+        start: 0, end: 3, text: 'cat'}],
+      notes: {p2: 'local note', p3: 'keep'},
+      stats: {totalSeconds: 100, todaySeconds: 50,
+        todayDate: '2026-12-23', sessions: 2, lastReadAt: 10,
+        furthestIndex: 4}, theme: 'cindy-matcha'});
+    const imported15 = mkBundle(2000, {
+      progress: {percent: 30, ref: 'p3'}, settings: {textSize: 20},
+      bookmarks: ['p1', 'p9'], highlights: ['p8'], practice: ['dog'],
+      rangeHighlights: [{id: 'y', ref: 'p8', field: 'en',
+        start: 1, end: 4, text: 'dog'}],
+      notes: {p2: 'imported note'},
+      stats: {totalSeconds: 80, todaySeconds: 90,
+        todayDate: '2026-12-23', sessions: 5, lastReadAt: 20,
+        furthestIndex: 9}, theme: 'wada-garden'});
+    const merged15 = sync.mergeSyncBundles(local15, imported15, 1500);
+    const mb = merged15.bundle.books.alice;
+    if (mb.progress.percent !== 40 || mb.progress.ref !== 'p4' ||
+        mb.settings.textSize !== 20 || mb.theme !== 'wada-garden' ||
+        mb.bookmarks.join() !== 'p1,p9' ||
+        mb.highlights.join() !== 'p2,p8' ||
+        mb.practice.join() !== 'cat,dog' ||
+        mb.rangeHighlights.length !== 2 ||
+        mb.notes.p2 !== 'imported note' || mb.notes.p3 !== 'keep' ||
+        mb.stats.totalSeconds !== 100 || mb.stats.todaySeconds !== 90 ||
+        mb.stats.sessions !== 5 || mb.stats.furthestIndex !== 9 ||
+        !merged15.summary.settingsApplied ||
+        merged15.bundle.dailyReading.days['2026-12-22'] !== 600) {
+      console.log('FAIL sync merge newer', mb, merged15.summary); fail++; }
+    // Older bundle: marks still union, local settings/notes win,
+    // progress never moves backwards.
+    const stale15 = sync.mergeSyncBundles(local15, imported15, 3000);
+    if (stale15.bundle.books.alice.settings.textSize !== 17 ||
+        stale15.bundle.books.alice.notes.p2 !== 'local note' ||
+        stale15.bundle.books.alice.bookmarks.length !== 2 ||
+        stale15.summary.settingsApplied) {
+      console.log('FAIL sync merge stale', stale15); fail++; }
+    const round15 = sync.parseSyncBundle(JSON.stringify(imported15));
+    if (round15.books.alice.bookmarks.join() !== 'p1,p9' ||
+        round15.format !== 'threadbound-sync') {
+      console.log('FAIL sync roundtrip', round15); fail++; }
+    for (const [bad, want] of [
+        ['not json', /not valid JSON/],
+        ['{"format":"x","version":1,"exportedAt":1}', /not a Threadbound/],
+        ['{"format":"threadbound-sync","version":9,"exportedAt":1}',
+          /unsupported bundle version 9/],
+        ['{"format":"threadbound-sync","version":1}',
+          /no valid exportedAt/],
+        ['{"format":"threadbound-sync","version":1,"exportedAt":1,' +
+          '"books":{"a/b":{}}}', /invalid book slug/],
+        ['x'.repeat(sync.MAX_SYNC_CHARS + 1), /too large/]]) {
+      let err = '';
+      try { sync.parseSyncBundle(bad); } catch (e) { err = e.message; }
+      if (!want.test(err)) {
+        console.log('FAIL sync reject', want, err); fail++; }
+    }
+    // Malformed fields inside a valid bundle drop, valid keep.
+    const messy15 = sync.parseSyncBundle(JSON.stringify({
+      format: 'threadbound-sync', version: 1, exportedAt: 5,
+      books: {alice: {bookmarks: 'p1', highlights: ['p2', 7, 'p2'],
+        notes: {p2: 'ok'}, stats: null, theme: 'BAD THEME!'}},
+      catalogs: ['javascript:alert(1)',
+        'https://example.com/library.json']}));
+    if (messy15.books.alice.bookmarks.length !== 0 ||
+        messy15.books.alice.highlights.join() !== 'p2' ||
+        messy15.books.alice.notes.p2 !== 'ok' ||
+        messy15.books.alice.theme !== undefined ||
+        messy15.catalogs.length !== 1) {
+      console.log('FAIL sync messy guards', messy15); fail++; }
+
+    const agent = require(process.argv[1] + '/agent.js');
+    const book15 = {meta: {slug: 'alice', title: 'Alice',
+        settings: [{id: 'showEnglish', label: 'English',
+          type: 'toggle', default: true}]},
+      passages: [{id: 'p1', en: 'word '.repeat(600)},
+        {id: 'p2', en: 'second', image: 'data:image/png;base64,AA'}],
+      spans: [], views: [{id: 'book-view', title: 'Book view'}],
+      source: ''};
+    const packet15 = agent.buildBookPacket(book15, 1234);
+    if (packet15.format !== 'threadbound-book-packet' ||
+        packet15.passages[0].en.length !==
+          agent.MAX_PACKET_FIELD_CHARS ||
+        !packet15.passages[1].hasImage ||
+        packet15.passages[1].image !== undefined ||
+        packet15.existingViews[0].source !== 'book' ||
+        packet15.book.settings[0].id !== 'showEnglish') {
+      console.log('FAIL agent packet', packet15); fail++; }
+    const ids15 = new Set(['p1', 'p2']);
+    const viewJson = v => JSON.stringify({id: 'gloss', title: 'Gloss',
+      version: v, augmentations: [{passageId: 'p1', en: 'gloss ' + v}],
+      settings: [{id: 'showGloss', label: 'Gloss', type: 'toggle',
+        default: true}]});
+    const parsed15 = agent.parseAgentView(viewJson(1), ids15);
+    let astore = agent.installAgentView(
+      agent.EMPTY_AGENT_STORE, parsed15.view, parsed15.version, 100);
+    const parsed15b = agent.parseAgentView(viewJson(2), ids15);
+    astore = agent.installAgentView(
+      astore, parsed15b.view, parsed15b.version, 200);
+    if (astore.views.gloss.current.version !== 2 ||
+        astore.views.gloss.previous.version !== 1 ||
+        astore.log.length !== 2 ||
+        agent.enabledAgentViews(astore, ids15)[0]
+          .augmentations[0].en !== 'gloss 2') {
+      console.log('FAIL agent install', astore); fail++; }
+    astore = agent.rollbackAgentView(astore, 'gloss', 300);
+    if (astore.views.gloss.current.version !== 1 ||
+        astore.log[0].action !== 'rollback') {
+      console.log('FAIL agent rollback', astore); fail++; }
+    astore = agent.setAgentViewEnabled(astore, 'gloss', false, 400);
+    if (agent.enabledAgentViews(astore, ids15).length !== 0 ||
+        astore.log[0].action !== 'disable') {
+      console.log('FAIL agent disable', astore); fail++; }
+    const restored15 = agent.guardAgentStore(
+      JSON.parse(JSON.stringify(astore)));
+    if (restored15.views.gloss.current.version !== 1 ||
+        agent.guardAgentStore(null).log.length !== 0 ||
+        agent.guardAgentStore({views: {x: {current: {view: null}}},
+          log: [{action: 'bogus'}]}).views.x !== undefined) {
+      console.log('FAIL agent guard store', restored15); fail++; }
+    for (const [bad, want] of [
+        [JSON.stringify({id: 'v', title: 'V', augmentations: [
+          {passageId: 'nope', en: 'x'}]}), /unknown passageId nope/],
+        [JSON.stringify({id: 'v', title: 'V', settings: [
+          {id: 'a', label: 'A', type: 'toggle'},
+          {id: 'a', label: 'A2', type: 'toggle'}]}),
+          /duplicate setting id a/],
+        ['nope', /not valid JSON/],
+        ['x'.repeat(agent.MAX_AGENT_VIEW_CHARS + 1), /too large/]]) {
+      let err = '';
+      try { agent.parseAgentView(bad, ids15); }
+      catch (e) { err = e.message; }
+      if (!want.test(err)) {
+        console.log('FAIL agent reject', want, err); fail++; }
+    }
+
+    const viewer = require(process.argv[1] + '/viewer.js');
+    const fs15 = require('fs');
+    const pbViewer = JSON.parse(fs15.readFileSync(
+      process.argv[2] + '/picture-book/views/viewer.json'));
+    const pbPass = JSON.parse(fs15.readFileSync(
+      process.argv[2] + '/picture-book/passages.json')).passages;
+    const pbIds = new Set(pbPass.map(p => p.id));
+    const guarded15 = viewer.guardViewer(pbViewer, pbIds);
+    const order15 = new Map(pbPass.map((p, i) => [p.id, i]));
+    if (guarded15.pages.length !== pbPass.length ||
+        viewer.viewerPageForPassage(guarded15, 'p003', order15) !== 2 ||
+        viewer.clampViewerPage(guarded15, 99) !==
+          guarded15.pages.length - 1) {
+      console.log('FAIL viewer demo guard', guarded15.pages.length);
+      fail++; }
+    const dest15 = viewer.hotspotDestination(guarded15, 0,
+      guarded15.pages[0].hotspots[0], order15);
+    const destGo = viewer.hotspotDestination(guarded15,
+      guarded15.pages.length - 1,
+      guarded15.pages[guarded15.pages.length - 1].hotspots[0],
+      order15);
+    if (dest15.page !== 1 || dest15.passageId !== 'p002' ||
+        destGo.page !== 0 || destGo.passageId !== 'p001') {
+      console.log('FAIL viewer hotspots', dest15, destGo); fail++; }
+    for (const [bad, want] of [
+        [{sdkVersion: '2.0', pages: [{text: 'x'}]},
+          /unsupported sdkVersion/],
+        [{sdkVersion: '1.0', pages: []}, /non-empty/],
+        [{sdkVersion: '1.0', pages: [{passageId: 'nope', text: 'x'}]},
+          /unknown passageId nope/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0.9, y: 0, w: 0.5, h: 0.5, next: true}]}]},
+          /fractions inside/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.5, h: 0.5,
+            goToPassageId: 'nope'}]}]}, /unknown goToPassageId/],
+        [{sdkVersion: '1.0', pages: [
+          {image: 'javascript:alert(1)', text: 'x'}]},
+          /data:image URI or http/],
+        [{sdkVersion: '1.0', pages: Array.from(
+          {length: viewer.MAX_VIEWER_PAGES + 1},
+          () => ({text: 'x'}))}, /too many pages/]]) {
+      let err = '';
+      try { viewer.guardViewer(bad, pbIds); }
+      catch (e) { err = e.message; }
+      if (!want.test(err)) {
+        console.log('FAIL viewer reject', want, err); fail++; }
+    }
+
+    // Build-15 validator NO-GO fixtures, by blocking defect.
+    const now15 = Date.UTC(2026, 11, 23, 12);
+    const expectThrow15 = (label, fn, want) => {
+      let err = '';
+      try { fn(); } catch (e) { err = e.message; }
+      if (!want.test(err)) {
+        console.log('FAIL', label, want, err); fail++; }
+      return err;
+    };
+    // 1. Merge caps reject by name, never slice a book away.
+    const manyBooks = n => Object.fromEntries(
+      Array.from({length: n}, (_, i) => ['b' + i, {}]));
+    const local500 = sync.buildSyncBundle({books: manyBooks(500),
+      collections: {}, libraryPrefs: {}, dailyReading: {},
+      catalogs: []}, 1000, now15);
+    const importedExtra = sync.buildSyncBundle({
+      books: {extra: {bookmarks: ['p1']}}, collections: {},
+      libraryPrefs: {}, dailyReading: {}, catalogs: []}, 2000, now15);
+    expectThrow15('sync merge slug cap',
+      () => sync.mergeSyncBundles(local500, importedExtra, 0, now15),
+      /merged books.*cap 500.*extra/);
+    expectThrow15('sync build slug cap',
+      () => sync.buildSyncBundle({books: manyBooks(501),
+        collections: {}, libraryPrefs: {}, dailyReading: {},
+        catalogs: []}, 1000, now15), /books.*cap 500/);
+    const colOf = (from, n) => Object.fromEntries(
+      Array.from({length: n}, (_, i) => ['c' + (from + i), ['C']]));
+    const localCol = sync.buildSyncBundle({books: {},
+      collections: colOf(0, 500), libraryPrefs: {},
+      dailyReading: {}, catalogs: []}, 1000, now15);
+    const importedCol = sync.buildSyncBundle({books: {},
+      collections: colOf(500, 500), libraryPrefs: {},
+      dailyReading: {}, catalogs: []}, 2000, now15);
+    expectThrow15('sync merge collections cap',
+      () => sync.mergeSyncBundles(localCol, importedCol, 0, now15),
+      /merged collections.*cap 500/);
+    const openedOf = (from, n) => Object.fromEntries(
+      Array.from({length: n}, (_, i) => ['o' + (from + i), 1]));
+    const localOpened = sync.buildSyncBundle({books: {},
+      collections: {}, libraryPrefs: {lastOpened: openedOf(0, 500)},
+      dailyReading: {}, catalogs: []}, 1000, now15);
+    const importedOpened = sync.buildSyncBundle({books: {},
+      collections: {},
+      libraryPrefs: {lastOpened: openedOf(500, 500)},
+      dailyReading: {}, catalogs: []}, 2000, now15);
+    expectThrow15('sync merge lastOpened cap',
+      () => sync.mergeSyncBundles(
+        localOpened, importedOpened, 0, now15),
+      /merged lastOpened.*cap 500/);
+    const marksOf = (from, n) => Array.from(
+      {length: n}, (_, i) => 'p' + (from + i));
+    expectThrow15('sync merge marks cap',
+      () => sync.mergeSyncBundles(
+        mkBundle(1000, {bookmarks: marksOf(0, 6000)}),
+        mkBundle(2000, {bookmarks: marksOf(6000, 6000)}),
+        0, now15), /bookmarks for alice.*cap 10000/);
+    const retained15 = sync.syncSlugsFromStorageKeys([
+      'books.notes.removed-book', 'books.progress.alice',
+      'books.agentViews.not-synced', 'books.installed.v1']);
+    if (retained15.join() !== 'removed-book,alice') {
+      console.log('FAIL sync retained slugs', retained15); fail++; }
+    // 2. exportedAt clamp, sanity clamps, presence semantics.
+    const futureBundle = sync.parseSyncBundle(JSON.stringify({
+      format: 'threadbound-sync', version: 1,
+      exportedAt: now15 + 10 * 365 * 24 * 3600 * 1000,
+      books: {alice: {
+        progress: {percent: 250, ref: 'p1',
+          updatedAt: now15 + 10 * 365 * 24 * 3600 * 1000},
+        stats: {totalSeconds: 1e15, todaySeconds: 999999,
+          todayDate: '2999-01-01', sessions: 1e9,
+          lastReadAt: now15 + 10 * 365 * 24 * 3600 * 1000,
+          furthestIndex: 1e9}}}}), now15);
+    const fb = futureBundle.books.alice;
+    if (futureBundle.exportedAt > now15 + 5 * 60 * 1000 ||
+        fb.progress.percent !== 100 ||
+        fb.progress.updatedAt > now15 + 5 * 60 * 1000 ||
+        fb.stats.totalSeconds > 10 * 365.25 * 24 * 3600 ||
+        fb.stats.todaySeconds !== 24 * 3600 ||
+        fb.stats.todayDate !== '' ||
+        fb.stats.sessions !== 1000000 ||
+        fb.stats.furthestIndex !== 250000 ||
+        fb.stats.lastReadAt > now15 + 5 * 60 * 1000) {
+      console.log('FAIL sync sanity clamps', futureBundle); fail++; }
+    expectThrow15('sync daily future day',
+      () => sync.parseSyncBundle(JSON.stringify({
+        format: 'threadbound-sync', version: 1, exportedAt: 5,
+        dailyReading: {days: {'2999-01-01': 60}}}), now15),
+      /daily reading day 2999-01-01 is in the future/);
+    const bareImported = sync.buildSyncBundle({books: {},
+      collections: {}, libraryPrefs: {lastOpened: {}},
+      dailyReading: {days: {}}, catalogs: []}, 5000, now15);
+    const bareMerged = sync.mergeSyncBundles(
+      local15, bareImported, 1000, now15).bundle;
+    if (bareMerged.libraryPrefs.sort !== 'title' ||
+        bareMerged.dailyReading.goalMinutes !== 30) {
+      console.log('FAIL sync missing sort/goal clobber',
+        bareMerged.libraryPrefs, bareMerged.dailyReading); fail++; }
+    const autoImported = mkBundle(5000, {theme: 'auto'});
+    if (sync.mergeSyncBundles(local15, autoImported, 1000, now15)
+        .bundle.books.alice.theme !== 'auto') {
+      console.log('FAIL sync theme auto'); fail++; }
+    const noThemeImported = mkBundle(5000, {});
+    if (sync.mergeSyncBundles(local15, noThemeImported, 1000, now15)
+        .bundle.books.alice.theme !== 'cindy-matcha') {
+      console.log('FAIL sync missing theme clobber'); fail++; }
+    // Error messages truncate untrusted strings.
+    const longErr = expectThrow15('sync format truncation',
+      () => sync.parseSyncBundle(JSON.stringify({
+        format: 'x'.repeat(500), version: 1, exportedAt: 1})),
+      /not a Threadbound/);
+    if (longErr.length > 200) {
+      console.log('FAIL sync error truncation', longErr.length);
+      fail++; }
+    // 3. Agent aggregate caps across views + on reload.
+    const entView = i => ({id: 'v' + i, title: 'V' + i,
+      entities: Array.from({length: 5000}, (_, j) => ({
+        name: 'e' + j, kind: 'k', detail: ''}))});
+    let aggStore = agent.EMPTY_AGENT_STORE;
+    for (let i = 0; i < 10; i++)
+      aggStore = agent.installAgentView(aggStore, entView(i), 1, i);
+    expectThrow15('agent aggregate entities',
+      () => agent.installAgentView(aggStore, entView(10), 1, 99),
+      /too many entities across installed views \(55000, cap 50000\)/);
+    const storedAgg = JSON.parse(JSON.stringify(aggStore));
+    storedAgg.views.v10 = {current: {view: entView(10), version: 1,
+      enabled: true, installedAt: 1}};
+    const reloadedAgg = agent.guardAgentStore(storedAgg);
+    if (Object.keys(reloadedAgg.views).length !== 10 ||
+        reloadedAgg.views.v10 !== undefined) {
+      console.log('FAIL agent guard aggregate reload',
+        Object.keys(reloadedAgg.views).length); fail++; }
+    const setView = i => ({id: 's' + i, title: 'S',
+      settings: Array.from({length: 32}, (_, j) => ({
+        id: 'set' + j, label: 'S', type: 'toggle', default: true}))});
+    let setStore = agent.EMPTY_AGENT_STORE;
+    for (let i = 0; i < 4; i++)
+      setStore = agent.installAgentView(setStore, setView(i), 1, i);
+    expectThrow15('agent aggregate settings',
+      () => agent.installAgentView(setStore, setView(4), 1, 99),
+      /too many settings across installed views \(160, cap 128\)/);
+    expectThrow15('agent aggregate options',
+      () => agent.installAgentView(agent.EMPTY_AGENT_STORE, {
+        id: 'opts', title: 'O',
+        settings: Array.from({length: 32}, (_, j) => ({
+          id: 'o' + j, label: 'O', type: 'segmented',
+          options: Array.from({length: 17}, (_, k) => 'x' + k),
+          default: 'x0'}))}, 1, 1),
+      /too many setting options across installed views/);
+    const bigAug = n => Array.from({length: n}, () => ({
+      passageId: 'p1', en: 'x'.repeat(2000)}));
+    expectThrow15('agent aggregate text chars',
+      () => agent.installAgentView(agent.EMPTY_AGENT_STORE, {
+        id: 'big', title: 'B', augmentations: bigAug(9000)}, 1, 1),
+      /too many view text characters across installed views/);
+    const store16 = agent.installAgentView(
+      agent.EMPTY_AGENT_STORE,
+      {id: 'huge', title: 'H', augmentations: bigAug(8000)}, 1, 1);
+    expectThrow15('agent store size cap',
+      () => agent.installAgentView(store16,
+        {id: 'huge', title: 'H', augmentations: bigAug(8000)}, 2, 2),
+      /installed store too large/);
+    // 4. __proto__ / reserved ids, null-prototype store.
+    for (const badId of ['__proto__', 'constructor', 'a/b', 'a b'])
+      expectThrow15('agent reserved id ' + badId,
+        () => agent.parseAgentView(JSON.stringify(
+          {id: badId, title: 'V'}), ids15), /invalid id/);
+    expectThrow15('agent install proto id',
+      () => agent.installAgentView(agent.EMPTY_AGENT_STORE,
+        {id: '__proto__', title: 'V'}, 1, 1), /invalid id/);
+    const protoStore = agent.guardAgentStore(JSON.parse(
+      '{"views":{"__proto__":{"current":{"view":' +
+      '{"id":"__proto__","title":"V"},"version":1}}},"log":[]}'));
+    if (Object.keys(protoStore.views).length !== 0 ||
+        ({}).polluted !== undefined ||
+        Object.getPrototypeOf(protoStore.views) !== null) {
+      console.log('FAIL agent proto store', protoStore); fail++; }
+    // 5. Half-valid views reject by name, never silently drop.
+    for (const [bad, want] of [
+        [{id: 'v', title: 'V', augmentations: [null]},
+          /augmentations\[0\] must be an object/],
+        [{id: 'v', title: 'V', augmentations: [{passageId: 'p1'}]},
+          /needs at least one of zh\/py\/en/],
+        [{id: 'v', title: 'V', augmentations: [
+          {passageId: 'p1', en: 7}]}, /augmentations\[0\]\.en/],
+        [{id: 'v', title: 'V', layout: {columns: []}},
+          /unsupported field layout/],
+        [{id: 'v', title: 'V', capabilities: ['x']},
+          /unsupported field capabilities/],
+        [{id: 'v', title: 'V', surface: 'reader'},
+          /unsupported field surface/],
+        [{id: 'v', title: 'V', entities: [{name: 'x'}]},
+          /entities\[0\]\.detail/],
+        [{id: 'v', title: 'V', entities: [
+          {name: 'x', detail: 'd', bogus: 1}]},
+          /unsupported field bogus/],
+        [{id: 'v', title: 'V', settings: [
+          {id: 'a', label: 'A', type: 'segmented'}]},
+          /segmented requires options/],
+        [{id: 'v', title: 'V', settings: [
+          {id: 'a', label: 'A', type: 'segmented',
+           options: ['x'], default: 'y'}]},
+          /default must be one of its options/],
+        [{id: 'v', title: 'V', settings: [
+          {id: 'a', label: 'A', type: 'toggle', default: 'yes'}]},
+          /default must be a boolean/],
+        [{id: 'v', title: 'V', settings: [
+          {id: 'a', label: 'A', type: 'slider', min: 5, max: 5}]},
+          /min must be below max/],
+        [{id: 'v', title: 'V', settings: [
+          {id: '__proto__', label: 'A', type: 'toggle'}]},
+          /invalid setting id/],
+        [{id: 'v', title: 'V', strokes: [
+          {char: 'ab', paths: ['M0 0']}]}, /single character/],
+        [{id: 'v', title: 'V', strokes: [
+          {char: 'x', paths: ['evil()']}]}, /invalid stroke path/],
+        [{id: 'v', title: 'V', strokes: [
+          {char: 'x', paths: ['M0 0']},
+          {char: 'x', paths: ['M1 1']}]}, /duplicate stroke char/],
+        [{id: 'v', title: 'V', version: '2'}, /invalid version/],
+        [{id: 'v', title: 't'.repeat(301)}, /title too large/]]) {
+      expectThrow15('agent half-valid',
+        () => agent.parseAgentView(JSON.stringify(bad), ids15), want);
+    }
+    const strokeView = agent.parseAgentView(JSON.stringify({
+      id: 'strokes', title: 'S',
+      strokes: [{char: 'x', paths: ['M0 0 L1 1']}]}), ids15);
+    if (strokeView.view.strokes[0].char !== 'x') {
+      console.log('FAIL agent strokes contract', strokeView); fail++; }
+    // Rollback preserves the kill switch.
+    let rbStore = agent.installAgentView(agent.EMPTY_AGENT_STORE,
+      agent.parseAgentView(viewJson(1), ids15).view, 1, 100);
+    rbStore = agent.installAgentView(rbStore,
+      agent.parseAgentView(viewJson(2), ids15).view, 2, 200);
+    rbStore = agent.setAgentViewEnabled(rbStore, 'gloss', false, 300);
+    rbStore = agent.rollbackAgentView(rbStore, 'gloss', 400);
+    if (rbStore.views.gloss.current.version !== 1 ||
+        rbStore.views.gloss.current.enabled !== false) {
+      console.log('FAIL agent rollback disabled', rbStore); fail++; }
+    // Packet truncation honesty.
+    if (packet15.passages[0].truncated !== true ||
+        !packet15.viewContract.rules.join(' ')
+          .includes('capped excerpt') ||
+        !packet15.viewContract.rules.join(' ')
+          .includes('layout') ||
+        !packet15.viewContract.fields.includes('strokes?')) {
+      console.log('FAIL packet truncation rules', packet15); fail++; }
+    // Viewer strictness (sdkVersion, hotspot size/label/actions).
+    for (const [bad, want] of [
+        [{sdkVersion: '1abc', pages: [{text: 'x'}]},
+          /unsupported sdkVersion/],
+        [{sdkVersion: 1, pages: [{text: 'x'}]},
+          /unsupported sdkVersion/],
+        [{sdkVersion: '1', pages: [{text: 'x'}]},
+          /unsupported sdkVersion/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.05, h: 0.5, next: true}]}]},
+          /touch target/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'l'.repeat(41), x: 0, y: 0, w: 0.5, h: 0.5,
+           next: true}]}]}, /label too large/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.5, h: 0.5,
+           next: true, prev: true}]}]}, /exactly one/]]) {
+      expectThrow15('viewer strict',
+        () => viewer.guardViewer(bad, pbIds), want);
+    }
+
+    expectThrow15('agent combined book+agent aggregate',
+      () => agent.installAgentView(agent.EMPTY_AGENT_STORE,
+        entView(0), 1, 1, {entities: 46000, augmentations: 0,
+          settings: 0, settingOptions: 0, entityNameChars: 0,
+          textChars: 0}),
+      /too many entities across installed views and book views/);
+    expectThrow15('sync parse per-field cap',
+      () => sync.parseSyncBundle(JSON.stringify({
+        format: 'threadbound-sync', version: 1, exportedAt: 5,
+        books: {alice: {bookmarks: marksOf(0, 10001)}}}), now15),
+      /bookmarks for alice.*cap 10000/);
+
+    // Build-15 validator NO-GO round 2 fixtures.
+    // 1. Viewer stored roundtrip: guard -> JSON -> re-guard (the
+    // demo package's own guarded shape, persisted + reloaded).
+    const reguarded15 = viewer.guardViewer(
+      JSON.parse(JSON.stringify(guarded15)), pbIds);
+    if (JSON.stringify(reguarded15) !== JSON.stringify(guarded15) ||
+        viewer.hotspotDestination(reguarded15, 0,
+          reguarded15.pages[0].hotspots[0], order15).page !== 1) {
+      console.log('FAIL viewer stored roundtrip', reguarded15);
+      fail++; }
+    for (const [bad, want] of [
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.5, h: 0.5,
+           action: {type: 'teleport'}}]}]}, /invalid action/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.5, h: 0.5,
+           action: {type: 'goTo'}}]}]}, /invalid action/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.5, h: 0.5, next: true,
+           action: {type: 'prev'}}]}]}, /exactly one/],
+        [{sdkVersion: '1.0', pages: [{text: 'x', hotspots: [
+          {label: 'a', x: 0, y: 0, w: 0.5, h: 0.5,
+           action: {type: 'goTo', passageId: 'nope'}}]}]},
+          /unknown goToPassageId/]]) {
+      expectThrow15('viewer stored action', () =>
+        viewer.guardViewer(bad, pbIds), want);
+    }
+    // 2a. Collect path presence: guarded prefs/daily (defaults
+    // always present) must not mint sort/goal as chosen; an
+    // explicitly chosen default does sync.
+    const lt15 = require(process.argv[1] + '/library-tools.js');
+    const freshPrefs = lt15.guardLibraryPrefs(null);
+    const freshDaily = lt15.guardDailyReading(null);
+    const collect15 = (prefs, daily) => sync.buildSyncBundle({
+      books: {}, collections: {}, libraryPrefs: prefs,
+      dailyReading: daily, catalogs: []}, 1000, now15);
+    const freshBundle = collect15(freshPrefs, freshDaily);
+    if (freshBundle.libraryPrefs.sort !== undefined ||
+        freshBundle.dailyReading.goalMinutes !== undefined) {
+      console.log('FAIL sync collect mints defaults', freshBundle);
+      fail++; }
+    // Stored pre-flag shapes: default values written by a
+    // lastOpened/reading update are not choices; non-defaults are.
+    const legacyBundle = collect15(
+      lt15.guardLibraryPrefs({sort: 'recent', lastOpened: {a: 1}}),
+      lt15.guardDailyReading({days: {}, goalMinutes: 20}));
+    if (legacyBundle.libraryPrefs.sort !== undefined ||
+        legacyBundle.dailyReading.goalMinutes !== undefined ||
+        legacyBundle.libraryPrefs.lastOpened.a !== 1) {
+      console.log('FAIL sync legacy defaults minted', legacyBundle);
+      fail++; }
+    const chosenBundle = collect15(
+      lt15.guardLibraryPrefs({sort: 'recent', sortChosen: true,
+        lastOpened: {}}),
+      lt15.guardDailyReading({days: {}, goalMinutes: 20,
+        goalChosen: true}));
+    const nonDefaultBundle = collect15(
+      lt15.guardLibraryPrefs({sort: 'title', lastOpened: {}}),
+      lt15.guardDailyReading({days: {}, goalMinutes: 45}));
+    if (chosenBundle.libraryPrefs.sort !== 'recent' ||
+        chosenBundle.dailyReading.goalMinutes !== 20 ||
+        nonDefaultBundle.libraryPrefs.sort !== 'title' ||
+        nonDefaultBundle.dailyReading.goalMinutes !== 45) {
+      console.log('FAIL sync chosen sort/goal dropped',
+        chosenBundle, nonDefaultBundle); fail++; }
+    // 2b. First import (syncedAt 0) fills missing only: local
+    // settings/theme/sort/goal survive a newer-dated bundle,
+    // missing keys fill, marks still union.
+    const firstLocal = sync.buildSyncBundle({
+      books: {alice: {settings: {textSize: 17},
+        theme: 'cindy-matcha', bookmarks: ['p1'],
+        notes: {p2: 'local note'}}},
+      collections: {},
+      libraryPrefs: {sort: 'title', sortChosen: true,
+        lastOpened: {}},
+      dailyReading: {days: {}, goalMinutes: 45, goalChosen: true},
+      catalogs: []}, 1000, now15);
+    const firstImported = sync.buildSyncBundle({
+      books: {alice: {settings: {textSize: 20, showGloss: true},
+        theme: 'wada-garden', bookmarks: ['p9'],
+        notes: {p2: 'imported note'}},
+        bob: {settings: {textSize: 22}, theme: 'auto'}},
+      collections: {},
+      libraryPrefs: {sort: 'author', sortChosen: true,
+        lastOpened: {}},
+      dailyReading: {days: {}, goalMinutes: 10, goalChosen: true},
+      catalogs: []}, 2000, now15);
+    const firstMerge = sync.mergeSyncBundles(
+      firstLocal, firstImported, 0, now15);
+    const fm = firstMerge.bundle;
+    if (fm.books.alice.settings.textSize !== 17 ||
+        fm.books.alice.settings.showGloss !== true ||
+        fm.books.alice.theme !== 'cindy-matcha' ||
+        fm.books.alice.notes.p2 !== 'local note' ||
+        fm.books.alice.bookmarks.join() !== 'p1,p9' ||
+        fm.books.bob.settings.textSize !== 22 ||
+        fm.books.bob.theme !== 'auto' ||
+        fm.libraryPrefs.sort !== 'title' ||
+        fm.dailyReading.goalMinutes !== 45 ||
+        firstMerge.summary.settingsApplied ||
+        !firstMerge.summary.firstImport ||
+        !sync.syncSummaryText(firstMerge.summary)
+          .includes('first import')) {
+      console.log('FAIL sync first import clobber', fm,
+        firstMerge.summary); fail++; }
+    // First import into an unset device fills sort/goal/theme.
+    const unsetMerge = sync.mergeSyncBundles(
+      collect15(freshPrefs, freshDaily), firstImported, 0, now15);
+    if (unsetMerge.bundle.libraryPrefs.sort !== 'author' ||
+        unsetMerge.bundle.dailyReading.goalMinutes !== 10) {
+      console.log('FAIL sync first import fill', unsetMerge.bundle);
+      fail++; }
+    // 3. Export size vs import cap, named, before share/mark.
+    const bigNotes = Object.fromEntries(Array.from(
+      {length: 900}, (_, i) => ['p' + i, 'x'.repeat(10000)]));
+    const bigBundle = sync.buildSyncBundle({
+      books: {alice: {notes: bigNotes}}, collections: {},
+      libraryPrefs: {}, dailyReading: {}, catalogs: []},
+      1000, now15);
+    expectThrow15('sync export over cap',
+      () => sync.serializeSyncBundle(bigBundle),
+      /Sync export: bundle too large.*cap 8000000.*nothing was shared/);
+    const smallText = sync.serializeSyncBundle(firstImported);
+    if (sync.parseSyncBundle(smallText, now15)
+        .books.alice.bookmarks.join() !== 'p9') {
+      console.log('FAIL sync serialize roundtrip'); fail++; }
+    // Residuals: slug prune, agent core-setting collision, empty.
+    const pruneBundle = sync.buildSyncBundle({
+      books: {installed: {}, retained: {bookmarks: ['p1']},
+        ghost: {}, collected: {}, opened: {}},
+      collections: {collected: ['C']}, libraryPrefs:
+        {lastOpened: {opened: 5}},
+      dailyReading: {}, catalogs: []}, 1000, now15);
+    const retainedSlugs = sync.syncSlugsToRetain(
+      pruneBundle, ['installed']);
+    if (retainedSlugs.join() !==
+        'installed,retained,collected,opened' ||
+        !sync.isEmptyBookUserData(pruneBundle.books.ghost)) {
+      console.log('FAIL sync slug prune', retainedSlugs); fail++; }
+    for (const coreId of ['textSize', 'brightness', 'showPinyin'])
+      expectThrow15('agent core setting ' + coreId, () =>
+        agent.parseAgentView(JSON.stringify({id: 'v', title: 'V',
+          settings: [{id: coreId, label: 'X', type: 'toggle'}]}),
+          ids15), /collides with a core reader setting/);
+    expectThrow15('agent empty view', () =>
+      agent.parseAgentView(JSON.stringify(
+        {id: 'v', title: 'V', augmentations: [], settings: []}),
+        ids15), /view is empty/);
+    expectThrow15('agent empty install', () =>
+      agent.installAgentView(agent.EMPTY_AGENT_STORE,
+        {id: 'v', title: 'V'}, 1, 1), /view is empty/);
+    console.log('INFO build15 NO-GO round 2 units checked');
+
+    console.log('INFO build15 sync/agent/viewer units checked');
   }
   console.log(fail ? 'DOWNLOAD FAILURES ' + fail : 'DOWNLOAD OK');
   process.exit(fail ? 1 : 0);

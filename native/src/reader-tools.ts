@@ -410,7 +410,10 @@ export const EMPTY_STATS: ReadingStats = {
 };
 function localDate(now: number): string {
   const d = new Date(now);
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  const p = (n: number) => String(n).padStart(2, '0');
+  // Zero-padded so date strings sort chronologically (sync merge
+  // compares todayDate lexicographically).
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 /** Fold elapsed reading time into persisted stats. `today` resets on
  * the local calendar day; furthestIndex only ever moves forward. */
@@ -419,7 +422,8 @@ export function mergeStats(prevIn: ReadingStats, addSeconds: number,
   const prev = guardStats(prevIn);
   const today = localDate(now);
   const sameDay = prev.todayDate === today;
-  const add = Number.isFinite(addSeconds) ? Math.max(0, addSeconds) : 0;
+  const add = Number.isFinite(addSeconds)
+    ? Math.min(24 * 3600, Math.max(0, addSeconds)) : 0;
   return {
     totalSeconds: prev.totalSeconds + add,
     todaySeconds: (sameDay ? prev.todaySeconds : 0) + add,
@@ -503,13 +507,17 @@ export function catalogLabel(url: string): string {
     return dir && dir !== '/' ? `${u.host}${dir.replace(/\/$/, '')}` : u.host;
   } catch { return url; }
 }
-export function dedupeCatalogUrls(urls: string[]): string[] {
+export function dedupeCatalogUrls(
+  urls: string[], cap = MAX_CATALOGS,
+): string[] {
   const seen = new Set<string>(); const out: string[] = [];
   for (const raw of urls) {
     // MAX_CATALOGS is declared with the concurrency helpers
     // below; a stored list past it is trimmed to the bound the
-    // add-catalog UI enforces, never fetched unbounded.
-    if (out.length >= MAX_CATALOGS) break;
+    // add-catalog UI enforces, never fetched unbounded. Callers
+    // that must reject instead of trim (sync merge) pass a huge
+    // cap and check the true union size themselves.
+    if (out.length >= cap) break;
     const n = normalizeCatalogUrl(raw);
     if (n && !seen.has(n)) { seen.add(n); out.push(n); }
   }
@@ -545,8 +553,10 @@ export function guardStringList(v: unknown, max = MAX_USER_MARKS): string[] {
   return out;
 }
 export function guardNotes(v: unknown): Record<string, string> {
-  if (!isRec(v)) return {};
-  const out: Record<string, string> = {};
+  // Null-prototype: a note keyed '__proto__' is data, not a
+  // prototype mutation (plain-object assignment would drop it).
+  const out: Record<string, string> = Object.create(null);
+  if (!isRec(v)) return out;
   let n = 0;
   for (const [k, val] of Object.entries(v)) {
     if (n >= MAX_USER_MARKS) break;
@@ -558,7 +568,8 @@ export function guardNotes(v: unknown): Record<string, string> {
 export function guardSettingsValues(
   v: unknown, defaults: Record<string, boolean | number | string>,
 ): Record<string, boolean | number | string> {
-  const out = {...defaults};
+  const out: Record<string, boolean | number | string> =
+    Object.assign(Object.create(null), defaults);
   if (!isRec(v)) return out;
   let n = 0;
   for (const [k, val] of Object.entries(v)) {
@@ -581,16 +592,53 @@ export function guardProgress(v: unknown):
     ...(typeof v.ref === 'string' && v.ref && v.ref.length <= 500
       ? {ref: v.ref} : {})};
 }
-export function guardStats(v: unknown): ReadingStats {
+/** Sanity bounds for reading stats (build-15 validator NO-GO):
+ * imported/stored stats are untrusted — a bundle claiming 1e15
+ * seconds, a million sessions a day, or a last-read time in the
+ * next century must clamp to plausible values, not poison the
+ * stats panel and every future merge (max-merge never recovers). */
+export const MAX_STATS_TOTAL_SECONDS = 10 * 365.25 * 24 * 3600;
+export const MAX_STATS_SESSIONS = 1_000_000;
+/** Matches the package passage cap (epub MAX_PASSAGES). */
+export const MAX_STATS_FURTHEST_INDEX = 250000;
+/** Epoch timestamps may run this far ahead (clock skew) and no
+ * further; date keys get a full day (timezone) in guardTodayDate. */
+export const FUTURE_SKEW_MS = 5 * 60 * 1000;
+export function clampFutureMs(t: number, now = Date.now()): number {
+  return Math.min(t, now + FUTURE_SKEW_MS);
+}
+function guardTodayDate(v: unknown, now: number): string {
+  if (typeof v !== 'string') return '';
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v.trim());
+  if (!m) return '';
+  const y = Number(m[1]); const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const date = new Date(y, mo - 1, d);
+  if (date.getFullYear() !== y || date.getMonth() !== mo - 1 ||
+      date.getDate() !== d) return '';
+  // A future "today" (past timezone skew) is corruption: drop it
+  // so todaySeconds cannot pin itself to a day that never arrives.
+  const tomorrow = new Date(now + 24 * 3600 * 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const key = `${y}-${p(mo)}-${p(d)}`;
+  const limit = `${tomorrow.getFullYear()}-` +
+    `${p(tomorrow.getMonth() + 1)}-${p(tomorrow.getDate())}`;
+  return key <= limit ? key : '';
+}
+export function guardStats(v: unknown, now = Date.now()): ReadingStats {
   if (!isRec(v)) return {...EMPTY_STATS};
+  const todaySeconds = Math.min(24 * 3600,
+    finiteNonNeg(v.todaySeconds));
   return {
-    totalSeconds: finiteNonNeg(v.totalSeconds),
-    todaySeconds: finiteNonNeg(v.todaySeconds),
-    todayDate: typeof v.todayDate === 'string'
-      ? v.todayDate.slice(0, 20) : '',
-    sessions: Math.floor(finiteNonNeg(v.sessions)),
-    lastReadAt: finiteNonNeg(v.lastReadAt),
-    furthestIndex: Math.floor(finiteNonNeg(v.furthestIndex)),
+    totalSeconds: Math.min(MAX_STATS_TOTAL_SECONDS,
+      Math.max(finiteNonNeg(v.totalSeconds), todaySeconds)),
+    todaySeconds,
+    todayDate: guardTodayDate(v.todayDate, now),
+    sessions: Math.min(MAX_STATS_SESSIONS,
+      Math.floor(finiteNonNeg(v.sessions))),
+    lastReadAt: clampFutureMs(finiteNonNeg(v.lastReadAt), now),
+    furthestIndex: Math.min(MAX_STATS_FURTHEST_INDEX,
+      Math.floor(finiteNonNeg(v.furthestIndex))),
   };
 }
 export function guardRangeHighlights(v: unknown): RangeHighlight[] {
@@ -634,6 +682,8 @@ export function packagePassageChars(pkg: BookPackage): number {
     n += (p.zh?.length ?? 0) + (p.py?.length ?? 0) + (p.en?.length ?? 0) +
       (p.image?.length ?? 0);
   for (const sp of pkg.spans) n += sp.text.length + sp.detail.length;
+  for (const pg of pkg.viewer?.pages ?? [])
+    n += pg.text.length + (pg.image?.length ?? 0);
   for (const v of pkg.views ?? []) {
     for (const e of v.entities ?? []) n += e.name.length + e.detail.length;
     for (const a of v.augmentations ?? [])
