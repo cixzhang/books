@@ -24,7 +24,9 @@ import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
   checkUpdate, fetchCatalog, fetchCatalogs, fetchPackage, getJSON,
   importEpubBytes, key, loadCatalogUrls,
-  loadInstalled, saveCatalogUrls, saveInstalled, setJSON,
+  loadCollections, loadDailyReading, loadInstalled,
+  loadLibraryPrefs, saveCatalogUrls, saveInstalled, setJSON,
+  updateCollections, updateDailyReading, updateLibraryPrefs,
   type CatalogEntry, type CatalogSource,
 } from './store';
 import {
@@ -49,20 +51,18 @@ import {
   repaginateSuffix, typeSizes,
 } from './paginate';
 import {buildMarkdownExport, exportCount} from './export';
+import {
+  CJK_FONTS, LATIN_FONTS, LIBRARY_SORTS, addReadingSeconds,
+  allCollections, brightnessOf, dimOpacity, filterSortBooks,
+  addCollection, goalProgress, normalizeCollection, resolveFonts,
+  textAlignOf, toggleCollection,
+  type Collections, type DailyReading, type LibrarySort,
+} from './library-tools';
 import {MAX_EPUB_BYTES} from './epub';
 import {fetchCapped} from './download';
 import {THEME_OPTIONS, themeFor} from './themes';
-const FONTS = [
-  {value: 'system', label: 'System'},
-  {value: 'serif', label: 'Serif'},
-  {value: 'sans', label: 'Sans'},
-  {value: 'songti', label: 'Songti 宋体'},
-  {value: 'pingfang', label: 'PingFang 苹方'},
-];
-function fontFamily(v: string): string | undefined {
-  return {serif: 'Georgia', sans: 'Helvetica Neue',
-    songti: 'Songti SC', pingfang: 'PingFang SC'}[v];
-}
+// Font pairing (build 13): Latin and CJK faces are independent
+// settings (library-tools resolveFonts, legacy `font` migrates).
 
 /** Consistent navigation frame for every screen (Astryx AppHeader):
  * contained icon buttons, title (+subtitle context), trailing actions. */
@@ -123,14 +123,54 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   const [adding, setAdding] = useState(false);
   const [detail, setDetail] = useState<BookPackage | null>(null);
   const [perm, requestPerm] = useCameraPermissions();
-  const [progress, setProgress] = useState<Record<string, number>>({});
-  const [readSeconds, setReadSeconds] = useState<Record<string, number>>({});
+  const [progress, setProgress] =
+    useState<Record<string, number>>(Object.create(null));
+  const [readSeconds, setReadSeconds] =
+    useState<Record<string, number>>(Object.create(null));
   // User-configurable catalogs: persisted URL list, each fetched
   // independently (one bad catalog never blanks the others).
   const [catalogUrls, setCatalogUrls] = useState<string[]>([]);
   const [catalogSources, setCatalogSources] = useState<CatalogSource[]>([]);
   const [catalogInput, setCatalogInput] = useState('');
   const [catalogNotice, setCatalogNotice] = useState('');
+  // Collections / library search + sort (build 13). The library
+  // page stays minimalist (books or empty state, AGENTS #19):
+  // organization lives in a sheet behind the top-bar search icon,
+  // collection assignment in the book detail sheet.
+  const [organizing, setOrganizing] = useState(false);
+  const [libQuery, setLibQuery] = useState('');
+  const [libCollection, setLibCollection] = useState('');
+  const [libSort, setLibSort] = useState<LibrarySort>('recent');
+  const [collections, setCollections] =
+    useState<Collections>(Object.create(null));
+  const [lastOpened, setLastOpened] =
+    useState<Record<string, number>>(Object.create(null));
+  const [newCollection, setNewCollection] = useState('');
+  // Shared store queues (NO-GO rounds 1-2): ops merge into the
+  // stored value even when issued in the pre-load window (the
+  // Library remounts on every return from the reader).
+  useEffect(() => {
+    let alive = true;
+    void loadCollections().then(c => { if (alive) setCollections(c); });
+    void loadLibraryPrefs().then(prefs => {
+      if (!alive) return;
+      setLibSort(prefs.sort); setLastOpened(prefs.lastOpened);
+    });
+    return () => { alive = false; };
+  }, []);
+  const collectionsOp = (
+    fn: (c: Collections) => Collections | null,
+  ) => { void updateCollections(fn).then(setCollections)
+    .catch(() => {}); };
+  const openBook = (b: BookPackage) => {
+    const now = Date.now();
+    setLastOpened(prev => Object.assign(Object.create(null), prev,
+      {[b.meta.slug]: now}));
+    void updateLibraryPrefs(prefs => ({sort: prefs.sort,
+      lastOpened: Object.assign(Object.create(null),
+        prefs.lastOpened, {[b.meta.slug]: now})})).catch(() => {});
+    onOpen(b);
+  };
   // OPDS browsing (build 12): a stack of sub-feeds inside the sheet.
   // Navigation entries push, Back pops; acquisition entries import
   // their EPUB. FileInput (Astryx) picks a local .epub where the
@@ -265,10 +305,10 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
     })).then(rows => {
       if (!alive) return;
       rows.forEach(r => progressLoadedFor.current.add(r.slug));
-      setProgress(prev => ({...prev,
-        ...Object.fromEntries(rows.map(r => [r.slug, r.percent]))}));
-      setReadSeconds(prev => ({...prev,
-        ...Object.fromEntries(rows.map(r => [r.slug, r.seconds]))}));
+      setProgress(prev => Object.assign(Object.create(null), prev,
+        Object.fromEntries(rows.map(r => [r.slug, r.percent]))));
+      setReadSeconds(prev => Object.assign(Object.create(null), prev,
+        Object.fromEntries(rows.map(r => [r.slug, r.seconds]))));
     });
     return () => { alive = false; };
   }, [books]);
@@ -278,17 +318,27 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   // live here, not on the library page.
   const offered = new Set<string>();
   const installedSlugs = new Set(books.map(b => b.meta.slug));
+  const shownBooks = filterSortBooks(books, {query: libQuery,
+    collection: libCollection, sort: libSort, collections,
+    progress, lastOpened});
+  const filtering = !!libQuery.trim() || !!libCollection;
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)}>
       <TopBar title="Threadbound Books" actions={
-        <IconButton icon="refresh" label="Refresh" variant="secondary" onPress={onRefresh} />} />
+        <HStack gap={2}>
+          <IconButton icon="search" label="Search and organize library"
+            variant="secondary" onPress={() => setOrganizing(true)} />
+          <IconButton icon="refresh" label="Refresh" variant="secondary" onPress={onRefresh} />
+        </HStack>} />
       {/* Library page: books + a book-shaped add slot. Nothing else.
           Empty library is just the slot. */}
       <ScrollView contentContainerStyle={{padding: pad, paddingBottom: 64}}>
+        {filtering && shownBooks.length === 0 &&
+          <EmptyState title="No matching books" isCompact />}
         <Grid columns={{minWidth: 148, max: 6, repeat: 'fill'}} gap={4} rowGap={5}>
-          {books.map(b => (
-            <Pressable key={b.meta.slug} onPress={() => onOpen(b)}
+          {shownBooks.map(b => (
+            <Pressable key={b.meta.slug} onPress={() => openBook(b)}
               onLongPress={() => setDetail(b)}
               accessibilityLabel={b.meta.title}>
               <VStack gap={2}>
@@ -343,14 +393,115 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
           {(readSeconds[detail.meta.slug] ?? 0) >= 60 &&
             <Text type="supporting" color="secondary">
               {`${formatSeconds(readSeconds[detail.meta.slug])} reading time`}</Text>}
+          <Divider />
+          <Heading level={4}>Collections</Heading>
+          {allCollections(collections).length > 32 &&
+            <Text type="supporting" color="secondary"
+              maxFontSizeMultiplier={1.3}>
+              {`Showing 32 of ${allCollections(collections).length} collections`}
+            </Text>}
+          {(collections[detail.meta.slug] ?? []).length >= 32 &&
+            <Text type="supporting" color="secondary"
+              maxFontSizeMultiplier={1.3}>
+              32 collections on this book (maximum)
+            </Text>}
+          {allCollections(collections).length > 0 &&
+            <View style={styles.phraseTokens}>
+              {allCollections(collections).slice(0, 32).map(name => (
+                <ToggleButton key={name} label={name} size="sm"
+                  accessibilityLabel={`Collection ${name}`}
+                  isPressed={(collections[detail.meta.slug] ?? [])
+                    .some(t => t.toLowerCase() === name.toLowerCase())}
+                  onPressedChange={() => collectionsOp(c =>
+                    toggleCollection(c, detail.meta.slug, name))} />
+              ))}
+            </View>}
+          <HStack gap={2} vAlign="center">
+            <View style={{flex: 1, minWidth: 0}}>
+              <AstryxTextInput label="New collection" isLabelHidden
+                placeholder="New collection" value={newCollection}
+                onChange={(v: string) =>
+                  setNewCollection(v.slice(0, 48))} />
+            </View>
+            <Button label="Add" variant="secondary" icon="plus"
+              isDisabled={!normalizeCollection(newCollection) ||
+                (collections[detail.meta.slug] ?? []).some(t =>
+                  t.toLowerCase() ===
+                    normalizeCollection(newCollection).toLowerCase()) ||
+                (collections[detail.meta.slug] ?? []).length >= 32}
+              onPress={() => {
+                collectionsOp(c => addCollection(c,
+                  detail.meta.slug, newCollection));
+                setNewCollection('');
+              }} />
+          </HStack>
           <HStack gap={2}>
             <Button label="Open" variant="primary"
-              onPress={() => { const b = detail; setDetail(null); onOpen(b); }} />
+              onPress={() => { const b = detail; setDetail(null); openBook(b); }} />
             <View style={{flex: 1}} />
             <Button label="Remove" variant="destructive" icon="trash"
               onPress={() => { onRemove(detail.meta.slug); setDetail(null); }} />
           </HStack>
         </VStack></View></ScrollView>}
+      </BottomSheet>
+      {/* Search / sort / collections, off the library page. */}
+      <BottomSheet isOpen={organizing} label="Search library"
+        height="capped"
+        onOpenChange={open => { if (!open) setOrganizing(false); }}>
+        <ScrollView showsVerticalScrollIndicator={false}
+          style={{backgroundColor: tokens.color.backgroundSurface}}
+          contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
+            alignItems: 'center'}}>
+        <View style={{width: '100%',
+          maxWidth: Math.min(560, dims.width / 1.618)}}>
+        <VStack gap={4}>
+          <Heading level={3}>Library</Heading>
+          <SearchInput label="Search library"
+            placeholder="Title, author, collection"
+            value={libQuery} hasCancel={false}
+            onChange={(v: string) => setLibQuery(v.slice(0, 100))} />
+          <Selector label="Sort" variant="secondary"
+            options={LIBRARY_SORTS} value={libSort}
+            onChange={(v: string) => {
+              const sort = v as LibrarySort;
+              setLibSort(sort);
+              void updateLibraryPrefs(prefs =>
+                ({...prefs, sort})).catch(() => {});
+            }} />
+          {allCollections(collections).length > 0 && (<>
+            <Heading level={4}>Collections</Heading>
+            {allCollections(collections).length > 64 &&
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>
+                {`Showing 64 of ${allCollections(collections).length} collections`}
+              </Text>}
+            <View style={styles.phraseTokens}>
+              <ToggleButton label="All books" size="sm"
+                isPressed={!libCollection}
+                onPressedChange={() => setLibCollection('')} />
+              {allCollections(collections).slice(0, 64).map(name => (
+                <ToggleButton key={name} label={name} size="sm"
+                  accessibilityLabel={`Collection ${name}`}
+                  isPressed={libCollection === name}
+                  onPressedChange={() =>
+                    setLibCollection(libCollection === name ? '' : name)} />
+              ))}
+            </View>
+          </>)}
+          <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>
+            {filtering
+              ? `${shownBooks.length} of ${books.length} books`
+              : `${books.length} book${books.length === 1 ? '' : 's'}`}
+          </Text>
+          {filtering &&
+            <Button label="Clear search" variant="secondary"
+              onPress={() => { setLibQuery(''); setLibCollection(''); }} />}
+          <Button label="Done" variant="secondary"
+            onPress={() => setOrganizing(false)} />
+        </VStack>
+        </View>
+        </ScrollView>
       </BottomSheet>
       {/* Add book: catalog + URL + QR, off the library page. */}
       <BottomSheet isOpen={adding} label="Add book" height="capped"
@@ -586,6 +737,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [search, setSearch] = useState('');
   const [lookup, setLookup] = useState('');
   const [stats, setStats] = useState<ReadingStats>(EMPTY_STATS);
+  const [daily, setDaily] = useState<DailyReading>(
+    {days: {}, goalMinutes: 20});
   const [drill, setDrill] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const anchorRef = useRef(0);
@@ -666,7 +819,18 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         furthestRef.current, newSession);
       if (alive) setStats(statsRef.current);
       void setJSON(key.stats(slug), statsRef.current);
+      // Global daily total for the reading goal (all books):
+      // shared store queue merges pre-load updates into the
+      // stored value instead of overwriting it (NO-GO round 1).
+      if (add > 0)
+        void updateDailyReading(d =>
+          addReadingSeconds(d, add, new Date(now)))
+          .then(next => { if (alive) setDaily(next); })
+          .catch(() => {});
     };
+    void loadDailyReading().then(d => {
+      if (!disposed && alive) setDaily(d);
+    });
     void getJSON<unknown>(key.stats(slug), null).then(v => {
       if (disposed) return;
       statsRef.current = guardStats(v);
@@ -725,7 +889,11 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       ? pageSettings.marginWidth : 20));
   const sizes = typeSizes(textSize); // style sizes: RN scales these itself
   const estSizes = typeSizes(pageTextSize * fontScale); // estimator only
-  const font = fontFamily(String(settings.font ?? 'system'));
+  const fonts = resolveFonts(settings);
+  const font = fonts.latinFamily;
+  const cjkFont = fonts.cjkFamily;
+  const textAlign = textAlignOf(settings);
+  const brightness = brightnessOf(settings);
   // Line spacing + page margins: reader settings (per book, persisted
   // with the rest), both feed pagination so changing either re-flows.
   const lineSpacing = lineSpacingFactor(
@@ -821,7 +989,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const heightCacheRef = useRef<Map<string, number>>(new Map());
   const heightCacheKey = `${slug}|${layout.columns}|${layout.columnWidth}|` +
     `${layout.availableHeight}|${layout.innerSideBySide}|${pageTextSize}|` +
-    `${fontScale}|${rawFontScale}|${pageLineSpacing}|${pageSettings.font}|` +
+    `${fontScale}|${rawFontScale}|${pageLineSpacing}|${pageSettings.latinFont}|${pageSettings.cjkFont}|${pageSettings.font}|` +
     `${pageSettings.showPinyin}|${pageSettings.showEnglish}`;
   const heightCacheKeyRef = useRef('');
   const heightCacheMergedRef = useRef<typeof merged | null>(null);
@@ -853,8 +1021,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       spanCount: spansFor(p.id).length,
       hasMargin: marginMap.has(p.id.includes('#')
         ? p.id.split('#')[0] : p.id),
-      fontFactor: ['serif','songti'].includes(
-        String(pageSettings.font)) ? 1.12 : 1,
+      fontFactor: resolveFonts(pageSettings).fontFactor,
       marginHeight: marginMap.get(p.id.includes('#')
         ? p.id.split('#')[0] : p.id) ?? 0,
       lineSpacing: pageLineSpacing,
@@ -883,11 +1050,12 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [merged, layout.columns, layout.columnWidth,
     layout.availableHeight, layout.innerSideBySide, pageTextSize,
-    fontScale, rawFontScale, pageLineSpacing, pageSettings.font,
+    fontScale, rawFontScale, pageLineSpacing, pageSettings.latinFont,
+    pageSettings.cjkFont, pageSettings.font,
     pageSettings.showPinyin, pageSettings.showEnglish, marginMap,
     spansFor, indexById, heightCacheKey]);
   const listRef = useRef<FlatList>(null);
-  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.font}-${pageSettings.showPinyin}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
+  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.latinFont}-${pageSettings.cjkFont}-${pageSettings.showPinyin}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
   const goToPassage = useCallback((passageIndex: number) => {
     passageIndex = Math.min(Math.max(0, passageIndex),
       Math.max(0, merged.length - 1)); // stale ref after update
@@ -1011,7 +1179,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
           {!!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
-            lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: font,
+            lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: cjkFont, textAlign,
             color: tokens.color.textPrimary}}>
             {renderField(p.zh, ref, 'zh', spansFor(ref), p.offsets?.zh ?? 0)}</RNText>}
           {!!p.py && settings.showPinyin !== false &&
@@ -1020,13 +1188,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               color: tokens.color.textSecondary}}>{p.py}</RNText>}
           {!p.zh && !!p.en &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
-              lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
+              lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font, textAlign,
               color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entitySpans, p.offsets?.en ?? 0)}</RNText>}
         </View>
         {!!p.zh && !!p.en && settings.showEnglish !== false &&
           <View style={sideBySide ? styles.col : undefined}>
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
-              lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
+              lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font, textAlign,
               color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entitySpans, p.offsets?.en ?? 0)}</RNText>
           </View>}
       </View>
@@ -1304,6 +1472,15 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </View>
         )} />
 
+      {/* Reader brightness: dim overlay over the page only (rail
+          and chrome stay full brightness). No system-brightness
+          API exists in RN/Expo core — this is reader-only, and
+          the setting is labeled that way. */}
+      {brightness < 1 && (
+        <View pointerEvents="none" style={{position: 'absolute',
+          top: headerHeight, left: 0, right: layout.railInset,
+          bottom: 24,
+          backgroundColor: `rgba(0,0,0,${dimOpacity(brightness)})`}} />)}
       {/* Glass segmented rail: Astryx GlassSurface capsule with an
           explicit height from the item count (44dp glass buttons +
           6dp gaps + 6dp padding) — it hugs its buttons exactly,
@@ -1430,14 +1607,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <View style={[styles.demo, {borderColor: tokens.color.border, backgroundColor: tokens.color.backgroundBody}]}>
                 <Badge label="Demo" variant="info" />
                 {!!demoPassage.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
-                  lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: font,
+                  lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: cjkFont, textAlign,
                   color: tokens.color.textPrimary}}>{demoPassage.zh}</RNText>}
                 {!!demoPassage.py && settings.showPinyin !== false &&
                   <RNText style={{fontSize: sizes.py, fontStyle: 'italic',
                     color: tokens.color.textSecondary}}>{demoPassage.py}</RNText>}
                 {!!demoPassage.en && settings.showEnglish !== false &&
                   <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
-                    lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font,
+                    lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font, textAlign,
                     color: tokens.color.textPrimary}}>{demoPassage.en}</RNText>}
               </View>)}
             <Slider label="Text size" min={14} max={24} step={1} value={textSize}
@@ -1455,9 +1632,23 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               value={marginWidth} valueDisplay="text"
               valueText={`${marginWidth} pt`}
               onChange={(v: number) => update('marginWidth', Math.round(v / 4) * 4)} />
-            <Selector label="Font" variant="secondary" options={FONTS}
-              value={String(settings.font ?? 'system')}
-              onChange={(v: string) => update('font', v)} />
+            <Selector label="Latin font" variant="secondary"
+              options={LATIN_FONTS} value={fonts.latin}
+              onChange={(v: string) => update('latinFont', v)} />
+            <Selector label="Chinese font" variant="secondary"
+              options={CJK_FONTS} value={fonts.cjk}
+              onChange={(v: string) => update('cjkFont', v)} />
+            <SegmentedControl label="Alignment" layout="fill"
+              value={textAlign}
+              onChange={(v: string) => update('textAlign', v)}>
+              <SegmentedControlItem value="left" label="Left" />
+              <SegmentedControlItem value="justify" label="Justified" />
+            </SegmentedControl>
+            <Slider label="Reader brightness" min={0.3} max={1}
+              step={0.05} value={brightness} valueDisplay="text"
+              valueText={`${Math.round(brightness * 100)}%`}
+              onChange={(v: number) =>
+                update('brightness', Math.round(v * 20) / 20)} />
             <Divider />
             {bookSettings.map(s => s.type === 'toggle' ? (
               <Switch key={s.id} label={s.label} value={settings[s.id] !== false}
@@ -1778,6 +1969,29 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 {String(stats.sessions)}
               </MetadataListItem>
             </MetadataList>
+            <Divider />
+            <Heading level={4}>Daily goal</Heading>
+            {(() => { const g = goalProgress(daily, new Date()); return (<>
+              <ProgressBar label="Daily goal progress" isLabelHidden
+                value={Math.round(g.fraction * 100)} max={100} />
+              <MetadataList>
+                <MetadataListItem label="Today (all books)">
+                  {`${formatSeconds(g.todaySeconds)} of ${daily.goalMinutes} min${g.met ? ' · goal met' : ''}`}
+                </MetadataListItem>
+                <MetadataListItem label="Streak">
+                  {`${g.streak} day${g.streak === 1 ? '' : 's'}`}
+                </MetadataListItem>
+              </MetadataList>
+            </>); })()}
+            <Slider label="Goal" min={5} max={120} step={5}
+              value={daily.goalMinutes} valueDisplay="text"
+              valueText={`${daily.goalMinutes} min/day`}
+              onChange={(v: number) => {
+                const goalMinutes = Math.round(v / 5) * 5;
+                setDaily(d => ({...d, goalMinutes}));
+                void updateDailyReading(d => ({...d, goalMinutes}))
+                  .then(setDaily).catch(() => {});
+              }} />
             <Divider />
             <Heading level={4}>Read aloud</Heading>
             <SegmentedControl label="Language" layout="fill" value={speechLang}

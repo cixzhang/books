@@ -2,6 +2,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {BookPackage} from './types';
 import {
+  guardCollections, guardDailyReading, guardLibraryPrefs,
+  type Collections, type DailyReading, type LibraryPrefs,
+} from './library-tools';
+import {
   MAX_CATALOG_CONCURRENCY, MAX_META_CONCURRENCY, dedupeCatalogUrls,
   mapWithConcurrency, probePackageUpdate, type PackageUpdate,
 } from './reader-tools';
@@ -37,6 +41,9 @@ export const key = {
   highlights: (slug: string) => `books.highlights.${slug}`,
   rangeHighlights: (slug: string) => `books.rangeHighlights.${slug}`,
   stats: (slug: string) => `books.stats.${slug}`,
+  collections: 'books.collections.v1',
+  libraryPrefs: 'books.libraryPrefs.v1',
+  dailyReading: 'books.dailyReading.v1',
 };
 export async function loadInstalled(): Promise<BookPackage[]> {
   try {
@@ -432,4 +439,90 @@ export async function fetchCatalogs(
           error: e instanceof Error ? e.message : String(e)};
       }
     });
+}
+
+/** Global daily reading (goal/streak): one shared cache + write
+ * queue for the whole app session. Updates issued before the
+ * stored value loads merge into it instead of overwriting it
+ * (build-13 validator NO-GO), and closing one book and opening
+ * another cannot resurrect stale state. */
+let dailyCache: DailyReading | null = null;
+let dailyLoad: Promise<DailyReading> | null = null;
+let dailyQueue: Promise<unknown> = Promise.resolve();
+export function loadDailyReading(): Promise<DailyReading> {
+  if (dailyCache) return Promise.resolve(dailyCache);
+  dailyLoad ??= getJSON<unknown>(key.dailyReading, null).then(v => {
+    dailyCache = guardDailyReading(v);
+    return dailyCache;
+  });
+  return dailyLoad;
+}
+export function updateDailyReading(
+  fn: (d: DailyReading) => DailyReading,
+): Promise<DailyReading> {
+  const run = dailyQueue.then(async () => {
+    const cur = await loadDailyReading();
+    const next = fn(cur);
+    dailyCache = next;
+    await setJSON(key.dailyReading, next);
+    return next;
+  });
+  dailyQueue = run.catch(() => {});
+  return run;
+}
+
+/** Collections + library prefs: same shared cache/queue shape as
+ * daily reading. Ops issued before the stored value loads merge
+ * into it (functional update), never replace a book's stored
+ * collections from an empty pre-load base (NO-GO round 2 — the
+ * Library remounts on every return from the reader, so the
+ * pre-load window recurs constantly). */
+let collectionsCache: Collections | null = null;
+let collectionsLoad: Promise<Collections> | null = null;
+let collectionsQueue: Promise<unknown> = Promise.resolve();
+export function loadCollections(): Promise<Collections> {
+  if (collectionsCache) return Promise.resolve(collectionsCache);
+  collectionsLoad ??= getJSON<unknown>(key.collections, null)
+    .then(v => {
+      collectionsCache = guardCollections(v);
+      return collectionsCache;
+    });
+  return collectionsLoad;
+}
+export function updateCollections(
+  fn: (c: Collections) => Collections | null,
+): Promise<Collections> {
+  const run = collectionsQueue.then(async () => {
+    const cur = await loadCollections();
+    const next = fn(cur) ?? cur;
+    collectionsCache = next;
+    if (next !== cur) await setJSON(key.collections, next);
+    return next;
+  });
+  collectionsQueue = run.catch(() => {});
+  return run;
+}
+let prefsCache: LibraryPrefs | null = null;
+let prefsLoad: Promise<LibraryPrefs> | null = null;
+let prefsQueue: Promise<unknown> = Promise.resolve();
+export function loadLibraryPrefs(): Promise<LibraryPrefs> {
+  if (prefsCache) return Promise.resolve(prefsCache);
+  prefsLoad ??= getJSON<unknown>(key.libraryPrefs, null).then(v => {
+    prefsCache = guardLibraryPrefs(v);
+    return prefsCache;
+  });
+  return prefsLoad;
+}
+export function updateLibraryPrefs(
+  fn: (p: LibraryPrefs) => LibraryPrefs,
+): Promise<LibraryPrefs> {
+  const run = prefsQueue.then(async () => {
+    const cur = await loadLibraryPrefs();
+    const next = fn(cur);
+    prefsCache = next;
+    await setJSON(key.libraryPrefs, next);
+    return next;
+  });
+  prefsQueue = run.catch(() => {});
+  return run;
 }

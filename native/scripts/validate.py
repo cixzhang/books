@@ -314,7 +314,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 12', _appjson['expo']['ios']['buildNumber'] == '12')
+check('build 13', _appjson['expo']['ios']['buildNumber'] == '13')
 
 # 4i. Build 12: in-app EPUB import / OPDS / phrase highlights.
 # No new dependency (native or JS): unzip/inflate/XML are pure TS in
@@ -507,13 +507,38 @@ check('round 8: AC marks, cover/options/name caps, incremental '
       and 'Export capped' in open(os.path.join(
           NATIVE, 'src/export.ts')).read())
 
+
+# 4g. Build 13: collections/search/sort, justification/brightness,
+# goals/streak, font pairing. Library page stays minimalist —
+# organization is a sheet, assignment is in book detail.
+check('library organize sheet (search/sort/collections)',
+      'label="Search library"' in app and 'LIBRARY_SORTS' in app
+      and 'filterSortBooks' in app and 'shownBooks' in app)
+check('collections assignment in detail, persisted',
+      'books.collections.v1' in store and 'toggleCollection' in app
+      and 'label="New collection"' in app)
+check('justification + reader brightness settings',
+      'label="Alignment"' in app and 'textAlignOf' in app
+      and 'label="Reader brightness"' in app and 'dimOpacity' in app
+      and 'pointerEvents="none"' in app)
+check('font pairing latin/cjk selectors',
+      'label="Latin font"' in app and 'label="Chinese font"' in app
+      and 'resolveFonts' in app)
+check('collections/prefs shared queue merge (NO-GO round 2)',
+      'updateCollections' in store and 'updateLibraryPrefs' in store
+      and 'collectionsOp' in app
+      and 'useState<Collections>(Object.create(null))' in app)
+check('daily goal + streak persisted global',
+      'books.dailyReading.v1' in store and 'goalProgress' in app
+      and 'addReadingSeconds' in app and '>Daily goal<' in app)
+
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
 check('ledger statuses present', all(w in led for w in ['done', 'partial', 'missing']))
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -2534,6 +2559,86 @@ const expectCap = async (label, promise) => {
       console.log('FAIL wide long-word overflow columns', over);
       fail++; }
     console.log('INFO wide long-word overflow', over);
+  }
+
+  {
+    // Build 13 units: collections/search/sort, goals/streak,
+    // font pairing migration, brightness/justification guards.
+    const lt = require(process.argv[1] + '/library-tools.js');
+    const cols = lt.guardCollections({a: [' Sci-Fi ', 'sci-fi', ''],
+      b: 'nope', c: [42, ' Classics']});
+    if (JSON.stringify(cols) !== JSON.stringify(
+        {a: ['Sci-Fi'], c: ['Classics']})) {
+      console.log('FAIL guardCollections', cols); fail++; }
+    const toggled = lt.toggleCollection(cols, 'a', 'sci-fi');
+    if (toggled.a || !lt.toggleCollection(cols, 'a', 'New').a
+        .includes('New')) { console.log('FAIL toggleCollection'); fail++; }
+    const mk = (slug, title, author) => ({meta: {slug, title, author},
+      passages: [], spans: [], source: ''});
+    const lib = [mk('b', 'Beta', 'Zed'), mk('a', 'Alpha', 'Amy'),
+      mk('c', 'Gamma', 'Amy')];
+    const ids = xs => xs.map(x => x.meta.slug).join(',');
+    if (ids(lt.filterSortBooks(lib, {sort: 'title'})) !== 'a,b,c' ||
+        ids(lt.filterSortBooks(lib, {sort: 'author'})) !== 'a,c,b' ||
+        ids(lt.filterSortBooks(lib, {query: 'amy gam'})) !== 'c' ||
+        ids(lt.filterSortBooks(lib, {collection: 'sci-fi',
+          collections: {b: ['Sci-Fi']}})) !== 'b' ||
+        ids(lt.filterSortBooks(lib, {sort: 'progress',
+          progress: {a: 10, c: 90}})) !== 'c,a,b' ||
+        ids(lt.filterSortBooks(lib, {sort: 'recent',
+          lastOpened: {b: 5, a: 9}})) !== 'a,b,c') {
+      console.log('FAIL filterSortBooks'); fail++; }
+    const daily = lt.guardDailyReading({goalMinutes: 9999, days: {
+      '2026-12-21': 1800, '2026-12-22': 1800, 'bad': 5,
+      '2026-12-23': -1}});
+    if (daily.goalMinutes !== 120 || daily.days.bad ||
+        daily.days['2026-12-23']) {
+      console.log('FAIL guardDailyReading', daily); fail++; }
+    let d2 = {days: {'2026-12-21': 1200, '2026-12-22': 1200},
+      goalMinutes: 20};
+    // Today not met yet: streak counts through yesterday.
+    let g = lt.goalProgress(d2, new Date(2026, 11, 23, 9));
+    if (g.streak !== 2 || g.met) {
+      console.log('FAIL streak yesterday anchor', g); fail++; }
+    d2 = lt.addReadingSeconds(d2, 1200, new Date(2026, 11, 23, 9));
+    g = lt.goalProgress(d2, new Date(2026, 11, 23, 10));
+    if (g.streak !== 3 || !g.met || g.fraction !== 1) {
+      console.log('FAIL streak today', g); fail++; }
+    const f1 = lt.resolveFonts({font: 'songti'});
+    const f2 = lt.resolveFonts({font: 'serif', latinFont: 'sans',
+      cjkFont: 'pingfang'});
+    if (f1.cjk !== 'songti' || f1.latin !== 'system' ||
+        f1.fontFactor !== 1.12 || f2.latin !== 'sans' ||
+        f2.cjk !== 'pingfang' || f2.fontFactor !== 1.08) {
+      console.log('FAIL resolveFonts', f1, f2); fail++; }
+    if (lt.textAlignOf({textAlign: 'justify'}) !== 'justify' ||
+        lt.textAlignOf({}) !== 'left' ||
+        lt.brightnessOf({brightness: 0.1}) !== 0.3 ||
+        lt.dimOpacity(1) !== 0 || lt.dimOpacity(0.3) <= 0.4) {
+      console.log('FAIL align/brightness'); fail++; }
+    // NO-GO round 1: prototype-key slugs must not crash or drop.
+    const protoLib = [mk('__proto__', 'Proto', 'A'),
+      mk('constructor', 'Ctor', 'B'), mk('toString', 'Str', 'C')];
+    if (ids(lt.filterSortBooks(protoLib, {query: 'proto'})) !== '__proto__' ||
+        ids(lt.filterSortBooks(protoLib, {collection: 'x',
+          collections: {}})) !== '' ||
+        !lt.toggleCollection({}, '__proto__', 'X')['__proto__'] ||
+        !lt.toggleCollection({}, 'constructor', 'X').constructor ||
+        lt.guardCollections(JSON.parse(
+          '{"__proto__":["Keep"]}'))['__proto__'][0] !== 'Keep' ||
+        lt.guardLibraryPrefs(JSON.parse(
+          '{"lastOpened":{"__proto__":7}}')).lastOpened['__proto__'] !== 7) {
+      console.log('FAIL prototype slugs'); fail++; }
+    // Add is idempotent, never toggles off; cap returns null.
+    const once = lt.addCollection({}, 'a', 'Sci-Fi');
+    if (lt.addCollection(once, 'a', 'sci-fi') !== once ||
+        lt.addCollection({a: Array.from({length: 32},
+          (_, i) => 'c' + i)}, 'a', 'new') !== null) {
+      console.log('FAIL addCollection'); fail++; }
+    if (ids(lt.filterSortBooks([mk('x', 'Café Tales', 'A')],
+        {query: 'cafe'})) !== 'x') {
+      console.log('FAIL diacritic search'); fail++; }
+    console.log('INFO build13 library-tools units checked');
   }
   console.log(fail ? 'DOWNLOAD FAILURES ' + fail : 'DOWNLOAD OK');
   process.exit(fail ? 1 : 0);

@@ -160,3 +160,11 @@ checklist; record pass/fail + evidence per item, don't wave through.
       incremental repagination text equivalence on real books,
       cold long-passage pagination timed, lazy/cached panel
       indexes, export lazy cap)
+
+- [ ] Build-13 candidate: library search/sort/collections (organize
+      sheet; page stays books-only; assign/remove collection in
+      detail; filter count honest), Left/Justified alignment,
+      reader brightness dims page not rail, Latin+CJK font pairing
+      re-paginates without cutoff, daily goal progress/streak
+      accumulate across books (validate.py automated for
+      library-tools units)
