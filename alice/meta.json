@@ -41,7 +41,12 @@
     "data-store",
     "drawer-panel",
     "export"
-   ]
+   ],
+   "rail": {
+    "icon": "comment",
+    "label": "Annotations",
+    "panel": "notes"
+   }
   },
   {
    "id": "entity-index",
@@ -49,9 +54,14 @@
     "text-pipeline",
     "inline-renderers",
     "popover-overlays"
-   ]
+   ],
+   "rail": {
+    "icon": "users",
+    "label": "Entity index",
+    "panel": "entities"
+   }
   }
  ],
  "note": "English-only demo: no pinyin/Chinese controls — settings and plugins are declared by the book.",
- "version": 1
+ "version": 2
 }

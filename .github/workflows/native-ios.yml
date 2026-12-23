@@ -36,6 +36,7 @@ jobs:
       - run: xcodebuild -version && xcodebuild -showsdks | grep iphoneos
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run validate
       - name: Generate Astryx shell
         run: npx expo prebuild --platform ios --no-install
       - name: Pod install
@@ -89,6 +90,7 @@ jobs:
       - run: xcodebuild -version && xcodebuild -showsdks | grep iphoneos
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run validate
       - name: Generate Astryx shell
         run: npx expo prebuild --platform ios --no-install
       - name: Pod install

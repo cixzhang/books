@@ -606,3 +606,27 @@ its text.
 - Sync progress across devices? (iCloud KV vs none v1)
 - Highlights/notes in v1 or later?
 - Import arbitrary EPUBs in v1 or only our library?
+
+
+## Reader sidebar rail + design patterns (2026-12-22, Cindy screen review)
+
+- **Sidebar rail**: Apple Books-style glass segmented rail on the
+  reader's trailing edge. Core destinations (Contents, Search,
+  Bookmarks, Settings) plus **plugin-declared buttons**: a book plugin
+  declares `rail: {icon, label, panel}` in meta.json and the host
+  renders it in the rail (e.g. Practice, Annotations, Entity index),
+  so plugin surfaces are discoverable without long-press. Selected
+  state is pressed/primary; tapping again dismisses the panel.
+- Consistent AppHeader nav frame on every screen; contained buttons
+  only (no ghost), one primary per surface; interaction state changes
+  preserve button width (Install → ✓ Installed).
+- No instruction text; self-explanatory UX; EmptyState not cards.
+- Reading area sacred: plugins augment (inline marks, margin
+  Citation/bookmark widgets, images) — no plugin words that could be
+  mistaken for content. Selected passage visibly marked.
+- Pagination never clips: space/text-size driven, long passages split
+  into continuation chunks; references are stable line refs
+  (passage IDs), not page numbers. Header: title + chapter + progress.
+- Settings: layout automatic (no setting), demo preview labeled and
+  in the book's languages, font selector, theme Auto + book
+  preference marked (•), no explanation text.

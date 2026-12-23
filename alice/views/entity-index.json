@@ -1,0 +1,16 @@
+{
+  "id": "entity-index",
+  "title": "Entity index",
+  "surface": "panel",
+  "source": "book",
+  "capabilities": ["text-pipeline", "inline-renderers", "popover-overlays", "drawer-panel"],
+  "entities": [
+    {"name": "Alice", "kind": "character", "detail": "The curious heroine, seven years old, following a rabbit into Wonderland."},
+    {"name": "White Rabbit", "kind": "character", "detail": "Pink-eyed, waistcoated, forever late. Alice follows him down the hole."},
+    {"name": "Rabbit", "kind": "character", "detail": "The White Rabbit — see his waistcoat watch."},
+    {"name": "Dinah", "kind": "character", "detail": "Alice's cat, left behind at home. Do cats eat bats?"},
+    {"name": "rabbit-hole", "kind": "place", "detail": "Under the hedge. The way into Wonderland."},
+    {"name": "New Zealand", "kind": "place", "detail": "Alice wonders if she will fall through the earth to the Antipodes."},
+    {"name": "Australia", "kind": "place", "detail": "Or Australia. She plans to ask politely."}
+  ]
+}

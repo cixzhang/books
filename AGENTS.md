@@ -1,0 +1,86 @@
+# Threadbound Books — guardrails for anyone (human or agent) building here
+
+Quality and working screens over speed. A skeleton shipped fast is a
+failure, not progress.
+
+## Rules
+
+1. **Astryx first.** Before building any UI primitive or layout, query the
+   Astryx catalog (`astryx component <Name> --props`, or the RN package's
+   `src/<Name>/` contract+examples) and use the library component —
+   Grid/Layout for layout, Slider/Switch/SegmentedControl for controls,
+   BottomSheet/Drawer/Popover for surfaces. Hand-roll only where Astryx
+   has no equivalent, and say so (library vs custom) in the delivery.
+   Read the hook/component contract before using it; don't guess its model.
+2. **Theming compatibility.** Semantic tokens only; no hardcoded colors
+   in components (theme definitions excepted). Every surface must work in
+   all themes (Neutral, Cindy Midnight, Cindy Matcha, Wada Garden) ×
+   light/dark. Theme overrides go on the theme root, nowhere else.
+3. **Layout by available space.** Pages layout like an epub: content
+   fills the space it has. Validate folded (~360–430dp), unfolded Duo
+   (~700–820dp), and wide (≥1024dp). Two-page spread when wide, single
+   page folded; never one cavernous column, never fixed passages/page.
+4. **Text scaling.** Reader text size is user-configurable and
+   re-paginates. Cap Dynamic Type multipliers on reader/chrome text so
+   accessibility sizes don't explode layout; check 14pt and 24pt.
+5. **No bundled book data.** The app ships empty. Books arrive only by
+   installing packages (catalog / URL / QR) onto the device. No passages,
+   covers, or book JSON under `native/`. A catalog is an install source,
+   never bundled content.
+6. **Plugin parity.** A plugin/view that exists on web must exist in
+   native or be marked partial/missing in FEATURES.md with the reason.
+   Plugin data travels in the book package (`views/*.json`), never
+   hardcoded in app or reader code.
+7. **Ledger honesty.** FEATURES.md is the ledger: done / partial /
+   missing, with evidence. Update it in the same change that moves a
+   status. Never claim done without QA evidence (typecheck, layout math
+   at named widths, screenshots, device verdict — say which).
+8. **Independent validation before ship.** The builder does not
+   self-certify. A separate validator runs `native/scripts/validate.py`,
+   checks ledger claims against the code, and reports pass/fail before
+   a TestFlight dispatch.
+9. **QA the gesture, not just the screenshot.** Interactive work
+   (paging, drag, sheets) gets exercised, not eyeballed static.
+   Device verdict (Cindy's Duo) is the final word; mirror screenshots
+   are not device verification — label them as such.
+10. **TestFlight is manual.** Dispatch only when a build is ready and
+    validated; assign/check Internal Testers after upload.
+
+## Automated checks
+
+`python3 native/scripts/validate.py` (also `npm run validate` in native/,
+and CI on push/PR) checks: no bundled book data, Astryx layout/control
+usage, no hardcoded colors outside theme defs, pagination math at
+folded/unfolded widths × text sizes, plugin package data present and
+well-formed, ledger present. Manual checklist: VALIDATION.md.
+
+## Design patterns (Cindy screen review, 2026-12-22 — general rules)
+
+11. **Consistent nav frame.** Every screen uses the same top bar
+    (Astryx AppHeader): back/title+context left, actions right
+    (refresh/settings). No floating ghost buttons anywhere — every
+    button has containment (secondary/primary/destructive, glass in
+    the rail). One primary per surface; everything else secondary.
+12. **State changes preserve width.** A button that changes on
+    interaction (Install → ✓ Installed) keeps its size; swap icon/
+    state, not geometry.
+13. **No instruction text.** Remove copy that explains interactions;
+    make the UX self-explanatory. Empty states are EmptyState, not
+    cards. Settings: automatic layout, fewest settings, no
+    explanation paragraphs; mark book preference (•) + Auto option.
+14. **Reading area is sacred.** Plugins augment content (inline
+    marks, margin widgets, images) — never add words in the reading
+    area that could be mistaken for content. Annotations surface as
+    Citation markers; selected passage is visibly marked on the page.
+15. **Never cut off content.** Pagination adjusts to space/text size
+    (more pages, split long passages); columns never scroll/clip.
+    References are stable line refs (passage IDs, EPUB-anchor style),
+    never variable page numbers. Header shows book title + chapter +
+    progress.
+16. **Discoverable plugin surfaces.** Reader sidebar rail (Apple
+    Books-style glass segmented rail): core destinations + buttons
+    plugins declare in meta.json `rail:{icon,label,panel}`. Nothing
+    important hides behind long-press alone.
+17. **Typography differentiates.** Definition / pinyin / sentence /
+    translation get distinct type treatments, not one block.
+    Destructive actions: destructive variant, right-aligned.

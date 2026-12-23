@@ -1,0 +1,38 @@
+# Validation — standards checklist
+
+Run by an independent validator (not the builder) before any TestFlight
+ship. Automated: `python3 native/scripts/validate.py`. The rest is this
+checklist; record pass/fail + evidence per item, don't wave through.
+
+## Automated (validate.py)
+- [ ] No bundled book data under native/ (no passages/covers/book JSON)
+- [ ] Astryx Grid/Layout/Slider/Switch/SegmentedControl/BottomSheet in use
+- [ ] No hardcoded colors in App.tsx outside theme definitions
+- [ ] Pagination: 1 column folded, 2 unfolded; columns fill height
+      without overflow at text sizes 14/17/20/24; more pages at larger text
+- [ ] Plugin packages well-formed (alice entity-index, sanguo layers,
+      three-kingdoms agent view); entities referenced exist in text
+- [ ] FEATURES.md ledger present with done/partial/missing statuses
+- [ ] Typecheck clean (`npm run typecheck`)
+
+## Manual / device
+- [ ] Theming: all 4 themes × light/dark — library, reader, settings,
+      popover, catalog; no invisible text, no hardcoded-color leaks
+- [ ] Layout widths: folded, unfolded Duo, wide — spread vs single page,
+      gutter, measure, chrome not overlapping text
+- [ ] Text scaling: slider 14→24 re-paginates, place preserved,
+      Dynamic Type large doesn't break chrome
+- [ ] Plugin contract: book settings render from schema; Alice entities
+      tappable inline + index panel; annotations add/delete; sanguo
+      pinyin/English layers toggle; practice add/remove
+- [ ] Accessibility: labels on icon-ish buttons (Aa, Remove, entities),
+      touch targets ≥44dp, contrast in both modes, VoiceOver order sane
+- [ ] Install flow from empty: catalog install, URL install, QR install,
+      remove + reinstall keeps progress/notes
+- [ ] Gestures exercised: swipe paging across spread boundary, fold/
+      unfold mid-book keeps place, long-press menu, sheet dismissal
+- [ ] Ledger claims spot-checked against code; gaps named, not hidden
+- [ ] Design patterns (AGENTS 11–17): nav frame consistent, no ghost
+      buttons, one primary/surface, width-preserving state changes,
+      no instruction text, sacred reading area, line refs, glass rail
+      with plugin buttons, destructive-right, demo labeled

@@ -58,7 +58,12 @@
     "inline-renderers",
     "popover-overlays",
     "full-view"
-   ]
+   ],
+   "rail": {
+    "icon": "notebookText",
+    "label": "Dictionary",
+    "panel": "practice"
+   }
   },
   {
    "id": "character-index",
@@ -74,8 +79,13 @@
     "inline-renderers",
     "data-store",
     "drawer-panel"
-   ]
+   ],
+   "rail": {
+    "icon": "penTool",
+    "label": "Practice",
+    "panel": "practice"
+   }
   }
  ],
- "version": 2
+ "version": 3
 }
