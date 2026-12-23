@@ -36,3 +36,5 @@ checklist; record pass/fail + evidence per item, don't wave through.
       buttons, one primary/surface, width-preserving state changes,
       no instruction text, sacred reading area, line refs, glass rail
       with plugin buttons, destructive-right, demo labeled
+
+- [ ] Build-7 screenshot regressions: inline header, safe dims, rail reserve, ¶ refs, minimalist library, bookmark add (validate.py automated)

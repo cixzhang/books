@@ -11,24 +11,50 @@ export interface ReaderLayout {
   measure: number;       // total text measure across the spread
   pad: number;
   gutter: number;
+  railInset: number;     // dp reserved at the right for the glass rail
+  contentWidth: number;  // safe width minus rail inset
   availableHeight: number; // dp of text height per column
   innerSideBySide: boolean; // zh|en inside a passage (single wide column)
+  popoverWidth: number;  // phi-capped entity/span popover width
+  sheetMeasure: number;  // phi-capped sheet content measure
 }
 
-export function readerLayout(width: number, height: number, columnMode?: string): ReaderLayout {
-  const columns = width >= 680 ? 2 : 1;
-  const pad = width < 500 ? 20 : 28;
+/** Golden ratio: overlay widths derive from the page, never span it.
+ * Popover <= 380dp, sheet content <= ~width/phi capped 560dp. */
+export const PHI = 1.618;
+
+export interface ReaderChrome {
+  railInset?: number;    // glass rail width + margins (default 76)
+  headerHeight?: number; // measured inline AppHeader height
+  footerHeight?: number; // progress footer height
+}
+
+/** Layout from the SAFE-AREA size (measured container, never raw window
+ * dimensions — the Duo's right safe inset otherwise pushes the second
+ * column off-screen). The rail's strip is reserved before the measure
+ * is computed, so text can never run under the rail. */
+export function readerLayout(width: number, height: number, columnMode?: string,
+  chrome: ReaderChrome = {}): ReaderLayout {
+  const railInset = chrome.railInset ?? 76;
+  const contentWidth = Math.max(80, width - railInset);
+  const columns = contentWidth >= 640 ? 2 : 1;
+  const pad = contentWidth < 500 ? 20 : 24;
   const gutter = columns === 2 ? 32 : 0; // Astryx Grid gap={8}
   // Cap the measure so lines stay readable on very wide screens;
   // a two-page spread gets roughly two book pages, not one wide page.
-  const measure = Math.min(width - pad * 2, columns === 2 ? 900 : 600);
+  const measure = Math.min(contentWidth - pad * 2, columns === 2 ? 900 : 600);
   const columnWidth = (measure - gutter * (columns - 1)) / columns;
+  const header = chrome.headerHeight ?? 64;
+  const footer = chrome.footerHeight ?? 30;
   return {
-    columns, columnWidth, measure, pad, gutter,
-    // top bar (56) + progress footer (52) + breathing room; conservative
-    // so a column never needs scrolling and nothing is cut off.
-    availableHeight: Math.max(220, height - 56 - 64),
-    innerSideBySide: columns === 1 && width >= 600 && columnMode !== 'stacked',
+    columns, columnWidth, measure, pad, gutter, railInset, contentWidth,
+    // Safe height minus measured header, footer, and page breathing
+    // room (16 top + 8 bottom). Nothing else is subtracted — pages
+    // fill the space they actually have (build 6 underfilled by ~45%).
+    availableHeight: Math.max(40, height - header - footer - 24),
+    innerSideBySide: columns === 1 && contentWidth >= 600 && columnMode !== 'stacked',
+    popoverWidth: Math.min(380, contentWidth / PHI),
+    sheetMeasure: Math.min(560, width / PHI),
   };
 }
 
@@ -39,10 +65,10 @@ export function textUnits(text: string): number {
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
     if (code >= 0x2e80) units += 1;            // CJK / fullwidth
-    else if (ch === ' ') units += 0.28;
-    else if ('ilj.,:;\'|'.includes(ch)) units += 0.3;
-    else if ('mwMW'.includes(ch)) units += 0.85;
-    else units += 0.52;
+    else if (ch === ' ') units += 0.30;
+    else if ('ilj.,:;\'|'.includes(ch)) units += 0.34;
+    else if ('mwMW'.includes(ch)) units += 0.92;
+    else units += 0.54;
   }
   return units;
 }
@@ -51,7 +77,7 @@ export function estimateLines(text: string, fontSize: number, columnWidth: numbe
   if (!text) return 0;
   // Explicit line breaks each start a new line.
   return text.split('\n').reduce((sum, part) =>
-    sum + Math.max(1, Math.ceil((textUnits(part) * fontSize) / Math.max(80, columnWidth))), 0);
+    sum + Math.max(1, Math.ceil((textUnits(part) * fontSize) / Math.max(40, columnWidth))), 0);
 }
 
 export interface TypeSizes { zh: number; en: number; py: number; }
@@ -61,10 +87,13 @@ export function typeSizes(textSize: number): TypeSizes {
 
 export function estimatePassageHeight(
   p: Passage, layout: ReaderLayout, sizes: TypeSizes,
-  opts: {showPinyin: boolean; showEnglish: boolean; spanCount: number; hasNote: boolean},
+  opts: {showPinyin: boolean; showEnglish: boolean; spanCount: number; hasNote: boolean; fontFactor?: number; marginHeight?: number},
 ): number {
+  // Passage padding (6+6) comes off the text width — ignoring it was
+  // an overflow path. Estimate is an UPPER bound: cutoff is gate #1.
+  const inner = (layout.columnWidth - 12 - (opts.hasNote ? 52 : 0)) / (opts.fontFactor ?? 1);
   const w = layout.innerSideBySide && p.zh && p.en
-    ? (layout.columnWidth - 20) / 2 : layout.columnWidth;
+    ? (inner - 20) / 2 : inner;
   const zhH = p.zh ? estimateLines(p.zh, sizes.zh, w) * sizes.zh * 1.65 : 0;
   const pyH = p.py && opts.showPinyin
     ? estimateLines(p.py, sizes.py, w) * sizes.py * 1.45 + 4 : 0;
@@ -73,9 +102,10 @@ export function estimatePassageHeight(
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH)
     : zhH + pyH + (zhH && enH ? 8 : 0) + enH;
-  // Safety factor: estimates err tall, so pages gain whitespace rather
-  // than clipping. Plugin markers live in the margin, adding no height.
-  return body * 1.28 + 26; // paragraph gap
+  // Upper-bound safety factor: never cut off (gate #1) beats fill.
+  // +28 = passage padding (12) + VStack gap (16).
+  // Plugin markers live in the margin, adding no height.
+  return Math.max(body * 1.18 + 28, opts.hasNote ? (opts.marginHeight ?? 68) + 16 : 0);
 }
 
 export interface Spread<T> { columns: T[][]; firstIndex: number; }
@@ -85,7 +115,7 @@ export interface Spread<T> { columns: T[][]; firstIndex: number; }
 // reader makes that column scrollable rather than clipping it).
 export function paginate<T extends Passage>(
   passages: T[], layout: ReaderLayout, sizes: TypeSizes,
-  optsFor: (p: T) => {showPinyin: boolean; showEnglish: boolean; spanCount: number; hasNote: boolean},
+  optsFor: (p: T) => {showPinyin: boolean; showEnglish: boolean; spanCount: number; hasNote: boolean; fontFactor?: number; marginHeight?: number},
 ): Spread<T>[] {
   const spreads: Spread<T>[] = [];
   let columns: T[][] = [[]];
@@ -98,28 +128,58 @@ export function paginate<T extends Passage>(
   expanded.forEach(p => { const base = lineRef(p.id);
     const n = (seen[base] = (seen[base] ?? 0) + 1);
     p.id = n === 1 ? base : `${base}#${n}`; });
-  expanded.forEach((p, i) => {
+  const queue = [...expanded];
+  const advanceColumn = (first: T, h: number, orig: number) => {
+    if (columns.length < layout.columns) { columns.push([first]); used = h; }
+    else { spreads.push({columns, firstIndex}); columns = [[first]]; used = h; firstIndex = orig; }
+  };
+  while (queue.length) {
+    const p = queue.shift()!;
     if (!p.id.includes('#')) origIndex++;
     const h = estimatePassageHeight(p, layout, sizes, optsFor(p));
     const col = columns[columns.length - 1];
     if (col.length > 0 && used + h > layout.availableHeight) {
-      if (columns.length < layout.columns) {
-        columns.push([p]); used = h;
+      const remaining = layout.availableHeight - used;
+      // Fill-split (epub-like): if a meaningful strip remains, flow the
+      // head of this passage into it instead of leaving a blank band —
+      // this is what keeps 24pt pages from underfilling.
+      const head = remaining > layout.availableHeight * 0.26
+        ? splitToFit(p, remaining, h) : null;
+      if (head && estimatePassageHeight(head[0], layout, sizes, optsFor(head[0])) <= remaining) {
+        col.push(head[0]);
+        queue.unshift(head[1]);
+        // Next item starts a fresh column/spread.
+        if (columns.length < layout.columns) { columns.push([]); used = 0; }
+        else { spreads.push({columns, firstIndex}); columns = [[]]; used = 0; firstIndex = origIndex; }
       } else {
-        spreads.push({columns, firstIndex});
-        columns = [[p]]; used = h; firstIndex = origIndex;
+        advanceColumn(p, h, origIndex);
       }
     } else {
       col.push(p); used += h;
     }
-  });
+  }
+  // Renumber again after fill-splits (unique continuation ids).
+  const seen2: Record<string, number> = {};
+  spreads.concat([{columns, firstIndex}]).forEach(sp => sp.columns.flat().forEach(pg => {
+    const base = lineRef(pg.id);
+    const n = (seen2[base] = (seen2[base] ?? 0) + 1);
+    pg.id = n === 1 ? base : `${base}#${n}`;
+  }));
   if (columns.some(c => c.length > 0)) spreads.push({columns, firstIndex});
   return spreads.length ? spreads : [{columns: [[]], firstIndex: 0}];
 }
 
 /** Stable reference for a passage, independent of variable pagination:
- * the passage id itself (EPUB CFI-style anchor), e.g. ch1-p012. */
+ * the passage id itself (EPUB CFI-style anchor), e.g. ch1-p012.
+ * Internal only — never shown to the reader. */
 export function lineRef(id: string): string { return id.split('#')[0]; }
+
+/** Human line reference for chrome/panels, e.g. pg-header-p009 -> ¶9,
+ * ch1-p012 -> ¶12. Raw passage IDs must never reach the UI. */
+export function humanRef(id: string): string {
+  const m = lineRef(id).match(/p0*(\d+)$/);
+  return m ? `¶${m[1]}` : '¶—';
+}
 
 function splitText(text: string, frac: number): [string, string] {
   const target = Math.max(1, Math.floor(text.length * frac));
@@ -129,19 +189,48 @@ function splitText(text: string, frac: number): [string, string] {
   return [text.slice(0, cut), text.slice(cut)];
 }
 
+/** Split a passage so its head fits `remaining` dp (estimated). */
+function splitToFit<T extends Passage>(p: T, remaining: number, h: number): [T, T] | null {
+  const frac = Math.min(0.85, (remaining / h) * 0.9);
+  if (frac < 0.15) return null;
+  const head: T = {...p}; const tail: T = {...p};
+  let any = false;
+  for (const f of ['zh', 'py', 'en'] as const) {
+    const v = p[f]; if (!v) continue;
+    const [a, b] = splitText(v, frac);
+    if (!a || !b) return null;
+    head[f] = a; tail[f] = b; any = true;
+  }
+  if (!any) return null;
+  tail.id = `${lineRef(p.id)}#cont`;
+  return [head, tail];
+}
+
 /** Split a passage taller than a whole column into continuation chunks
  * (same line ref, `#2`, `#3`…) so no page ever clips or scrolls. */
 export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
   sizes: TypeSizes, opts: {showPinyin: boolean; showEnglish: boolean;
-  spanCount: number; hasNote: boolean}): T[] {
+  spanCount: number; hasNote: boolean; fontFactor?: number; marginHeight?: number}): T[] {
   const h = estimatePassageHeight(p, layout, sizes, opts);
   if (h <= layout.availableHeight) return [p];
+  // Margin floor alone exceeds the column (AX text, short window):
+  // splitting cannot shrink it — return unsplit rather than recurse.
+  if (opts.hasNote && (opts.marginHeight ?? 68) + 16 >= layout.availableHeight) return [p];
+  // Degenerate tiny height: even a 1-line-per-layer chunk cannot fit;
+  // keep passage whole, reader column scrolls (never clips).
+  const minChunk = ((p.zh ? sizes.zh * 1.65 : 0) +
+    (p.py && opts.showPinyin ? sizes.py * 1.45 + 4 : 0) +
+    (p.en && (opts.showEnglish || !p.zh) ? sizes.en * 1.6 : 0)) * 1.18 + 28;
+  if (layout.availableHeight < minChunk * 2) return [p];
+  if ((p.zh?.length ?? 0) + (p.py?.length ?? 0) + (p.en?.length ?? 0) <= 2) return [p];
   const frac = Math.min(0.85, (layout.availableHeight / h) * 0.9);
   const head: T = {...p}; const tail: T = {...p};
   for (const f of ['zh', 'py', 'en'] as const) {
     const v = p[f]; if (!v) continue;
     const [a, b] = splitText(v, frac); head[f] = a; tail[f] = b;
   }
+  // No-progress guard: head identical to parent cannot shrink further.
+  if ((['zh','py','en'] as const).every(f => (head[f] ?? '') === (p[f] ?? ''))) return [p];
   const base = lineRef(p.id);
   const n = p.id.includes('#') ? Number(p.id.split('#')[1]) : 1;
   head.id = n === 1 ? base : `${base}#${n}`;

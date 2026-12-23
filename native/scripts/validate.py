@@ -56,6 +56,62 @@ for slug in ['alice','three-kingdoms']:
 check('search+contents+bookmarks panels', all(x in app for x in ["'search'","'contents'","'bookmarks'"]))
 check('progress bar', 'ProgressBar' in app)
 
+# 4c. Build-6 Duo screenshot defects (2026-12-22): header overlay,
+# safe-area cutoff, rail overlap, raw IDs, duplicated footer, library clutter
+check('AppHeader inline (not absolute overlay)', 'placement="inline"' in app)
+check('reader measured safe dims', 'onLayout={e => setDims' in app and 'readerLayout(width, height' in app)
+check('rail inset reserved in layout', 'railInset: 76' in app)
+check('no raw passage ID in chrome', 'currentRef,' not in app.split('subtitle=')[1][:200]
+      and 'humanRef(currentRef)' in app)
+check('no raw ID badges', not re.search(r'Badge label=\{(pid|ref|p\.id)\}', app))
+check('footer does not duplicate header', app.count('chapterTitle,') == 1)
+check('no stray Up to date notice', 'Up to date' not in app)
+check('library minimalist: add slot, no Remove/progress/subtitle on page',
+      'addSlot' in app and 'Add book' in app
+      and app.count('label="Remove"') == 2)  # detail sheet + bookmarks panel
+check('catalog excludes installed', 'available = catalog.filter' in app)
+check('install button fixed width, text flexes', 'width: 112' in app and 'minWidth: 0' in app)
+check('book corner ... menu', 'moreHorizontal' in app and 'bookMenu' in app)
+check('bookmark add current', 'Bookmark ${humanRef(currentRef)}' in app)
+check('render chunk as-is (no aug re-merge)', 'aug[lineRef(raw.id)]' not in app)
+check('dynamic type in estimator', 'fontScale' in app)
+check('margin floor split guard', 'Margin floor alone exceeds' in open(os.path.join(NATIVE,'src/paginate.ts')).read())
+check('phi popover/sheet caps', 'popoverWidth' in app and 'sheetMeasure' in app
+      and 'PHI = 1.618' in open(os.path.join(NATIVE,'src/paginate.ts')).read())
+
+# 4d. WCAG contrast, every theme x light/dark (settings-sheet screenshot:
+# translucent sheet + low-contrast demo/badge/labels). Token pairs must
+# pass 4.5:1 for text; sheets must be opaque + capped, no opacity text.
+check('sheets capped not hug', 'height="hug"' not in app and app.count('height="capped"') >= 3)
+check('sheet opaque surface', app.count('backgroundColor: tokens.color.backgroundSurface') >= 3)
+check('no opacity-dimmed reader text', 'opacity: 0.68' not in app)
+def _lum(h):
+    h = h.lstrip('#')[:6]
+    rgb = [int(h[i:i+2], 16) / 255 for i in (0, 2, 4)]
+    rgb = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2]
+def _cr(a, b):
+    x, y = _lum(a), _lum(b)
+    return (max(x, y) + .05) / (min(x, y) + .05)
+# Neutral base tokens (Astryx neutralTheme light/dark) + our overrides
+_base = {'light': dict(body='#f1f1f1', surface='#ffffff', primary='#000000',
+                       secondary='#474747', accent='#1b1b1b'),
+         'dark': dict(body='#1b1b1b', surface='#262626', primary='#ffffff',
+                      secondary='#9e9e9e', accent='#f1f1f1')}
+_themes = {'neutral': {}}
+for _name, _body in re.findall(r"'(cindy-midnight|cindy-matcha|wada-garden)': \{([^}]*)\}", app):
+    _themes[_name] = {k: (lo, hi) for k, lo, hi in re.findall(
+        r"'--color-(background-body|accent)': 'light-dark\((#[0-9a-fA-F]+),(#[0-9a-fA-F]+)\)'", _body)}
+for _tname, _over in _themes.items():
+    for _mode in ('light', 'dark'):
+        t = dict(_base[_mode])
+        for _k, _v in _over.items():
+            t['body' if _k == 'background-body' else 'accent'] = _v[0] if _mode == 'light' else _v[1]
+        for _fg, _bg in [('primary','body'),('secondary','body'),('primary','surface'),
+                         ('secondary','surface'),('accent','body'),('accent','surface')]:
+            r = _cr(t[_fg], t[_bg])
+            check(f'contrast {_tname}-{_mode} {_fg}/{_bg} >=4.5', r >= 4.5, f'{r:.2f}')
+
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
 check('ledger statuses present', all(w in led for w in ['done', 'partial', 'missing']))
@@ -75,13 +131,31 @@ for (const slug of ['alice','three-kingdoms','sanguo']) {
   let ps = JSON.parse(fs.readFileSync(process.argv[2] + '/' + slug + '/passages.json')).passages;
   const meta = JSON.parse(fs.readFileSync(process.argv[2] + '/' + slug + '/meta.json'));
   const limit = (meta.chapters||[]).reduce((n,c)=>n+(c.passages||0),0);
-  books[slug] = limit ? ps.slice(0, limit) : ps;
+  ps = limit ? ps.slice(0, limit) : ps;
+  // Merge plugin-layer augmentations exactly as the reader does, or
+  // sanguo heights are underestimated (zh-only) and fill checks lie.
+  const vdir = process.argv[2] + '/' + slug + '/views';
+  if (fs.existsSync(vdir)) for (const f of fs.readdirSync(vdir)) {
+    if (!f.endsWith('.json') || f === 'index.json') continue;
+    const v = JSON.parse(fs.readFileSync(vdir + '/' + f));
+    for (const a of v.augmentations || []) {
+      const {passageId, ...fields} = a;
+      const i = ps.findIndex(x => x.id === passageId);
+      if (i >= 0) ps[i] = {...ps[i], ...fields};
+    }
+  }
+  books[slug] = ps;
 }
 let fail = 0;
-for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'unfolded'],[820,1180,'wide']]) {
+for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'unfolded'],[912,669,'duo-landscape'],[820,1180,'wide']]) {
   for (const ts of [14,17,20,24]) {
-    const layout = readerLayout(w,h,'side-by-side');
-    const expectCols = w >= 680 ? 2 : 1;
+    const layout = readerLayout(w,h,'side-by-side',{railInset:76,headerHeight:64,footerHeight:30});
+    const expectCols = (w-76) >= 640 ? 2 : 1;
+    // Geometry: text must end before the rail strip and inside safe width
+    if (layout.pad + layout.measure > w - layout.railInset + 1) {
+      console.log('FAIL rail overlap',label,ts,layout.pad+layout.measure,w-layout.railInset); fail++; }
+    if (layout.availableHeight > h - 64 - 30) {
+      console.log('FAIL height overrun',label,ts); fail++; }
     if (layout.columns !== expectCols) { console.log('FAIL cols',label,ts); fail++; }
     for (const [slug, ps] of Object.entries(books)) {
       const spreads = paginate(ps, layout, typeSizes(ts),
@@ -90,11 +164,21 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
       const refs = [...new Set(flat.map(p=>p.id.split('#')[0]))];
       if (refs.length !== ps.length || refs.some((r,i)=>r!==ps[i].id)) {
         console.log('FAIL order/count',label,ts,slug); fail++; }
-      for (const s of spreads) for (const col of s.columns) {
+      const fills = [];
+      spreads.forEach((s,si) => s.columns.forEach(col => {
         const used = col.reduce((n,p)=>n+estimatePassageHeight(p,layout,typeSizes(ts),
           {showPinyin:true,showEnglish:true,spanCount:0,hasNote:false}),0);
         if (used > layout.availableHeight + 1) {
           console.log('FAIL overflow',label,ts,slug,Math.round(used),Math.round(layout.availableHeight)); fail++; }
+        if (si < spreads.length - 1 && col.length) fills.push(used / layout.availableHeight);
+      }));
+      // Underfill guard (build 6 left the bottom half empty): median
+      // non-final column must be at least 68% full by estimate.
+      if (fills.length >= 4) {
+        const med = fills.slice().sort((a,b)=>a-b)[Math.floor(fills.length/2)];
+        if (med < 0.68) { console.log('FAIL underfill',label,ts,slug,med.toFixed(2)); fail++; }
+        if (label==='duo-landscape' && ts===17)
+          console.log('INFO',slug,'duo median fill',med.toFixed(2),'spreads',spreads.length);
       }
       if (label==='unfolded' && ts===17)
         console.log('INFO', slug, 'unfolded spreads', spreads.length, 'cols/spread', spreads[0].columns.length,
@@ -106,10 +190,17 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
   }
 }
 // Larger text => at least as many spreads
-const layout = readerLayout(760,900,'');
+const layout = readerLayout(912,669,'',{railInset:76,headerHeight:64,footerHeight:30});
 const n = ts => paginate(books['three-kingdoms'], layout, typeSizes(ts),
   () => ({showPinyin:true,showEnglish:true,spanCount:0,hasNote:false})).length;
 if (!(n(24) > n(14))) { console.log('FAIL text-size reflow', n(14), n(24)); fail++; }
+// Boundary regression: AX margin floor near availableHeight must not crash
+try {
+  const l2 = {...readerLayout(393,309,'',{railInset:76,headerHeight:64,footerHeight:30}), availableHeight:193};
+  const sp2 = paginate(books['sanguo'], l2, typeSizes(30),
+    () => ({showPinyin:true,showEnglish:true,spanCount:0,hasNote:true,marginHeight:174}));
+  if (sp2.length > 200) { console.log('FAIL split boundary chunk explosion', sp2.length); fail++; }
+} catch (e) { console.log('FAIL split boundary crash', e.message); fail++; }
 console.log(fail ? 'PAGINATION FAILURES ' + fail : 'PAGINATION OK');
 process.exit(fail ? 1 : 0);
 '''

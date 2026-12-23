@@ -6,24 +6,24 @@ right column. Builder does not self-certify a release: an independent
 validator runs `native/scripts/validate.py` + this ledger before ship
 (see AGENTS.md / VALIDATION.md).
 
-Last evaluated: build 6 (2026-12-22, incl. Cindy screen-review feedback), against SPEC.md.
+Last evaluated: build 7 (2026-12-22 Duo screenshots, DESIGN-REVIEW.md), against SPEC.md. Cindy approved updated Screen Review mocks; build 7 shipped to TestFlight 2026-12-22, Duo verdict pending.
 
 ## Core reader
 
 | Feature | Web | Native | Evidence / gap |
 |---|---|---|---|
-| Library grid (Astryx Grid, reflows folded→unfolded) | done | done | Grid minWidth 128; QA widths 360–1024 (build 5) |
+| Library grid minimalist (cover+title, add slot, ⋯ detail) | done | partial (build 7) | full safe width minWidth 148 max 6; catalog/URL/QR modal uninstalled-only; not device-verified |
 | **No bundled book data; install-only library** | n/a | done (build 6) | assets/books + bundled.ts deleted; validate.py asserts no passages/covers in native; empty-state + catalog/URL/QR install |
 | Catalog install source (library.json) | done | done (build 6) | fetchCatalog; titles from meta.json; install on tap only |
 | Install by URL / QR | partial (QR codes published) | done | fetchPackage meta+passages+views; QR via expo-camera; EPUB-only packages rejected honestly |
 | Update from source, progress kept | missing | partial | version check on launch; passage-ID-keyed user data; no update UI prompt |
 | Remove book from device | n/a | done (build 6) | Remove button; progress/notes retained for reinstall |
-| Reader frame: consistent AppHeader nav, glass sidebar rail, panels | partial | done (build 6) | TopBar every screen; rail core+plugin-declared buttons (meta rail); long-press still works, selected passage marked; no ghost buttons, one primary/surface (validate.py) |
+| Reader frame: inline AppHeader, glass rail, panels | partial | partial (build 7) | build 6 header was absolute overlay + window-dim sizing (Duo overlap/cutoff); build 7 inline header, measured safe dims, rail-reserved measure, ¶ refs, footer=progress only; validate.py geometry checks; device verdict pending |
 | **Epub-like pagination, never clips** | partial (fixed passages/page) | done (build 6) | space/text-size fill, long passages split into continuations, columns never scroll; validate.py overflow=0 at 14–24pt folded/unfolded; line refs (passage IDs) not page numbers |
 | **Text size setting** | done (slider) | done (build 6) | Astryx Slider 14–24 + A−/A+, persisted per book, re-paginates; demo-text preview |
 | Pinyin / English toggles, stacked vs side-by-side | done | done | book-declared settings schema; side-by-side inner columns single-wide only |
 | Themes (Neutral/Midnight/Matcha/Wada), book pref + user override | done | partial | native = token overrides on neutral, not full defineTheme palettes; light/dark via light-dark() values |
-| Progress / auto-bookmark / bookmarks | done | done (build 6) | percent+line-ref saved, resume wired; ProgressBar header/footer + library; bookmarks add/list/go/remove |
+| Progress / auto-bookmark / bookmarks | done | partial (build 7) | build 6 Bookmarks panel could not add; build 7 Bookmark ¶n add/remove current + list/go/remove; progress in detail sheet only |
 | Search in book / Contents | missing | done (build 6) | search panel (zh/py/en) jump+mark; contents panel chapters+destinations; highlights still missing |
 | Highlights (text selection) | missing | missing | annotations are passage-level; no selection highlight yet |
 | Chapter navigation (multi-chapter) | partial (Ch.1 only) | partial | contents panel lists declared chapters; packages still present Ch.1 only |
@@ -64,6 +64,11 @@ Last evaluated: build 6 (2026-12-22, incl. Cindy screen-review feedback), agains
 - Build 6 feedback round: nav frame/rail, contained buttons, sacred
   reading area, line refs, never-clip pagination, font selector,
   search/contents/bookmarks/progress, practice drill+trace+dictionary.
+- Build 7 (shipped to TestFlight 2026-12-22 after Cindy approval; validator GO round 10): Duo screenshot defects —
+  inline header, safe-area measured layout, rail reserve, fill-split
+  pagination (Duo median fill 0.90 est.), human ¶ refs, minimalist
+  library + add slot + ⋯ detail + catalog modal, bookmark-add fix.
+  See DESIGN-REVIEW.md.
 - Remaining, in priority order: highlights + annotation export;
   spacing/margins; chapter picker + multi-chapter sanguo; anchored
   Popover; full native themes; dictionary lookup; user catalogs;

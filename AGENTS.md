@@ -84,3 +84,27 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
 17. **Typography differentiates.** Definition / pinyin / sentence /
     translation get distinct type treatments, not one block.
     Destructive actions: destructive variant, right-aligned.
+
+18. **Chrome never overlays content by accident.** AppHeader is
+    `placement="inline"` (its default 'screen' is an absolute overlay).
+    Layout sizes come from the measured safe-area container, never raw
+    window dimensions; the rail strip is reserved before the text
+    measure is computed. Validation checks geometry at Duo landscape
+    safe size (912×669) incl. rail inset.
+19. **Library is minimalist.** Books (cover+title) or empty state only;
+    book-shaped add slot opens catalog/URL/QR modal; ⋯ corner menu /
+    long-press opens detail (subtitle/progress/remove). No status
+    chatter ("Up to date."), no duplicate installed books in catalog,
+    fixed-width state buttons, edition subtitles distinguish variants.
+20. **Human refs, filled pages.** Raw passage IDs never reach UI
+    (¶n line refs); footer never duplicates header; pagination
+    fill-splits to use the page (median column fill ≥0.68 validated,
+    merged plugin layers included in height estimates).
+
+21. **Gestalt + golden ratio.** Proximity: related controls group with
+    tight gaps, groups separated by larger gaps/dividers. Common
+    region: cards/sheets/demo are opaque bounded regions. Figure-ground:
+    overlays sit on a scrim, content never bleeds through. Proportions:
+    popover width phi-capped (<=380dp, never a full-width banner),
+    sheet content measure <= width/phi capped 560dp, reader measure
+    capped, cover ratio ~0.68. Validation checks the caps.
