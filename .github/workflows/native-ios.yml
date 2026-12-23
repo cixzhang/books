@@ -63,22 +63,24 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             -derivedDataPath build/dd \
             build
-      # Real iOS Simulator screenshots (Cindy, 2026-12-23): boot the
-      # an available iPhone and an iPad (closest unfolded-Duo
-      # width the simulator offers — there is no Duo form factor),
-      # install the just-built app, launch, screenshot. Empty
-      # library only (no bundled data), so this catches chrome /
-      # safe-area / header geometry, not reader pagination; the
-      # Duo device verdict remains final (AGENTS.md #9/#23).
+      # Real iOS Simulator screenshots (Cindy, 2026-12-23): the
+      # xcode-27 runner HAS an iPhone Duo simulator (two displays:
+      # --display=1 LCD 1398x2034 folded, --display=3 LCD-1
+      # 2007x2853 unfolded; screenshot without --display fails
+      # exit 22, run 51455279372). Boot Duo + an iPad, install,
+      # launch, screenshot every display. Empty library only (no
+      # bundled data), so chrome/safe-area evidence, not reader
+      # pagination; Duo device verdict remains final (#9/#23).
       - name: Simulator screenshots
         run: |
           APP=$(find build/dd -name '*.app' -path '*iphonesimulator*' | head -1)
           echo "App: $APP"
           xcrun simctl list devices available
           mkdir -p sim-shots
-          for KIND in iPhone iPad; do
-            UDID=$(xcrun simctl list devices available | grep -E "$KIND" | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}' | tail -1)
+          for KIND in "iPhone Duo" iPad; do
+            UDID=$(xcrun simctl list devices available | grep -F "$KIND" | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}' | tail -1)
             if [ -z "$UDID" ]; then echo "No $KIND simulator available"; continue; fi
+            NAME=$(echo "$KIND" | tr ' ' '-')
             echo "$KIND simulator $UDID"
             xcrun simctl boot "$UDID" || true
             xcrun simctl bootstatus "$UDID" -b
@@ -86,7 +88,10 @@ jobs:
             xcrun simctl launch "$UDID" com.cixzhang.books
             sleep 8
             xcrun simctl spawn "$UDID" launchctl list | grep -q com.cixzhang.books || { echo "::error::app not running after launch (crash?)"; exit 1; }
-            xcrun simctl io "$UDID" screenshot "sim-shots/$KIND.png"
+            xcrun simctl io "$UDID" screenshot "sim-shots/$NAME.png" || true
+            for D in 1 3; do
+              xcrun simctl io "$UDID" screenshot --display=$D "sim-shots/$NAME-display$D.png" || true
+            done
             xcrun simctl shutdown "$UDID" || true
           done
           ls -la sim-shots

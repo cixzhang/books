@@ -122,7 +122,8 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     Duo top inset ~0 (status strip right) + large bottom inset made
     top buttons hug the top and the progress bar float (2026-12-23):
     root SafeAreaView is top `maximum` with 16dp floor, bottom `off`
-    + 8dp (progress at the bottom), left/right additive. CI boots
-    real iPhone + iPad simulators, installs/launches/screenshots
-    (empty library; no Duo form factor exists in Simulator) —
-    chrome/safe-area evidence only, never a device verdict.
+    + 8dp (progress at the bottom), left/right additive. CI boots the real iPhone Duo simulator (xcode-27 runner;
+    two displays, screenshot needs --display=1 folded /
+    --display=3 unfolded) + iPad, installs/launches/screenshots
+    (empty library) — chrome/safe-area evidence only, never a
+    device verdict.
