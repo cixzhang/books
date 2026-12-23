@@ -314,7 +314,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 13', _appjson['expo']['ios']['buildNumber'] == '13')
+check('build 14', _appjson['expo']['ios']['buildNumber'] == '14')
 
 # 4i. Build 12: in-app EPUB import / OPDS / phrase highlights.
 # No new dependency (native or JS): unzip/inflate/XML are pure TS in
@@ -532,6 +532,31 @@ check('daily goal + streak persisted global',
       'books.dailyReading.v1' in store and 'goalProgress' in app
       and 'addReadingSeconds' in app and '>Daily goal<' in app)
 
+
+# 4h. Build 14: OPDS search, EPUB illustrations, stroke-order.
+check('opds search template + UI',
+      'expandSearchTemplate' in app and 'parseOpenSearch' in store
+      and 'label="Search this catalog"' in app)
+check('epub illustrations rendered + estimated',
+      'p.image' in app and 'imageH' in pag
+      and 'block.image' in open(os.path.join(NATIVE,'src/epub.ts')).read())
+check('stroke-order Astryx Vector practice',
+      'StrokeOrder' in app and 'Vector' in app
+      and os.path.exists(os.path.join(ROOT,'three-kingdoms/views/stroke-order.json')))
+
+
+check('folded library grid/padding/buttons (Duo front screenshot)',
+      'dims.width < 500 ? 104 : 148' in app
+      and 'paddingBottom: 24' in app
+      and 'label="Search and organize library"' in app)
+wf = open(os.path.join(ROOT, '.github/workflows/native-ios.yml')).read()
+check('CI simulator screenshots (simctl boot/install/launch)',
+      'simctl io' in wf and 'simulator-screenshots' in wf
+      and 'com.cixzhang.books' in wf)
+check('safe area top floor / bottom off (Duo progress-at-bottom)',
+      "edges={{top: 'maximum'" in app and "bottom: 'off'" in app
+      and 'paddingTop: 16, paddingBottom: 8' in app
+      and 'useInsets' in app and 'Layout' in app)
 # 5. Ledger
 led = open(os.path.join(ROOT, 'FEATURES.md')).read()
 check('ledger statuses present', all(w in led for w in ['done', 'partial', 'missing']))
@@ -2639,6 +2664,128 @@ const expectCap = async (label, promise) => {
         {query: 'cafe'})) !== 'x') {
       console.log('FAIL diacritic search'); fail++; }
     console.log('INFO build13 library-tools units checked');
+    // Build 14 units: OPDS search, illustration blocks, guards.
+    const opds = require(process.argv[1] + '/opds.js');
+    const feed = opds.parseOpdsAtom(
+      '<feed xmlns="http://www.w3.org/2005/Atom">' +
+      '<title>Lib</title>' +
+      '<link rel="search" type="application/opensearchdescription+xml" href="/opds/search.xml"/>' +
+      '<entry><title>Book</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/b.epub"/></entry></feed>',
+      'https://example.com/opds/');
+    if (feed.searchTemplate !== 'https://example.com/opds/search.xml' ||
+        feed.entries.length !== 1) {
+      console.log('FAIL opds search link', feed); fail++; }
+    const tmpl = opds.parseOpenSearch(
+      '<OpenSearchDescription><Url type="text/html" template="https://x.example/s?q={searchTerms}amp;"/>' +
+      '<Url type="application/atom+xml" template="https://x.example/opds?q={searchTerms}&amp;page={startPage?}"/></OpenSearchDescription>');
+    if (opds.expandSearchTemplate(tmpl, '三 国') !==
+        'https://x.example/opds?q=' + encodeURIComponent('三 国') + '&page=') {
+      console.log('FAIL opensearch expand', tmpl); fail++; }
+    const feed2 = opds.parseOpdsJson({metadata: {title: 'L'},
+      links: [{rel: 'search', href: '/search?q={query}'}],
+      publications: []}, 'https://example.com/opds2/');
+    if (feed2.searchTemplate !==
+        'https://example.com/search?q={query}') {
+      console.log('FAIL opds2 search', feed2); fail++; }
+    const epub = require(process.argv[1] + '/epub.js');
+    const blocks = epub.xhtmlBlocks(
+      '<p>Before</p><figure><img src="img/a.png" alt="A cat"/></figure><p>After</p>');
+    if (blocks.length !== 3 || blocks[1].image.src !== 'img/a.png' ||
+        blocks[1].text !== 'A cat') {
+      console.log('FAIL xhtml img blocks', blocks); fail++; }
+    const guard3 = require(process.argv[1] + '/package-guard.js');
+    const gp = guard3.guardPassages({passages: [
+      {id: 'p1', image: 'data:image/png;base64,AAAA'},
+      {id: 'p2', image: 'javascript:alert(1)', en: 'x'},
+      {id: 'p3', image: 'https://x.example/a.png'}], spans: []});
+    if (gp.passages.length !== 3 || !gp.passages[0].image ||
+        gp.passages[1].image || !gp.passages[2].image) {
+      console.log('FAIL guard image passages', gp); fail++; }
+    const gv = guard3.guardView({id: 's', title: 'S', strokes: [
+      {char: '天', paths: ['M20 28 L80 28', 'bad;path']},
+      {char: 5, paths: ['M0 0 L1 1']}]}, 'test');
+    if (gv.view.strokes.length !== 1 ||
+        gv.view.strokes[0].paths.length !== 1) {
+      console.log('FAIL guard strokes', gv); fail++; }
+    // NO-GO b14: fill-split must not duplicate an illustration.
+    const pag14 = require(process.argv[1] + '/paginate.js');
+    const layout14 = pag14.readerLayout(912, 669, undefined,
+      {railInset: 76, headerHeight: 64, footerHeight: 24,
+       marginWidth: 20});
+    const imgBook = [
+      {id: 'p1', en: 'word '.repeat(120)},
+      {id: 'p2', en: 'caption '.repeat(45),
+       image: 'data:image/png;base64,AAAA'},
+      {id: 'p3', en: 'word '.repeat(120)}];
+    const spreads14 = pag14.paginate(imgBook, layout14,
+      pag14.typeSizes(17),
+      () => ({showPinyin: true, showEnglish: true, spanCount: 0,
+        hasMargin: false, lineSpacing: 1}));
+    const imgCount = spreads14.flatMap(sp => sp.columns.flat())
+      .filter(x => x.image).length;
+    if (imgCount !== 1) {
+      console.log('FAIL fill-split image duplicate', imgCount); fail++; }
+    // {?query} templated + relative OpenSearch template.
+    if (opds.expandSearchTemplate(
+        'https://x.example/search{?query}', 'a b') !==
+        'https://x.example/search?query=a%20b' ||
+        !opds.isSearchTemplate('https://x.example/s{&query}')) {
+      console.log('FAIL {?query} template'); fail++; }
+    const relT = opds.parseOpenSearch(
+      '<OpenSearchDescription><Url type="application/atom+xml" template="/opds/search?q={searchTerms}"/></OpenSearchDescription>',
+      'https://x.example/opds/search.xml');
+    if (relT !== 'https://x.example/opds/search?q={searchTerms}') {
+      console.log('FAIL relative opensearch template', relT); fail++; }
+    // NO-GO b14 r2: {?query} end-to-end through every ingest path.
+    const atomQ = opds.parseOpdsAtom(
+      '<feed><title>L</title><link rel="search" href="/search{?query}"/></feed>',
+      'https://x.example/opds/');
+    const jsonQ = opds.parseOpdsJson({metadata: {title: 'L'},
+      links: [{rel: 'search', href: 'https://x.example/s?x=1{&query}'}],
+      publications: []}, 'https://x.example/');
+    const relQ = opds.parseOpenSearch(
+      '<OpenSearchDescription><Url type="application/atom+xml" template="/search{?query}"/></OpenSearchDescription>',
+      'https://x.example/opds/search.xml');
+    if (opds.expandSearchTemplate(atomQ.searchTemplate, 'a b') !==
+          'https://x.example/search?query=a%20b' ||
+        opds.expandSearchTemplate(jsonQ.searchTemplate, 'a b') !==
+          'https://x.example/s?x=1&query=a%20b' ||
+        opds.expandSearchTemplate(relQ, 'a b') !==
+          'https://x.example/search?query=a%20b') {
+      console.log('FAIL {?query} end-to-end', atomQ.searchTemplate,
+        jsonQ.searchTemplate, relQ); fail++; }
+    if (opds.expandSearchTemplate(
+        'https://x.example/search{?lang,query,page}', 'a b') !==
+        'https://x.example/search?query=a%20b' ||
+        !opds.isSearchTemplate('/search{?lang,query,page}') ||
+        opds.expandSearchTemplate(opds.parseOpdsAtom(
+          '<feed><title>L</title><link rel="search" href="/search{?lang,query}"/></feed>',
+          'https://x.example/opds/').searchTemplate, 'a b') !==
+          'https://x.example/search?query=a%20b') {
+      console.log('FAIL multi-var template'); fail++; }
+    { // NO-GO b14 r8: brace flood quadratic before cap.
+      const flood = '{'.repeat(200000);
+      const t0 = Date.now();
+      const a = opds.parseOpdsAtom('<feed><title>L</title>' +
+        '<link rel="search" href="/s?x=' + flood + '"/></feed>',
+        'https://x.example/opds/');
+      const j = opds.parseOpdsJson({metadata:{title:'L'},
+        links:[{rel:'search', href:'/s?x=' + flood}]},
+        'https://x.example/opds/');
+      const o = opds.parseOpenSearch('<OpenSearchDescription>' +
+        '<Url type="application/atom+xml" template="https://x.example/s?q=' +
+        flood + '"/></OpenSearchDescription>');
+      const e = opds.expandSearchTemplate(
+        'https://x.example/s?q={query}&x=' + flood, 'a');
+      const ms = Date.now() - t0;
+      if (a.searchTemplate !== undefined ||
+          j.searchTemplate !== undefined || o !== undefined ||
+          e !== undefined || ms > 2000) {
+        console.log('FAIL brace flood', a.searchTemplate,
+          j.searchTemplate, o, e, ms); fail++; }
+      console.log('INFO brace flood ms', ms);
+    }
+    console.log('INFO build14 units checked');
   }
   console.log(fail ? 'DOWNLOAD FAILURES ' + fail : 'DOWNLOAD OK');
   process.exit(fail ? 1 : 0);

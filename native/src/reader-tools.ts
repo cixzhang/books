@@ -631,12 +631,16 @@ export function packagePassageChars(pkg: BookPackage): number {
   let n = (pkg.coverUrl?.length ?? 0) + pkg.source.length +
     JSON.stringify(pkg.meta).length;
   for (const p of pkg.passages)
-    n += (p.zh?.length ?? 0) + (p.py?.length ?? 0) + (p.en?.length ?? 0);
+    n += (p.zh?.length ?? 0) + (p.py?.length ?? 0) + (p.en?.length ?? 0) +
+      (p.image?.length ?? 0);
   for (const sp of pkg.spans) n += sp.text.length + sp.detail.length;
   for (const v of pkg.views ?? []) {
     for (const e of v.entities ?? []) n += e.name.length + e.detail.length;
     for (const a of v.augmentations ?? [])
       n += (a.zh?.length ?? 0) + (a.py?.length ?? 0) + (a.en?.length ?? 0);
+    for (const st of v.strokes ?? [])
+      n += st.char.length +
+        st.paths.reduce((m, x) => m + x.length, 0);
   }
   return n;
 }

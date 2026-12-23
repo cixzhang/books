@@ -28,7 +28,7 @@
 // one, so a later valid link or a navigation fallback still
 // surfaces instead of the entry being offered broken.
 import {
-  boundRawTagOccurrences, decodeEntities, findOpenTag,
+  boundRawTagOccurrences, findOpenTag,
   firstTagContent, openTags, pairedTagBlocks, stripTags, tagAttr,
 } from './epub';
 import {MAX_CATALOG_ENTRIES} from './download';
@@ -48,6 +48,150 @@ export interface OpdsFeed {
   title: string;
   entries: OpdsEntry[];
   nextUrl?: string;
+  /** Search URL template ({searchTerms}/{query} placeholder) or
+   * an OpenSearch description URL to resolve (build 14). */
+  searchTemplate?: string;
+}
+
+/** One shared RFC 6570 var-list parse for is/resolve/expand
+ * (NO-GO b14 rounds 3-4): an expression is {op? varlist} where
+ * op is ?/& (query forms) or absent (value form, e.g.
+ * ?q={lang,query}); modifiers strip. `is` is exactly
+ * "expand would substitute query/searchTerms". */
+interface TemplateExpr {
+  op: '?' | '&' | '';
+  name: 'query' | 'searchTerms';
+  raw: string;
+}
+export const MAX_SEARCH_TEMPLATE_CHARS = 8192;
+/** Linear brace-expression scan (NO-GO b14 r8): the regex
+ * /\{[^}]*\}/ is quadratic on a run of '{' with no '}' — a
+ * crafted catalog href froze the UI for hours. indexOf scan,
+ * advance past '}', identical match semantics. */
+function braceExprs(s: string): {raw: string; inner: string;
+    start: number; end: number}[] {
+  const out: {raw: string; inner: string; start: number;
+    end: number}[] = [];
+  let i = 0;
+  for (;;) {
+    const open = s.indexOf('{', i);
+    if (open < 0) break;
+    const close = s.indexOf('}', open + 1);
+    if (close < 0) break;
+    out.push({raw: s.slice(open, close + 1),
+      inner: s.slice(open + 1, close), start: open, end: close + 1});
+    i = close + 1;
+  }
+  return out;
+}
+/** Remove brace expressions not in `keep` (linear rebuild). */
+function stripBraceExprs(s: string, keep: Set<string>): string {
+  let out = '';
+  let last = 0;
+  for (const e of braceExprs(s)) {
+    if (keep.has(e.raw)) continue;
+    out += s.slice(last, e.start);
+    last = e.end;
+  }
+  return out + s.slice(last);
+}
+function templateExprs(template: string): TemplateExpr[] {
+  const out: TemplateExpr[] = [];
+  for (const e of braceExprs(template)) {
+    const op = e.inner.startsWith('?') || e.inner.startsWith('&')
+      ? e.inner[0] : '';
+    const name = e.inner.slice(op.length).split(',').map(v =>
+      v.trim().replace(/(\?|\*|:\d+)$/, ''))
+      .find(v => v === 'query' || v === 'searchTerms');
+    if (name) out.push({op: op as TemplateExpr['op'],
+      name: name as TemplateExpr['name'], raw: e.raw});
+  }
+  return out;
+}
+
+/** Expand an OPDS/OpenSearch search template. Unknown optional
+ * params drop out. Returns undefined for non-http(s) results. */
+export function expandSearchTemplate(
+  template: string, query: string,
+): string | undefined {
+  const q = query.trim().slice(0, 100);
+  if (!q || template.length > MAX_SEARCH_TEMPLATE_CHARS)
+    return undefined;
+  let expanded = template;
+  for (const expr of templateExprs(template))
+    expanded = expanded.split(expr.raw).join(
+      expr.op ? `${expr.op}${expr.name}=${encodeURIComponent(q)}`
+        : encodeURIComponent(q));
+  expanded = stripBraceExprs(expanded, new Set());
+  return /^https?:\/\//i.test(expanded) ? expanded : undefined;
+}
+
+export function isSearchTemplate(v: string): boolean {
+  return v.length <= MAX_SEARCH_TEMPLATE_CHARS &&
+    templateExprs(v).length > 0;
+}
+
+/** Resolve a (possibly relative) search template against a base
+ * URL without losing its operator/variable: sentinels encode
+ * operator + name through URL resolution, then restore. The
+ * sentinel prefix is absent from base+stripped href, and
+ * entities decode exactly once at the XML layer (tagAttr). */
+export function resolveSearchTemplate(
+  base: string, hrefIn: string,
+): string | undefined {
+  // Mirror the URL parser first (NO-GO b14 r7): WHATWG URL
+  // strips tab/LF/CR, which assembled sentinels after the
+  // absence check. Length cap bounds prefix selection.
+  if (hrefIn.length > MAX_SEARCH_TEMPLATE_CHARS ||
+      base.length > MAX_SEARCH_TEMPLATE_CHARS) return undefined;
+  const href = hrefIn.replace(/[\t\r\n]/g, '');
+  base = base.replace(/[\t\r\n]/g, '');
+  // Strip unknown expressions FIRST (NO-GO b14 r6): stripping
+  // after choosing the sentinel prefix let __T{foo}B_query__
+  // assemble a sentinel the absence check never saw.
+  const known = new Set(templateExprs(href).map(e => e.raw));
+  const stripped = stripBraceExprs(href, known);
+  let prefix = '__TB';
+  while ((base + stripped).includes(prefix)) prefix += 'X';
+  let sentinel = stripped;
+  for (const expr of templateExprs(stripped))
+    sentinel = sentinel.split(expr.raw).join(
+      `${prefix}${expr.op === '?' ? 'Q' : expr.op === '&' ? 'A' : ''}` +
+      `_${expr.name}__`);
+  const resolved = resolve(base, sentinel);
+  if (!resolved) return undefined;
+  return resolved
+    .split(`${prefix}Q_query__`).join('{?query}')
+    .split(`${prefix}Q_searchTerms__`).join('{?searchTerms}')
+    .split(`${prefix}A_query__`).join('{&query}')
+    .split(`${prefix}A_searchTerms__`).join('{&searchTerms}')
+    .split(`${prefix}_query__`).join('{query}')
+    .split(`${prefix}_searchTerms__`).join('{searchTerms}');
+}
+
+/** OpenSearch description document -> search URL template.
+ * Prefers an Atom/OPDS Url, falls back to the first Url. */
+export function parseOpenSearch(xml: string,
+    baseUrl?: string): string | undefined {
+  if (typeof xml !== 'string' || xml.length > 1024 * 1024)
+    return undefined;
+  let fallback: string | undefined;
+  for (const tag of openTags(xml, 'Url', {
+    cap: 64, tooMany: 'catalog: malformed OpenSearch description',
+    malformed: 'catalog: malformed OpenSearch description',
+  })) {
+    let template = tagAttr(tag.attrs, 'template') ?? '';
+    if (!template || template.length > MAX_SEARCH_TEMPLATE_CHARS ||
+        !isSearchTemplate(template)) continue;
+    // Relative templates resolve against the description URL.
+    if (baseUrl && !/^https?:\/\//i.test(template))
+      template = resolveSearchTemplate(baseUrl, template) ?? '';
+    if (!template) continue;
+    const type = (tagAttr(tag.attrs, 'type') ?? '').toLowerCase();
+    if (/atom|opds/.test(type)) return template;
+    fallback = fallback ?? template;
+  }
+  return fallback;
 }
 
 const MAX_FEED_LINKS = 10000;
@@ -55,7 +199,11 @@ const MAX_ENTRY_LINKS = 256;
 
 function resolve(base: string, href: string): string | undefined {
   try {
-    const u = new URL(decodeEntities(href).trim(), base);
+    // No entity decode here (NO-GO b14 r5): XML attributes are
+    // decoded by tagAttr, JSON hrefs are literal — decoding in
+    // resolve() was a second/third decode that minted templates
+    // and sentinel collisions from literal text.
+    const u = new URL(href.trim(), base);
     return u.protocol === 'http:' || u.protocol === 'https:'
       ? u.toString() : undefined;
   } catch { return undefined; }
@@ -104,6 +252,7 @@ export function parseOpdsAtom(xml: string, baseUrl: string): OpdsFeed {
   const feedHead = firstEntry ? xml.slice(0, firstEntry.start) : xml;
   const title = textOf(feedHead, 'title').slice(0, 300) || 'OPDS catalog';
   let nextUrl: string | undefined;
+  let searchTemplate: string | undefined;
   for (const tag of openTags(feedHead, 'link', {
     cap: MAX_FEED_LINKS,
     tooMany: `catalog: too many <link> occurrences (cap ${MAX_FEED_LINKS} per page)`,
@@ -111,6 +260,17 @@ export function parseOpdsAtom(xml: string, baseUrl: string): OpdsFeed {
   })) {
     if (attrOf(tag.attrs, 'rel') === 'next')
       nextUrl = nextUrl ?? resolve(baseUrl, attrOf(tag.attrs, 'href'));
+    if (attrOf(tag.attrs, 'rel') === 'search' && !searchTemplate) {
+      const href = attrOf(tag.attrs, 'href');
+      // Template hrefs carry {searchTerms} — resolve() would
+      // percent-encode the braces, so keep the raw template when
+      // it is absolute, else resolve the description URL.
+      searchTemplate = href.length > MAX_SEARCH_TEMPLATE_CHARS
+        ? undefined
+        : isSearchTemplate(href)
+          ? resolveSearchTemplate(baseUrl, href)
+          : resolve(baseUrl, href);
+    }
   }
   const entries: OpdsEntry[] = [];
   for (const block of pairedTagBlocks(xml, 'entry', {
@@ -153,7 +313,7 @@ export function parseOpdsAtom(xml: string, baseUrl: string): OpdsFeed {
       navigationUrl: epubUrl ? undefined : navigationUrl,
     });
   }
-  return {title, entries, nextUrl};
+  return {title, entries, nextUrl, searchTemplate};
 }
 
 interface Opds2Link {rel?: string; href?: string; type?: string}
@@ -267,10 +427,26 @@ export function parseOpdsJson(data: unknown, baseUrl: string): OpdsFeed {
   }
   const next = linksOf(root.links, baseUrl)
     .find(l => l.rel === 'next' && l.href);
+  let searchTemplate: string | undefined;
+  if (Array.isArray(root.links))
+    for (const l of root.links) {
+      if (!isRecord(l)) continue;
+      const rel = Array.isArray(l.rel)
+        ? l.rel.map(stringOf).join(' ') : stringOf(l.rel);
+      const href = stringOf(l.href);
+      if (!/\bsearch\b/.test(rel) || !href) continue;
+      searchTemplate = href.length > MAX_SEARCH_TEMPLATE_CHARS
+        ? undefined
+        : isSearchTemplate(href)
+          ? resolveSearchTemplate(baseUrl, href)
+          : resolve(baseUrl, href);
+      if (searchTemplate) break;
+    }
   return {
     title: stringOf(meta.title).slice(0, 300) || 'OPDS catalog',
     entries,
     nextUrl: next?.href,
+    searchTemplate,
   };
 }
 

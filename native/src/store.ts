@@ -16,7 +16,9 @@ import {
   MAX_VIEWS_TOTAL_BYTES,
   fetchCapped, fetchCappedJson, fetchCappedText,
 } from './download';
-import {parseOpds, type OpdsFeed} from './opds';
+import {
+  isSearchTemplate, parseOpenSearch, parseOpds, type OpdsFeed,
+} from './opds';
 import {
   MAX_PACKAGE_PASSAGE_CHARS, MAX_TOTAL_AUGMENTATIONS,
   MAX_TOTAL_ENTITIES, MAX_TOTAL_ENTITY_NAME_CHARS,
@@ -355,6 +357,18 @@ export async function fetchCatalog(
       `catalog: too many entries (${opds.entries.length}, ` +
       `cap ${MAX_CATALOG_ENTRIES} per page)`);
   if (opds) {
+    // Resolve an OpenSearch description URL to its template
+    // (build 14); a failed description fetch just means no
+    // search box for this catalog, never a failed catalog.
+    if (opds.searchTemplate &&
+        !isSearchTemplate(opds.searchTemplate)) {
+      try {
+        const desc = await fetchCappedText(opds.searchTemplate,
+          MAX_CATALOG_BYTES, 'OpenSearch description', {signal});
+        opds.searchTemplate = desc.ok
+          ? parseOpenSearch(desc.text, opds.searchTemplate) : undefined;
+      } catch { opds.searchTemplate = undefined; }
+    }
     return {opds, entries: opds.entries.map(e => ({
       slug: e.id, title: e.title,
       subtitle: e.author ?? e.summary,
@@ -420,6 +434,7 @@ export async function saveCatalogUrls(urls: string[]) {
 export interface CatalogSource {
   url: string; entries: CatalogEntry[]; error?: string;
   opdsTitle?: string; nextUrl?: string;
+  searchTemplate?: string;
 }
 /** Fetch every configured catalog, bounded-concurrent (NO-GO
  * round 6 — was an unbounded Promise.all over every catalog and
@@ -433,7 +448,8 @@ export async function fetchCatalogs(
       try {
         const {entries, opds} = await fetchCatalog(url, signal);
         return {url, entries, opdsTitle: opds?.title,
-          nextUrl: opds?.nextUrl};
+          nextUrl: opds?.nextUrl,
+          searchTemplate: opds?.searchTemplate};
       } catch (e) {
         return {url, entries: [],
           error: e instanceof Error ? e.message : String(e)};

@@ -117,3 +117,12 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     never an opaque surface stretched header-to-footer. Fill estimate
     calibrated so columns actually fill (median ≥0.75 validated) while
     never-cutoff remains gate #1.
+
+23. **Safe-area edges are explicit; simulator screenshots in CI.**
+    Duo top inset ~0 (status strip right) + large bottom inset made
+    top buttons hug the top and the progress bar float (2026-12-23):
+    root SafeAreaView is top `maximum` with 16dp floor, bottom `off`
+    + 8dp (progress at the bottom), left/right additive. CI boots
+    real iPhone + iPad simulators, installs/launches/screenshots
+    (empty library; no Duo form factor exists in Simulator) —
+    chrome/safe-area evidence only, never a device verdict.

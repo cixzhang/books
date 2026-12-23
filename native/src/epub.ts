@@ -903,7 +903,10 @@ export function stripTags(html: string): string {
 
 /* ---------------- XHTML -> blocks ---------------- */
 
-export interface Block {text: string; heading: number; ids: string[]}
+export interface Block {text: string; heading: number; ids: string[];
+  /** Illustration (build 14): img src as written + alt text.
+   * Resolution/caps happen in parseEpub against the zip. */
+  image?: {src: string; alt: string}}
 const BLOCK_TAGS = new Set(['p', 'div', 'section', 'article', 'li', 'ul',
   'ol', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'td',
   'th', 'tr', 'figcaption', 'figure', 'header', 'footer', 'main',
@@ -1041,7 +1044,19 @@ export function xhtmlBlocks(html: string): Block[] {
     }
     if (skipDepth) continue;
     if (tag === 'br') { buf += ' '; continue; }
-    if (tag === 'img') continue; // illustrations: no words in reading area
+    if (tag === 'img' && !closing) {
+      // Illustration block: flush pending text, emit the image
+      // as its own block (alt = caption). Bounded per document.
+      flush();
+      const src = attr(attrs, 'src') ?? '';
+      const alt = decodeEntities(attr(attrs, 'alt') ?? '')
+        .replace(/\s+/g, ' ').trim().slice(0, 500);
+      if (src && blocks.length < MAX_PASSAGES)
+        blocks.push({text: alt, heading: 0, ids,
+          image: {src, alt}});
+      ids = [];
+      continue;
+    }
     const id = attr(attrs, 'id');
     if (BLOCK_TAGS.has(tag)) {
       flush();
@@ -1361,8 +1376,16 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
     (coverMeta ? items.get(attr(coverMeta.attrs, 'content') ?? '') : undefined);
   if (coverItem) {
     const img = get(coverItem.path);
+    const declared = (coverItem.type ?? '').toLowerCase()
+      .split(';')[0].trim();
+    const mime = ['image/png', 'image/jpeg', 'image/gif',
+      'image/webp'].includes(declared) ? declared
+      : /\.png$/i.test(coverItem.path) ? 'image/png'
+      : /\.gif$/i.test(coverItem.path) ? 'image/gif'
+      : /\.webp$/i.test(coverItem.path) ? 'image/webp'
+      : 'image/jpeg';
     if (img && img.length <= MAX_COVER_BYTES)
-      coverUrl = `data:${coverItem.type || 'image/jpeg'};base64,${base64(img)}`;
+      coverUrl = `data:${mime};base64,${base64(img)}`;
   }
 
   const cjk = /^(zh|ja|ko)/.test(language);
@@ -1378,12 +1401,17 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
       passages: 0});
   };
   let totalPassageChars = 0;
-  const pushPassage = (text: string) => {
+  let imageCount = 0;
+  let imageBytes = 0;
+  const pushPassage = (text: string, image?: string) => {
     if (passages.length >= MAX_PASSAGES)
       throw new Error(`EPUB: too many passages (cap ${MAX_PASSAGES})`);
     // Total emitted text is bounded before storing (NO-GO round
     // 4): passage count alone allowed 250000 x 1500 characters.
-    totalPassageChars += text.length;
+    // Image data URIs count too (NO-GO build 14): stored-book
+    // reload guards text+image against the same cap, so an
+    // import that ignores image chars installs then vanishes.
+    totalPassageChars += text.length + (image?.length ?? 0);
     if (totalPassageChars > MAX_PASSAGE_CHARS)
       throw new Error(
         `EPUB: book text too large ` +
@@ -1392,7 +1420,8 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
     const ch = chapters[chapters.length - 1];
     ch.passages++;
     passages.push({id: `${ch.id}-p${String(ch.passages).padStart(3, '0')}`,
-      [field]: text});
+      ...(text ? {[field]: text} : {}),
+      ...(image ? {image} : {})});
   };
   const CJK_CHAPTER = /^第[一二三四五六七八九十百千零〇0-9]+[回章節节卷]/;
 
@@ -1424,6 +1453,24 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
     if (raw) spineUseCount.set(raw, (spineUseCount.get(raw) ?? 0) + 1);
   }
   const repeatedBlocks = new Map<Uint8Array, Block[]>();
+  const typeByPath = new Map<string, string>();
+  const typeByLowerPath = new Map<string, string>();
+  for (const i of items.values()) {
+    if (!typeByPath.has(i.path)) typeByPath.set(i.path, i.type);
+    const k = i.path.toLowerCase();
+    if (!typeByLowerPath.has(k)) typeByLowerPath.set(k, i.type);
+  }
+  // Cover identity by resolved entry (NO-GO b14 r5): exact path,
+  // or case-variant path resolving to the same zip entry as the
+  // cover. A distinct case-variant entry is not the cover.
+  const isCoverImage = (imgPath: string): boolean => {
+    if (!coverItem) return false;
+    if (imgPath === coverItem.path) return true;
+    if (imgPath.toLowerCase() !== coverItem.path.toLowerCase())
+      return false;
+    const a = get(imgPath);
+    return a !== undefined && a === get(coverItem.path);
+  };
   let spineProcessedBytes = 0;
   for (const item of spine) {
     const raw = spineRaw(item);
@@ -1443,6 +1490,11 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
         repeatedBlocks.set(raw, blocks);
     }
     if (!blocks.length) continue; // cover/title-image page
+    // Cover-only spine doc: its img is the library cover; the
+    // doc must not mint a spurious first chapter (NO-GO b14).
+    if (coverItem && blocks.every(b => b.image &&
+        isCoverImage(resolvePath(item.path, b.image.src))))
+      continue;
     let docChapterStarted = false;
     for (const block of blocks) {
       const tocTitle = block.ids
@@ -1463,6 +1515,34 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
         startChapter(tocByDoc.get(item.path.toLowerCase()) ?? '');
         docChapterStarted = true;
       }
+      if (block.image) {
+        // Illustration: resolve against the document, cap count/
+        // per-image/aggregate; oversized/missing/SVG/cover images
+        // skip (caption still reads), never fail the book. The
+        // cover image itself is the library cover, not a passage
+        // (a cover spine doc must not mint a spurious chapter).
+        const imgPath = resolvePath(item.path, block.image.src);
+        const isCover = isCoverImage(imgPath);
+        const raw = !isCover && imageCount < 256 &&
+          imageBytes < 6 * 1024 * 1024 ? get(imgPath) : undefined;
+        const declared = (typeByPath.get(imgPath) ??
+          typeByLowerPath.get(imgPath.toLowerCase()) ?? '')
+          .toLowerCase().split(';')[0].trim();
+        const mime = ['image/png', 'image/jpeg', 'image/gif',
+          'image/webp'].includes(declared) ? declared
+          : /\.png$/i.test(imgPath) ? 'image/png'
+          : /\.gif$/i.test(imgPath) ? 'image/gif'
+          : /\.webp$/i.test(imgPath) ? 'image/webp'
+          : /\.jpe?g$/i.test(imgPath) ? 'image/jpeg' : '';
+        if (raw && mime && raw.length <= MAX_COVER_BYTES &&
+            imageBytes + raw.length <= 6 * 1024 * 1024) {
+          imageCount++;
+          imageBytes += raw.length;
+          pushPassage(block.text,
+            `data:${mime};base64,${base64(raw)}`);
+        } else if (block.text && !isCover) pushPassage(block.text);
+        continue;
+      }
       for (const part of splitLong(block.text)) pushPassage(part);
     }
   }
@@ -1470,7 +1550,7 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
   while (chapters.length > 1 && chapters[chapters.length - 1].passages === 0)
     chapters.pop();
   if (!passages.length)
-    throw new Error('EPUB contains no readable text (DRM or image-only?)');
+    throw new Error('EPUB contains no readable passages (DRM?)');
 
   return {
     meta: {
@@ -1482,7 +1562,7 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
       languagePair: [language],
       version: 1,
       chapters,
-      demoText: (passages[0][field] ?? '').slice(0, 120),
+      demoText: (passages.find(p => p[field])?.[field] ?? '').slice(0, 120),
       // Annotations are a reader capability, not book data: imported
       // books get the same rail surface packaged books declare.
       plugins: [{id: 'annotations',

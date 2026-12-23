@@ -244,16 +244,24 @@ export function guardPassages(raw: unknown):
     const zh = passageField(entry.zh, 'passages.json');
     const py = passageField(entry.py, 'passages.json');
     const en = passageField(entry.en, 'passages.json');
-    if (!zh && !py && !en) continue;
+    // Illustration (build 14): data URI capped like covers, or
+    // http(s); anything else drops the image, keeps the text.
+    const image = typeof entry.image === 'string' &&
+      ((entry.image.startsWith('data:image/') &&
+        entry.image.length <= 2_100_000) ||
+       httpUrlOf(entry.image))
+      ? entry.image : undefined;
+    if (!zh && !py && !en && !image) continue;
     totalChars += (zh?.length ?? 0) + (py?.length ?? 0) +
-      (en?.length ?? 0);
+      (en?.length ?? 0) + (image?.length ?? 0);
     if (totalChars > MAX_PACKAGE_PASSAGE_CHARS)
       throw new Error(
         `passages.json: book text too large ` +
         `(cap ${MAX_PACKAGE_PASSAGE_CHARS} passage characters)`);
     seenIds.add(id);
     passages.push({id,
-      ...(zh ? {zh} : {}), ...(py ? {py} : {}), ...(en ? {en} : {})});
+      ...(zh ? {zh} : {}), ...(py ? {py} : {}), ...(en ? {en} : {}),
+      ...(image ? {image} : {})});
   }
   const spans: Span[] = [];
   let spanChars = 0;
@@ -383,6 +391,29 @@ export function guardView(raw: unknown, label: string):
         ? {mode: stringOf(raw.layout.mode, 100)} : {})};
     if (!layout.columns && !layout.mode) layout = undefined;
   }
+  // Stroke-order data (build 14): capped chars/paths/path size;
+  // paths are SVG centerline data in a 100x100 box.
+  let strokes: ViewPackage['strokes'];
+  if (Array.isArray(raw.strokes)) {
+    strokes = [];
+    for (const entry of raw.strokes.slice(0, 4096)) {
+      if (!isRecord(entry)) continue;
+      const char = typeof entry.char === 'string'
+        ? [...entry.char][0] : undefined;
+      if (!char || !Array.isArray(entry.paths)) continue;
+      const paths = entry.paths.slice(0, 64)
+        .filter((x): x is string => typeof x === 'string' &&
+          x.length <= 4000 && /^[MLCQSTAZmlcqstaz0-9.,\s-]+$/.test(x));
+      if (!paths.length) continue;
+      textChars += paths.reduce((n, x) => n + x.length, 0);
+      if (textChars > MAX_PACKAGE_PASSAGE_CHARS)
+        throw new Error(
+          `${label}: view text too large ` +
+          `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters)`);
+      strokes.push({char, paths});
+    }
+    if (!strokes.length) strokes = undefined;
+  }
   const settings = guardSettings(raw.settings);
   return {textChars,
     entities: entities?.length ?? 0,
@@ -405,6 +436,7 @@ export function guardView(raw: unknown, label: string):
     ...(layout ? {layout} : {}),
     ...(augmentations ? {augmentations} : {}),
     ...(entities ? {entities} : {}),
+    ...(strokes ? {strokes} : {}),
   }};
 }
 

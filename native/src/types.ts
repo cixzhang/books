@@ -27,6 +27,9 @@ export interface BookMeta {
 }
 export interface Passage {
   id: string; zh?: string; py?: string; en?: string;
+  /** Illustration (build 14): data URI (EPUB import, capped) or
+   * http(s) URL (package). Alt/caption text rides zh/en. */
+  image?: string;
   /** Pagination-internal (never package data, never persisted —
    * package-guard constructs passages without it): for a
    * continuation chunk, each field's character offset in the
@@ -41,6 +44,9 @@ export interface ViewPackage {
   layout?: {columns?: {field: string; lang?: string; font?: string; size?: number; style?: string; opacity?: number}[]; mode?: string};
   augmentations?: ({passageId: string} & Partial<Passage>)[];
   entities?: {name: string; kind: string; detail: string}[];
+  /** Stroke-order data (build 14): per character, SVG path
+   * centerlines in a 100x100 box, in writing order. */
+  strokes?: {char: string; paths: string[]}[];
 }
 export interface BookPackage {
   meta: BookMeta; passages: Passage[]; spans: Span[]; views?: ViewPackage[];

@@ -8,7 +8,7 @@
   "scheme": "books",
   "ios": {
    "bundleIdentifier": "com.cixzhang.books",
-   "buildNumber": "13",
+   "buildNumber": "14",
    "supportsTablet": true,
    "infoPlist": {
     "ITSAppUsesNonExemptEncryption": false,

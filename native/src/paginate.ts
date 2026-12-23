@@ -275,7 +275,11 @@ export function estimatePassageHeight(
   // actual median fill lands 0.84-0.92 with zero overflow columns
   // (validate.py actual-fill simulation), not at the estimate.
   // Plugin markers live in the margin, adding no height.
-  return Math.max(body + 30, opts.hasMargin ? (opts.marginHeight ?? 68) + 16 : 0);
+  // Illustration passages render a fixed-height image (240dp +
+  // caption gap) above any caption text.
+  const imageH = p.image ? 248 : 0;
+  return Math.max(body + imageH + 30,
+    opts.hasMargin ? (opts.marginHeight ?? 68) + 16 : 0);
 }
 
 export interface Spread<T> { columns: T[][]; firstIndex: number; }
@@ -480,6 +484,9 @@ function splitText(text: string, frac: number): [string, string] {
  * abandoned the strip whenever its head estimate overshot. */
 function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
     heightOf: (p: T, maxH?: number) => number): [T, T] | null {
+  // Illustrations never fill-split (NO-GO build 14): head+tail
+  // spreads both carried the image, rendering it twice.
+  if (p.image) return null;
   let frac = Math.min(0.92, (remaining / h) * 0.97);
   for (let attempt = 0; attempt < 6 && frac >= 0.06; attempt++) {
     const head: T = {...p}; const tail: T = {...p};
@@ -571,6 +578,10 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
         layout.availableHeight);
     }
     if (h <= layout.availableHeight) { out.push(cur); continue; }
+    // An illustration cannot split; keep it whole (column
+    // scrolls in degenerate short windows, image never clips
+    // horizontally — it renders contain-fit at column width).
+    if (cur.image) { out.push(cur); continue; }
     // Margin floor alone exceeds the column (AX text, short window):
     // splitting cannot shrink it — keep whole rather than split.
     if (opts.hasMargin && (opts.marginHeight ?? 68) + 16 >= layout.availableHeight) {

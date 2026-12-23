@@ -13,11 +13,11 @@ import {
 import type {GestureResponderEvent, ScrollViewInstance} from 'react-native';
 import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
-  Center, Citation, Divider, EmptyState, FileInput, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
+  Center, Citation, Divider, EmptyState, FileInput, GlassSurface, Grid, Heading, Icon, IconButton, Image as AstryxImage, Layout,
   LayoutContent, List, ListItem, MetadataList, MetadataListItem, ProgressBar,
   SearchInput, SegmentedControl, SegmentedControlItem,
   SafeAreaView, Selector, Slider, Switch, Text, TextInput as AstryxTextInput,
-  ToggleButton, VStack, HStack, useHostServices,
+  ToggleButton, Vector, VStack, HStack, useHostServices, useInsets,
   useAstryx, type FileInputFile,
 } from '@astryxdesign/react-native';
 import {CameraView, useCameraPermissions} from 'expo-camera';
@@ -59,6 +59,7 @@ import {
   type Collections, type DailyReading, type LibrarySort,
 } from './library-tools';
 import {MAX_EPUB_BYTES} from './epub';
+import {expandSearchTemplate} from './opds';
 import {fetchCapped} from './download';
 import {THEME_OPTIONS, themeFor} from './themes';
 // Font pairing (build 13): Latin and CJK faces are independent
@@ -76,7 +77,7 @@ function TopBar({title, subtitle, onBack, actions}: {
   return <AppHeader placement="inline" titleDisplayMode="inline"
     title={title} subtitle={subtitle}
     startContent={onBack
-      ? <IconButton icon="chevronLeft" label="Back" variant="secondary" onPress={onBack} />
+      ? <IconButton icon="chevronLeft" label="Back" variant="secondary" size="sm" onPress={onBack} />
       : undefined}
     endContent={actions} />;
 }
@@ -179,6 +180,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   const [browse, setBrowse] = useState<{url: string; title: string}[]>([]);
   const [browseSource, setBrowseSource] = useState<CatalogSource | null>(null);
   const [epubFiles, setEpubFiles] = useState<readonly FileInputFile[]>([]);
+  const [opdsQuery, setOpdsQuery] = useState('');
   // Generation guards (NO-GO round 6): catalog/browse fetches are
   // async and user actions can outrun them — a slow response for a
   // superseded catalog list or browse stack must not overwrite
@@ -199,7 +201,8 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
     void fetchCatalog(url, ctl.signal).then(({entries, opds}) => {
       if (browseGen.current === gen)
         setBrowseSource({url, entries, opdsTitle: opds?.title,
-          nextUrl: opds?.nextUrl});
+          nextUrl: opds?.nextUrl,
+          searchTemplate: opds?.searchTemplate});
     }).catch(e => {
       if (browseGen.current === gen &&
           !(e instanceof Error && e.name === 'DownloadAborted'))
@@ -328,15 +331,16 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
       <TopBar title="Threadbound Books" actions={
         <HStack gap={2}>
           <IconButton icon="search" label="Search and organize library"
-            variant="secondary" onPress={() => setOrganizing(true)} />
-          <IconButton icon="refresh" label="Refresh" variant="secondary" onPress={onRefresh} />
+            variant="secondary" size="sm" onPress={() => setOrganizing(true)} />
+          <IconButton icon="refresh" label="Refresh" variant="secondary" size="sm" onPress={onRefresh} />
         </HStack>} />
       {/* Library page: books + a book-shaped add slot. Nothing else.
           Empty library is just the slot. */}
-      <ScrollView contentContainerStyle={{padding: pad, paddingBottom: 64}}>
+      <ScrollView contentContainerStyle={{padding: pad, paddingTop: 8, paddingBottom: 24}}>
         {filtering && shownBooks.length === 0 &&
           <EmptyState title="No matching books" isCompact />}
-        <Grid columns={{minWidth: 148, max: 6, repeat: 'fill'}} gap={4} rowGap={5}>
+        <Grid columns={{minWidth: dims.width && dims.width < 500 ? 104 : 148,
+          max: 6, repeat: 'fill'}} gap={4} rowGap={5}>
           {shownBooks.map(b => (
             <Pressable key={b.meta.slug} onPress={() => openBook(b)}
               onLongPress={() => setDetail(b)}
@@ -349,7 +353,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
                   </AspectRatio>
                   <View style={styles.bookMenu}>
                     <IconButton icon="moreHorizontal" label={`${b.meta.title} options`}
-                      variant="secondary" surface="glass" size="sm"
+                      variant="secondary" size="sm"
                       onPress={() => setDetail(b)} />
                   </View>
                 </View>
@@ -527,6 +531,24 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
                       browse[browse.length - 1].title}</Heading>
                 </View>
               </HStack>
+              {!!browseSource?.searchTemplate && (
+                <HStack gap={2} vAlign="center">
+                  <View style={{flex: 1, minWidth: 0}}>
+                    <SearchInput label="Search this catalog"
+                      placeholder="Search this catalog"
+                      value={opdsQuery} hasCancel={false}
+                      onChange={(v: string) =>
+                        setOpdsQuery(v.slice(0, 100))} />
+                  </View>
+                  <Button label="Search" variant="secondary"
+                    isDisabled={!opdsQuery.trim()}
+                    onPress={() => {
+                      const url = expandSearchTemplate(
+                        browseSource.searchTemplate!, opdsQuery);
+                      if (url) openBrowse(url,
+                        `Search: ${opdsQuery.trim()}`);
+                    }} />
+                </HStack>)}
               {!browseSource &&
                 <Text type="body" color="secondary">Loading…</Text>}
               {!!browseSource?.error && <Text type="body" color="secondary">
@@ -572,6 +594,24 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
                 <Text type="supporting" color="secondary"
                   maxFontSizeMultiplier={1.3}>
                   Everything here is installed</Text>}
+              {!!source.searchTemplate && (
+                <HStack gap={2} vAlign="center">
+                  <View style={{flex: 1, minWidth: 0}}>
+                    <SearchInput label="Search this catalog"
+                      placeholder="Search this catalog"
+                      value={opdsQuery} hasCancel={false}
+                      onChange={(v: string) =>
+                        setOpdsQuery(v.slice(0, 100))} />
+                  </View>
+                  <Button label="Search" variant="secondary"
+                    isDisabled={!opdsQuery.trim()}
+                    onPress={() => {
+                      const url = expandSearchTemplate(
+                        source.searchTemplate!, opdsQuery);
+                      if (url) openBrowse(url,
+                        `Search: ${opdsQuery.trim()}`);
+                    }} />
+                </HStack>)}
               {entries.slice(0, 50).map(c => (
                 <CatalogRow key={`${source.url}-${c.url}`} entry={c}
                   onInstall={onInstall} onBrowse={openBrowse} />))}
@@ -665,6 +705,50 @@ function TracePad({char}: {char: string}) {
   );
 }
 
+/** Stroke-order animation (build 14): package-declared SVG
+ * centerlines (views strokes data, 100x100 box) revealed one
+ * stroke at a time on Astryx Vector; completed strokes stay
+ * faint, the current stroke is accent. Replay restarts. */
+function StrokeOrder({char, paths}: {char: string; paths: string[]}) {
+  const {tokens} = useAstryx();
+  const [step, setStep] = useState(0);
+  const [run, setRun] = useState(0);
+  useEffect(() => {
+    setStep(0);
+    let n = 0;
+    const t = setInterval(() => {
+      n++;
+      setStep(Math.min(paths.length, n));
+      if (n >= paths.length) clearInterval(t);
+    }, 700);
+    return () => clearInterval(t);
+  }, [char, paths, run]);
+  return (
+    <VStack gap={2}>
+      <View style={{alignItems: 'center'}}>
+        <Vector label={`Stroke order for ${char}`}
+          width={180} height={180} viewBox={[0, 0, 100, 100]}
+          shapes={paths.slice(0, step).map((d, i) => ({
+            d, fill: null,
+            stroke: i === step - 1
+              ? tokens.color.accent : tokens.color.textSecondary,
+            strokeWidth: 4, strokeCap: 'round' as const,
+            strokeJoin: 'round' as const,
+            opacity: i === step - 1 ? 1 : 0.45,
+          }))} />
+      </View>
+      <HStack gap={2} vAlign="center">
+        <Text type="supporting" color="secondary">
+          {`Stroke ${Math.min(step, paths.length)} of ${paths.length}`}
+        </Text>
+        <View style={{flex: 1}} />
+        <Button label="Replay" variant="secondary" size="sm"
+          onPress={() => setRun(r => r + 1)} />
+      </HStack>
+    </VStack>
+  );
+}
+
 /** Span detail typography: headword / pinyin / definition / context are
  * visually distinct — never one undifferentiated block. */
 function SpanDetail({span}: {span: Span}) {
@@ -697,6 +781,7 @@ function SpanDetail({span}: {span: Span}) {
 
 function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void; onTheme: (slug: string) => void}) {
   const {tokens} = useAstryx();
+  const insets = useInsets();
   const window = useWindowDimensions();
   // Measured container (inside SafeAreaView), never raw window size:
   // the Duo's right safe inset otherwise pushes column 2 off-screen.
@@ -1176,6 +1261,11 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         marked && {borderColor: tokens.color.accent},
         hasMargin && !isContinuation
           ? {paddingRight: 52, minHeight: marginHeightFor(ref)} : null]}>
+      {!!p.image && (
+        <View style={{height: 240, marginBottom: 8}}>
+          <AstryxImage src={p.image} fit="contain" radius="inner"
+            alt={p.en ?? p.zh ?? 'Illustration'} />
+        </View>)}
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
           {!!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
@@ -1399,6 +1489,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     return out;
   }, [book]);
   const practiceDetail = (w: string) => spanDetailByText.get(w) ?? '';
+  const strokePaths = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const v of book.views ?? [])
+      for (const st of v.strokes ?? [])
+        if (!m.has(st.char)) m.set(st.char, st.paths);
+    return m;
+  }, [book]);
   if (!width || !height) return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)} />);
@@ -1968,6 +2065,16 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <MetadataListItem label="Sessions">
                 {String(stats.sessions)}
               </MetadataListItem>
+              <MetadataListItem label="Layout">
+                {`${Math.round(width)}×${Math.round(height)}dp · ` +
+                  `insets t${Math.round(insets.top)} r${Math.round(insets.right)} ` +
+                  `b${Math.round(insets.bottom)} l${Math.round(insets.left)} · ` +
+                  `header ${Math.round(headerHeight)} · ` +
+                  `column ${Math.round(layout.columnWidth)}×` +
+                  `${Math.round(layout.availableHeight)} · ` +
+                  `text ${pageTextSize}pt · fontScale ` +
+                  `${(window.fontScale || 1).toFixed(2)}`}
+              </MetadataListItem>
             </MetadataList>
             <Divider />
             <Heading level={4}>Daily goal</Heading>
@@ -2041,6 +2148,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                         text: practice[drill % practice.length],
                         detail: practiceDetail(practice[drill % practice.length])}} />
                     : <Button label="Reveal" variant="secondary" onPress={() => setRevealed(true)} />}
+                  {strokePaths.get(practice[drill % practice.length][0])
+                    ? <StrokeOrder
+                        char={practice[drill % practice.length][0]}
+                        paths={strokePaths.get(
+                          practice[drill % practice.length][0])!} />
+                    : <Text type="supporting" color="secondary">
+                        No stroke-order data in this book for this character yet.
+                      </Text>}
                   <TracePad char={practice[drill % practice.length][0]} />
                   <HStack gap={2}>
                     <Button label="Again" variant="secondary" onPress={() => setRevealed(false)} />
@@ -2253,7 +2368,17 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   // upper-left (build 7 Duo verdict).
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
-    <SafeAreaView style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
+    {/* Duo verdict 2026-12-23: top buttons too close to the top
+        edge, progress bar floating above a large bottom gap —
+        the Duo's top inset is ~0 (status strip is on the right)
+        while its bottom inset is large. Top gets a 16dp floor
+        (maximum mode), bottom inset is NOT applied (8dp own
+        padding) so the progress bar sits at the bottom; left/
+        right insets (status strip) still apply. */}
+    <SafeAreaView edges={{top: 'maximum', left: 'additive',
+        right: 'additive', bottom: 'off'}}
+      style={{flex: 1, paddingTop: 16, paddingBottom: 8,
+        backgroundColor: tokens.color.backgroundBody}}>
       {open
         ? <Reader book={open} onTheme={onTheme} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
