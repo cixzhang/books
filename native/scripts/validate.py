@@ -79,6 +79,16 @@ check('margin floor split guard', 'Margin floor alone exceeds' in open(os.path.j
 check('phi popover/sheet caps', 'popoverWidth' in app and 'sheetMeasure' in app
       and 'PHI = 1.618' in open(os.path.join(NATIVE,'src/paginate.ts')).read())
 
+# 4e. Build-7 Duo verdict: white safe-area strips, stretched white rail
+check('full-window theme background painted', app.count('backgroundColor: tokens.color.backgroundBody') >= 4
+      and 'Paint the FULL window' in app)
+check('Astryx SafeAreaView (not RN core)', 'SafeAreaView,' in app.split('@astryxdesign/react-native')[0].split('import {')[-1]
+      or 'SafeAreaView, Selector' in app)
+check('rail is GlassSurface auto-height', 'GlassSurface' in app and 'cornerRadius="capsule"' in app
+      and 'bottom: 38' not in app)
+check('rail not opaque surface', 'styles.rail, {backgroundColor' not in app)
+check('spread measure centered in safe width', '(layout.contentWidth - layout.measure) / 2' in app)
+
 # 4d. WCAG contrast, every theme x light/dark (settings-sheet screenshot:
 # translucent sheet + low-contrast demo/badge/labels). Token pairs must
 # pass 4.5:1 for text; sheets must be opaque + capped, no opacity text.
@@ -176,7 +186,7 @@ for (const [w,h,label] of [[393,852,'folded'],[430,932,'folded-lg'],[760,900,'un
       // non-final column must be at least 68% full by estimate.
       if (fills.length >= 4) {
         const med = fills.slice().sort((a,b)=>a-b)[Math.floor(fills.length/2)];
-        if (med < 0.68) { console.log('FAIL underfill',label,ts,slug,med.toFixed(2)); fail++; }
+        if (med < 0.75) { console.log('FAIL underfill',label,ts,slug,med.toFixed(2)); fail++; }
         if (label==='duo-landscape' && ts===17)
           console.log('INFO',slug,'duo median fill',med.toFixed(2),'spreads',spreads.length);
       }

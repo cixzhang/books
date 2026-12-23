@@ -108,3 +108,12 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     popover width phi-capped (<=380dp, never a full-width banner),
     sheet content measure <= width/phi capped 560dp, reader measure
     capped, cover ratio ~0.68. Validation checks the caps.
+
+22. **Paint the full window; rail hugs content.** Root paints theme
+    `backgroundBody` behind the safe area (Duo right iOS info/status
+    strip + bottom inset must match, never white). Spread measure is
+    centered in safe width, not shifted upper-left. Glass rail is an
+    Astryx `GlassSurface` capsule, auto-height hugging its buttons —
+    never an opaque surface stretched header-to-footer. Fill estimate
+    calibrated so columns actually fill (median ≥0.75 validated) while
+    never-cutoff remains gate #1.

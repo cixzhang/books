@@ -68,7 +68,7 @@ export function textUnits(text: string): number {
     else if (ch === ' ') units += 0.30;
     else if ('ilj.,:;\'|'.includes(ch)) units += 0.34;
     else if ('mwMW'.includes(ch)) units += 0.92;
-    else units += 0.54;
+    else units += 0.52;
   }
   return units;
 }
@@ -105,7 +105,7 @@ export function estimatePassageHeight(
   // Upper-bound safety factor: never cut off (gate #1) beats fill.
   // +28 = passage padding (12) + VStack gap (16).
   // Plugin markers live in the margin, adding no height.
-  return Math.max(body * 1.18 + 28, opts.hasNote ? (opts.marginHeight ?? 68) + 16 : 0);
+  return Math.max(body * 1.16 + 28, opts.hasNote ? (opts.marginHeight ?? 68) + 16 : 0);
 }
 
 export interface Spread<T> { columns: T[][]; firstIndex: number; }
@@ -220,7 +220,7 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
   // keep passage whole, reader column scrolls (never clips).
   const minChunk = ((p.zh ? sizes.zh * 1.65 : 0) +
     (p.py && opts.showPinyin ? sizes.py * 1.45 + 4 : 0) +
-    (p.en && (opts.showEnglish || !p.zh) ? sizes.en * 1.6 : 0)) * 1.18 + 28;
+    (p.en && (opts.showEnglish || !p.zh) ? sizes.en * 1.6 : 0)) * 1.16 + 28;
   if (layout.availableHeight < minChunk * 2) return [p];
   if ((p.zh?.length ?? 0) + (p.py?.length ?? 0) + (p.en?.length ?? 0) <= 2) return [p];
   const frac = Math.min(0.85, (layout.availableHeight / h) * 0.9);

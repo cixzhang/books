@@ -6,7 +6,7 @@ right column. Builder does not self-certify a release: an independent
 validator runs `native/scripts/validate.py` + this ledger before ship
 (see AGENTS.md / VALIDATION.md).
 
-Last evaluated: build 7 (2026-12-22 Duo screenshots, DESIGN-REVIEW.md), against SPEC.md. Cindy approved updated Screen Review mocks; build 7 shipped to TestFlight 2026-12-22, Duo verdict pending.
+Last evaluated: build 7 Duo verdict 2026-12-23 (layout better; white bottom/right safe-area strips, screens shifted upper-left, rail white+stretched, reader underfill). Build 8 shipped 2026-12-23 (validator GO round 2) — Duo verdict pending, not device-verified.
 
 ## Core reader
 
@@ -18,7 +18,7 @@ Last evaluated: build 7 (2026-12-22 Duo screenshots, DESIGN-REVIEW.md), against 
 | Install by URL / QR | partial (QR codes published) | done | fetchPackage meta+passages+views; QR via expo-camera; EPUB-only packages rejected honestly |
 | Update from source, progress kept | missing | partial | version check on launch; passage-ID-keyed user data; no update UI prompt |
 | Remove book from device | n/a | done (build 6) | Remove button; progress/notes retained for reinstall |
-| Reader frame: inline AppHeader, glass rail, panels | partial | partial (build 7) | build 6 header was absolute overlay + window-dim sizing (Duo overlap/cutoff); build 7 inline header, measured safe dims, rail-reserved measure, ¶ refs, footer=progress only; validate.py geometry checks; device verdict pending |
+| Reader frame: inline AppHeader, glass rail, panels | partial | partial (build 8 shipped, Duo verdict pending) | build 7 Duo: layout better, no cutoff seen, but unpainted SafeAreaView left white bottom + right iOS info strip, screens shifted upper-left, rail opaque white stretched full height, columns underfilled ~62%. Build 8 shipped: full-window theme bg behind Astryx SafeAreaView, centered spread measure, GlassSurface capsule auto-height rail, fill estimate recalibrated (Latin 0.52em, safety 1.16 (validator NO-GO round 1: 0.49/1.10 overflowed real-metric simulation), median fill guard ≥0.75); validator GO round 2; Duo verdict pending, not device-verified |
 | **Epub-like pagination, never clips** | partial (fixed passages/page) | done (build 6) | space/text-size fill, long passages split into continuations, columns never scroll; validate.py overflow=0 at 14–24pt folded/unfolded; line refs (passage IDs) not page numbers |
 | **Text size setting** | done (slider) | done (build 6) | Astryx Slider 14–24 + A−/A+, persisted per book, re-paginates; demo-text preview |
 | Pinyin / English toggles, stacked vs side-by-side | done | done | book-declared settings schema; side-by-side inner columns single-wide only |
@@ -69,6 +69,9 @@ Last evaluated: build 7 (2026-12-22 Duo screenshots, DESIGN-REVIEW.md), against 
   pagination (Duo median fill 0.90 est.), human ¶ refs, minimalist
   library + add slot + ⋯ detail + catalog modal, bookmark-add fix.
   See DESIGN-REVIEW.md.
+- Build 8 (shipped to TestFlight 2026-12-23; validator GO round 2;
+  Duo verdict pending): safe-area background paint, centered measure,
+  glass auto-height rail, fill calibration.
 - Remaining, in priority order: highlights + annotation export;
   spacing/margins; chapter picker + multi-chapter sanguo; anchored
   Popover; full native themes; dictionary lookup; user catalogs;

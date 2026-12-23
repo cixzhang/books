@@ -7,14 +7,14 @@
 // be mistaken for content); references are line refs, not page numbers.
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
-  FlatList, Image, Modal, Pressable, SafeAreaView, ScrollView, StyleSheet,
+  FlatList, Image, Modal, Pressable, ScrollView, StyleSheet,
   Text as RNText, TextInput, View, useWindowDimensions,
 } from 'react-native';
 import {
   AppHeader, AspectRatio, AstryxAppRoot, Badge, BottomSheet, Button, Card,
-  Center, Citation, Divider, EmptyState, Grid, Heading, Icon, IconButton, Layout,
+  Center, Citation, Divider, EmptyState, GlassSurface, Grid, Heading, Icon, IconButton, Layout,
   LayoutContent, ProgressBar, SegmentedControl, SegmentedControlItem,
-  Selector, Slider, Switch, Text, VStack, HStack,
+  SafeAreaView, Selector, Slider, Switch, Text, VStack, HStack,
   neutralTheme, tokenOverridesFromCssVariables, withTokenOverrides, useAstryx,
 } from '@astryxdesign/react-native';
 import type {ThemeDefinition} from '@astryxdesign/react-native';
@@ -546,7 +546,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             </Center>
           </ScrollView>
         ) : (
-          <View style={{width, flex: 1, paddingLeft: pad, paddingTop: 16,
+          <View style={{width, flex: 1, paddingTop: 16,
+            paddingLeft: Math.max(pad, (layout.contentWidth - layout.measure) / 2),
             paddingRight: layout.railInset}}>
             <View style={{width: layout.measure, flex: 1}}>
               <Grid columns={layout.columns} gap={layout.columns === 2 ? 8 : 0}>
@@ -561,10 +562,15 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           </View>
         )} />
 
-      <View style={[styles.rail, {backgroundColor: tokens.color.backgroundSurface,
-        borderColor: tokens.color.border, top: headerHeight + 8, bottom: 38,
-        justifyContent: 'center'}]}>
-        <ScrollView showsVerticalScrollIndicator={false}>
+      {/* Glass segmented rail: Astryx GlassSurface, auto-height — it
+          hugs its buttons (build 7 stretched an opaque white View from
+          header to footer). maxHeight only caps pathological plugin
+          counts, scrolling inside the capsule. */}
+      <GlassSurface cornerRadius="capsule"
+        style={[styles.rail, {top: headerHeight + 8,
+          maxHeight: Math.max(120, height - headerHeight - 46)}]}>
+        <ScrollView showsVerticalScrollIndicator={false}
+          contentContainerStyle={{gap: 6, alignItems: 'center'}}>
         {railItems.map(item => (
           <IconButton key={item.panel} icon={item.icon as never} label={item.label}
             variant="secondary" surface="glass" size="sm"
@@ -572,8 +578,9 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             onPress={() => setPanel(panel === item.panel ? 'none' : item.panel)} />
         ))}
         </ScrollView>
-      </View>
-      <View style={{paddingLeft: pad, paddingRight: layout.railInset,
+      </GlassSurface>
+      <View style={{paddingLeft: Math.max(pad, (layout.contentWidth - layout.measure) / 2),
+        paddingRight: layout.railInset + Math.max(pad, (layout.contentWidth - layout.measure) / 2),
         paddingBottom: 10, height: 30, justifyContent: 'center'}}>
         <ProgressBar label="Reading progress" isLabelHidden value={percent} max={100} />
       </View>
@@ -826,6 +833,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
 }
 
 function Shell({onTheme}: {onTheme: (slug: string) => void}) {
+  const {tokens} = useAstryx();
   const [installed, setInstalled] = useState<BookPackage[]>([]);
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -851,8 +859,13 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
     } catch (e) { setNotice(`Install failed: ${e instanceof Error ? e.message : e}`); }
   };
   const open = books.find(b => b.meta.slug === openSlug);
+  // Paint the FULL window in the theme background, then inset content
+  // to the safe area: the Duo's right iOS info/status strip and bottom
+  // inset otherwise show unpainted white and screens look shifted
+  // upper-left (build 7 Duo verdict).
   return (
-    <SafeAreaView style={{flex: 1}}>
+    <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
+    <SafeAreaView style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}>
       {open
         ? <Reader book={open} onTheme={onTheme} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
@@ -861,6 +874,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
             onRefresh={() => void refresh(installed)}
             onOpen={b => setOpenSlug(b.meta.slug)} />}
     </SafeAreaView>
+    </View>
   );
 }
 
@@ -891,8 +905,8 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center'},
   traceChar: {fontSize: 140, opacity: 0.25},
   traceDot: {position: 'absolute', width: 6, height: 6, borderRadius: 3},
-  rail: {position: 'absolute', right: 10, borderWidth: 1,
-    borderRadius: 28, padding: 6, gap: 6, alignItems: 'center',
+  rail: {position: 'absolute', right: 10,
+    padding: 6, alignItems: 'center',
     shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 12,
     shadowOffset: {width: 0, height: 4}, elevation: 4},
 });
