@@ -20,8 +20,11 @@ on:
 jobs:
   build:
     name: Unsigned iOS build
-    # Push/PR only; never in parallel with a manual TestFlight upload.
-    if: github.event_name != 'workflow_dispatch'
+    # Push/PR, or manual dispatch with testflight=false (simulator
+    # screenshots on demand); never in parallel with an upload —
+    # the concurrency group cancels the push build when a
+    # TestFlight dispatch follows it, so dispatch this separately.
+    if: github.event_name != 'workflow_dispatch' || !inputs.testflight
     runs-on: xcode-27
     defaults:
       run:
