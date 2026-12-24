@@ -13,7 +13,7 @@
 import {MAX_PASSAGES, MAX_PASSAGE_CHARS} from './epub';
 import {MAX_CATALOG_ENTRIES} from './download';
 import type {
-  BookMeta, Passage, PluginDef, SettingDef, Span, ViewPackage,
+  BookMeta, Passage, PluginDef, RubySegment, SettingDef, Span, ViewPackage,
 } from './types';
 
 export const MAX_PACKAGE_PASSAGES = MAX_PASSAGES;
@@ -229,6 +229,42 @@ function passageField(v: unknown, label: string): string | undefined {
   return v;
 }
 
+/** Ruby segments (build 16): [{text, reading?}] over zh. Shape-
+ * guarded and capped like passage fields; a malformed segment
+ * list drops the ruby layer (flat py still renders), never the
+ * book. Counts toward the caller's text caps via the returned
+ * char total. Alignment (concat === zh) is checked at merge
+ * time in the reader (ruby.ts validRubySegments), since an
+ * augmentation's zh may come from the base passage. */
+export const MAX_RUBY_SEGMENTS = MAX_PASSAGE_FIELD_CHARS;
+export const MAX_RUBY_READING_CHARS = 10;
+export function guardRubySegments(v: unknown):
+    {segments: RubySegment[]; chars: number} | undefined {
+  if (!Array.isArray(v) || !v.length ||
+      v.length > MAX_RUBY_SEGMENTS) return undefined;
+  const segments: RubySegment[] = [];
+  let chars = 0;
+  for (const entry of v) {
+    if (!isRecord(entry) || typeof entry.text !== 'string' ||
+        !entry.text || entry.text.length > 4 ||
+        /[\u0000-\u001f\u007f]/.test(entry.text)) return undefined;
+    let reading: string | undefined;
+    if (entry.reading !== undefined && entry.reading !== null) {
+      if (typeof entry.reading !== 'string' ||
+          entry.reading.length > MAX_RUBY_READING_CHARS ||
+          /[\u0000-\u001f\u007f]/.test(entry.reading))
+        return undefined;
+      reading = entry.reading || undefined;
+    }
+    chars += entry.text.length + (reading?.length ?? 0);
+    if (chars > MAX_PASSAGE_FIELD_CHARS * 2) return undefined;
+    segments.push(reading ? {text: entry.text, reading}
+      : {text: entry.text});
+  }
+  return segments.some(x => x.reading)
+    ? {segments, chars} : undefined;
+}
+
 /** passages.json: root/passages/spans structure is a named error
  * when wrong; malformed entries are dropped (valid passages
  * still install), duplicate passage ids keep the first, and the
@@ -260,6 +296,7 @@ export function guardPassages(raw: unknown):
     const zh = passageField(entry.zh, 'passages.json');
     const py = passageField(entry.py, 'passages.json');
     const en = passageField(entry.en, 'passages.json');
+    const ruby = guardRubySegments(entry.segments);
     // Illustration (build 14): data URI capped like covers, or
     // http(s); anything else drops the image, keeps the text.
     const image = typeof entry.image === 'string' &&
@@ -269,7 +306,7 @@ export function guardPassages(raw: unknown):
       ? entry.image : undefined;
     if (!zh && !py && !en && !image) continue;
     totalChars += (zh?.length ?? 0) + (py?.length ?? 0) +
-      (en?.length ?? 0) + (image?.length ?? 0);
+      (en?.length ?? 0) + (image?.length ?? 0) + (ruby?.chars ?? 0);
     if (totalChars > MAX_PACKAGE_PASSAGE_CHARS)
       throw new Error(
         `passages.json: book text too large ` +
@@ -277,6 +314,7 @@ export function guardPassages(raw: unknown):
     seenIds.add(id);
     passages.push({id,
       ...(zh ? {zh} : {}), ...(py ? {py} : {}), ...(en ? {en} : {}),
+      ...(ruby ? {segments: ruby.segments} : {}),
       ...(image ? {image} : {})});
   }
   const spans: Span[] = [];
@@ -342,16 +380,18 @@ export function guardView(raw: unknown, label: string):
       const zh = passageField(entry.zh, label);
       const py = passageField(entry.py, label);
       const en = passageField(entry.en, label);
-      if (!zh && !py && !en) continue;
+      const ruby = guardRubySegments(entry.segments);
+      if (!zh && !py && !en && !ruby) continue;
       textChars += (zh?.length ?? 0) + (py?.length ?? 0) +
-        (en?.length ?? 0);
+        (en?.length ?? 0) + (ruby?.chars ?? 0);
       if (textChars > MAX_PACKAGE_PASSAGE_CHARS)
         throw new Error(
           `${label}: view text too large ` +
           `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters)`);
       augmentations.push({passageId,
         ...(zh ? {zh} : {}), ...(py ? {py} : {}),
-        ...(en ? {en} : {})});
+        ...(en ? {en} : {}),
+        ...(ruby ? {segments: ruby.segments} : {})});
     }
     if (!augmentations.length) augmentations = undefined;
   }

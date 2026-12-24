@@ -77,10 +77,95 @@ import {
   clampViewerPage, hotspotDestination, viewerPageForPassage,
 } from './viewer';
 import {expandSearchTemplate} from './opds';
+import {
+  RUBY_BASE_LINE, RUBY_READING_LINE, rubyCellWidth,
+  rubyReadingSize, rubyWrapUnits, validRubySegments,
+} from './ruby';
+import type {RubySegment} from './types';
 import {fetchCapped} from './download';
 import {THEME_OPTIONS, themeFor} from './themes';
 // Font pairing (build 13): Latin and CJK faces are independent
 // settings (library-tools resolveFonts, legacy `font` migrates).
+
+
+/** Native ruby annotation (build 16): reading above each base
+ * character, mirroring web RubyText (Jurmarcus Allen gift).
+ * Astryx RN has no ruby primitive (catalog checked), so this is
+ * custom layout on Astryx HStack wrap + semantic tokens; cell
+ * widths/heights come from ruby.ts, the same geometry
+ * paginate.ts estimates with — never-cutoff gate #1. Punctuation
+ * cells carry an empty reading row so bases stay aligned.
+ * `styleFor` carries phrase-highlight tint + span marks by zh
+ * character offset, so ruby never hides existing augmentation. */
+function RubyAnnotation({segments, baseSize, lineSpacing,
+    baseColor, readingColor, accentColor, highlightColor,
+    fontFamily, offset = 0, styleFor, onMark}: {
+  segments: RubySegment[]; baseSize: number; lineSpacing: number;
+  baseColor: string; readingColor: string; accentColor: string;
+  highlightColor: string; fontFamily?: string; offset?: number;
+  styleFor?: (start: number, len: number) =>
+    {highlighted: boolean; mark?: Span} | undefined;
+  onMark?: (mark: Span, e: GestureResponderEvent) => void;
+}) {
+  // baseSize arrives already Dynamic-Type-scaled (capped 1.25,
+  // matching the estimator); allowFontScaling={false} below so
+  // glyphs, cells, and line heights scale together — never a
+  // 1.25x glyph in an unscaled cell (validator NO-GO).
+  const readingSize = rubyReadingSize(baseSize);
+  let at = offset;
+  const cell = (seg: RubySegment, i: number) => {
+    const start = at; at += seg.text.length;
+    const st = styleFor?.(start, seg.text.length);
+    const Cell = st?.mark && onMark ? Pressable : View;
+    return (
+      <Cell key={i} accessible
+        accessibilityLabel={st?.mark
+          ? `${st.mark.kind}: ${st.mark.text}` +
+            (seg.reading ? ` ${seg.reading}` : '')
+          : seg.reading ? `${seg.text} ${seg.reading}` : seg.text}
+        {...(st?.mark && onMark
+          ? {accessibilityRole: 'button' as const,
+             onPress: (e: GestureResponderEvent) =>
+               onMark(st.mark!, e)}
+          : {})}
+        style={{width: rubyCellWidth(seg, baseSize),
+          alignItems: 'center',
+          ...(st?.highlighted
+            ? {backgroundColor: highlightColor} : {})}}>
+        <RNText allowFontScaling={false} numberOfLines={1}
+          adjustsFontSizeToFit minimumFontScale={0.7}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{fontSize: readingSize,
+            lineHeight: readingSize * RUBY_READING_LINE *
+              lineSpacing,
+            fontStyle: 'italic', color: readingColor,
+            textAlign: 'center'}}>
+          {seg.reading ?? ' '}
+        </RNText>
+        <RNText allowFontScaling={false} numberOfLines={1}
+          adjustsFontSizeToFit minimumFontScale={0.7}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{fontSize: baseSize,
+            lineHeight: baseSize * RUBY_BASE_LINE * lineSpacing,
+            fontFamily, textAlign: 'center',
+            color: st?.mark ? accentColor : baseColor,
+            ...(st?.mark
+              ? {textDecorationLine: 'underline' as const}
+              : {})}}>
+          {seg.text}
+        </RNText>
+      </Cell>);
+  };
+  return (
+    <HStack gap={0} wrap="wrap" hAlign="start" vAlign="start">
+      {rubyWrapUnits(segments, baseSize).map((unit, ui) => (
+        <View key={ui} style={{flexDirection: 'row'}}>
+          {unit.map((seg, i) => cell(seg, i))}
+        </View>))}
+    </HStack>);
+}
 
 /** Consistent navigation frame for every screen (Astryx AppHeader):
  * contained icon buttons, title (+subtitle context), trailing actions. */
@@ -1472,11 +1557,62 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
         </View>)}
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
-          {!!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
+          {!!p.zh && settings.showPinyin !== false &&
+            validRubySegments(p)
+            ? <RubyAnnotation segments={p.segments!}
+                baseSize={sizes.zh * fontScale} lineSpacing={lineSpacing}
+                baseColor={tokens.color.textPrimary}
+                readingColor={tokens.color.textSecondary}
+                accentColor={tokens.color.accent}
+                highlightColor={tokens.color.backgroundYellow}
+                fontFamily={cjkFont} offset={p.offsets?.zh ?? 0}
+                onMark={openSpan}
+                styleFor={(() => {
+                  // Precomputed once per passage (validator
+                  // NO-GO): buildSegments marks every occurrence
+                  // longest-first, same as plain rendering.
+                  const ranges = (rangeByRefField.get(`${ref}|zh`) ?? [])
+                    .map(h => rangeInChunk(h, p.offsets?.zh ?? 0,
+                      p.zh!.length))
+                    .filter((r): r is {start: number; end: number} =>
+                      r !== null);
+                  const candidates = spanCandidates(ref,
+                    spansFor(ref), p.zh!);
+                  const built = buildSegments(p.zh!, ranges,
+                    candidates);
+                  const byOffset = new Map<number,
+                    {highlighted: boolean; mark?: Span}>();
+                  let pos = 0;
+                  for (const seg of built) {
+                    const mark = seg.mark !== undefined
+                      ? candidates[seg.mark] : undefined;
+                    if (seg.highlighted || mark)
+                      for (let k = 0; k < seg.text.length; k++)
+                        byOffset.set(pos + k,
+                          {highlighted: seg.highlighted, mark});
+                    pos += seg.text.length;
+                  }
+                  return (start: number, len: number) => {
+                    // Merge every covered offset: highlight and
+                    // mark can co-exist inside one segment.
+                    let highlighted = false;
+                    let mark: Span | undefined;
+                    for (let k = 0; k < len; k++) {
+                      const hit = byOffset.get(
+                        start - (p.offsets?.zh ?? 0) + k);
+                      if (hit?.highlighted) highlighted = true;
+                      if (hit?.mark && !mark) mark = hit.mark;
+                    }
+                    return highlighted || mark
+                      ? {highlighted, mark} : undefined;
+                  };
+                })()} />
+            : !!p.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
             lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: cjkFont, textAlign,
             color: tokens.color.textPrimary}}>
             {renderField(p.zh, ref, 'zh', spansFor(ref), p.offsets?.zh ?? 0)}</RNText>}
           {!!p.py && settings.showPinyin !== false &&
+            !validRubySegments(p) &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.py,
               lineHeight: sizes.py * 1.45 * lineSpacing, fontStyle: 'italic', marginTop: 4,
               color: tokens.color.textSecondary}}>{p.py}</RNText>}
@@ -2094,10 +2230,20 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {!!demoPassage && (
               <View style={[styles.demo, {borderColor: tokens.color.border, backgroundColor: tokens.color.backgroundBody}]}>
                 <Badge label="Demo" variant="info" />
-                {!!demoPassage.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
+                {!!demoPassage.zh && settings.showPinyin !== false &&
+                  validRubySegments(demoPassage)
+                  ? <RubyAnnotation segments={demoPassage.segments!}
+                      baseSize={sizes.zh * fontScale} lineSpacing={lineSpacing}
+                      baseColor={tokens.color.textPrimary}
+                      readingColor={tokens.color.textSecondary}
+                      accentColor={tokens.color.accent}
+                      highlightColor={tokens.color.backgroundYellow}
+                      fontFamily={cjkFont} />
+                  : !!demoPassage.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
                   lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: cjkFont, textAlign,
                   color: tokens.color.textPrimary}}>{demoPassage.zh}</RNText>}
                 {!!demoPassage.py && settings.showPinyin !== false &&
+                  !validRubySegments(demoPassage) &&
                   <RNText style={{fontSize: sizes.py, fontStyle: 'italic',
                     color: tokens.color.textSecondary}}>{demoPassage.py}</RNText>}
                 {!!demoPassage.en && settings.showEnglish !== false &&

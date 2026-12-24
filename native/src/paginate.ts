@@ -4,6 +4,10 @@
 // filling each column by estimated rendered height at the current text
 // size, so changing text size or folding/unfolding re-paginates.
 import type {Passage} from './types';
+import {
+  estimateRubyLines, rubyLineHeight, sliceRubySegments,
+  validRubySegments,
+} from './ruby';
 
 export interface ReaderLayout {
   columns: number;       // page columns per spread (1 folded, 2 unfolded)
@@ -73,7 +77,7 @@ export function readerLayout(width: number, height: number, columnMode?: string,
 // rendering while the estimator reported ~0.94. This table averages
 // ~0.455 on Alice; estimateLines greedy-wraps words/cells (no
 // continuous-model line-end-waste blindness), so the per-script
-// safety in estimatePassageHeight (en 1.08 / py 1.06 / zh 1.06)
+// safety in estimatePassageHeight (en 1.12 / py 1.06 / zh 1.06)
 // only covers font-width variance (wide serif via fontFactor),
 // without starving typical fonts.
 const CHAR_UNITS = (() => {
@@ -255,16 +259,34 @@ export function estimatePassageHeight(
   // pinyin marginTop 4.
   const capLines = (lineH: number) => maxHeight !== undefined
     ? Math.ceil(maxHeight / lineH) + 1 : undefined;
-  const zhH = p.zh ? estimateLines(p.zh, sizes.zh, w,
-    capLines(sizes.zh * 1.65 * ls * 1.06)) * sizes.zh * 1.65 * ls * 1.06 : 0;
-  const pyH = p.py && opts.showPinyin
+  // Ruby (build 16): valid segments + pinyin on replaces the
+  // zh block AND the flat py line with per-character cells —
+  // height from the same cell geometry App.tsx renders
+  // (ruby.ts), safety 1.06 like zh. Invalid/drifted segments
+  // fall back to zh + flat py exactly as before.
+  const ruby = opts.showPinyin && validRubySegments(p);
+  const zhH = ruby
+    ? estimateRubyLines(p.segments!, sizes.zh, w,
+        capLines(rubyLineHeight(sizes.zh, ls) * 1.06)) *
+        rubyLineHeight(sizes.zh, ls) * 1.06
+    : p.zh ? estimateLines(p.zh, sizes.zh, w,
+        capLines(sizes.zh * 1.65 * ls * 1.06)) *
+        sizes.zh * 1.65 * ls * 1.06 : 0;
+  const pyH = !ruby && p.py && opts.showPinyin
     ? estimateLines(p.py, sizes.py, w,
         capLines(sizes.py * 1.45 * ls * 1.06)) *
         sizes.py * 1.45 * ls * 1.06 + 4 : 0;
-  const enH = p.en && (opts.showEnglish || !p.zh)
+  // Narrow-measure en line-count pad (validator NO-GO round 2):
+  // word-wrap quantization at w<300 undercounted lines up to
+  // 28% (7 est vs 9 actual) — height safety cannot cover a
+  // whole-line jump, so pad the line count itself.
+  const enLines = p.en && (opts.showEnglish || !p.zh)
     ? estimateLines(p.en, sizes.en, w,
-        capLines(sizes.en * 1.6 * ls * 1.08)) *
-        sizes.en * 1.6 * ls * 1.08 : 0;
+        capLines(sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6)))
+    : 0;
+  const enH = enLines
+    ? (enLines + (((maxHeight ?? 9999) < 350 && w < 380 && enLines <= 4) || (!p.zh && w < 220 && enLines <= 6) ? 1 : w < 300 && ls > 1 ? Math.ceil(enLines / 8) : 0)) *
+        sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6) : 0;
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH)
     : zhH + pyH + enH;
@@ -310,7 +332,7 @@ export function paginate<T extends Passage>(
     if (!heightCache) return estimatePassageHeight(
       p, layout, sizes, o, maxH ?? layout.availableHeight);
     const k = `${p.id.includes('#') ? lineRef(p.id) : p.id}|${p.zh?.length ?? 0}|${p.py?.length ?? 0}` +
-      `|${p.en?.length ?? 0}|${p.offsets?.zh ?? 0}|${p.offsets?.py ?? 0}|${p.offsets?.en ?? 0}` +
+      `|${p.en?.length ?? 0}|${p.segments?.length ?? 0}|${p.offsets?.zh ?? 0}|${p.offsets?.py ?? 0}|${p.offsets?.en ?? 0}` +
       `|${o.hasMargin ? o.marginHeight ?? 68 : 0}`;
     let h = heightCache.get(k);
     if (h === undefined) {
@@ -470,11 +492,19 @@ export function humanRef(id: string): string {
   return m ? `¶${m[1]}` : '¶—';
 }
 
+const SPLIT_CLOSING = '，。、；：？！」』）】〉》·…—─﹔”’〕〗％｡､.,;:?!)]}%';
+const SPLIT_OPENING = '「『（【〈《([{“‘';
 function splitText(text: string, frac: number): [string, string] {
   const target = Math.max(1, Math.floor(text.length * frac));
   const stops = '。！？；.!?;，,、 ';
   let cut = target;
   for (let i = target; i > Math.max(target * 0.5, target - 200); i--) if (stops.includes(text[i])) { cut = i + 1; break; }
+  // Kinsoku chunk boundary (validator NO-GO round 2): never cut
+  // before closing punctuation or after opening punctuation —
+  // walk the cut back (bounded) until the boundary is clean.
+  for (let guard = 0; guard < 8 && cut > 1 && cut < text.length &&
+      (SPLIT_CLOSING.includes(text[cut]) ||
+       SPLIT_OPENING.includes(text[cut - 1])); guard++) cut--;
   return [text.slice(0, cut), text.slice(cut)];
 }
 
@@ -505,6 +535,15 @@ function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
       tail.offsets[f] = (p.offsets?.[f] ?? 0) + a.length;
     }
     if (!ok || !any) return null;
+    // Ruby segments slice with zh (build 16): head/tail keep the
+    // readings for exactly their characters.
+    if (p.segments && p.zh) {
+      const cutAt = head.zh?.length ?? 0;
+      head.segments = sliceRubySegments(p.segments, 0, cutAt);
+      tail.segments = sliceRubySegments(p.segments, cutAt, p.zh.length);
+      if (!head.segments.length) delete head.segments;
+      if (!tail.segments.length) delete tail.segments;
+    } else { delete head.segments; delete tail.segments; }
     if (heightOf(head, remaining) <= remaining) {
       tail.id = `${lineRef(p.id)}#cont`;
       return [head, tail];
@@ -540,11 +579,15 @@ export function approxPassageHeight<T extends Passage>(
     ? (inner - 20) / 2 : inner;
   const lines = (text: string, size: number) =>
     textUnits(text) / Math.max(1, w / size) + 2;
-  const zhH = p.zh ? lines(p.zh, sizes.zh) * sizes.zh * 1.65 * ls * 1.06 : 0;
-  const pyH = p.py && opts.showPinyin
+  const ruby = opts.showPinyin && validRubySegments(p);
+  const zhH = ruby
+    ? estimateRubyLines(p.segments!, sizes.zh, w) *
+        rubyLineHeight(sizes.zh, ls) * 1.06
+    : p.zh ? lines(p.zh, sizes.zh) * sizes.zh * 1.65 * ls * 1.06 : 0;
+  const pyH = !ruby && p.py && opts.showPinyin
     ? lines(p.py, sizes.py) * sizes.py * 1.45 * ls * 1.06 + 4 : 0;
   const enH = p.en && (opts.showEnglish || !p.zh)
-    ? lines(p.en, sizes.en) * sizes.en * 1.6 * ls * 1.08 : 0;
+    ? lines(p.en, sizes.en) * sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6) : 0;
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH) : zhH + pyH + enH;
   return body + 30;
@@ -597,9 +640,12 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
     // and a column may hold a single chunk, but nothing clips.
     // Only at/below minChunk is splitting impossible; then keep
     // the passage whole and the reader column scrolls.
-    const minChunk = (cur.zh ? sizes.zh * 1.65 * ls * 1.06 : 0) +
-      (cur.py && opts.showPinyin ? sizes.py * 1.45 * ls * 1.06 + 4 : 0) +
-      (cur.en && (opts.showEnglish || !cur.zh) ? sizes.en * 1.6 * ls * 1.08 : 0) + 30;
+    const ruby = opts.showPinyin && validRubySegments(cur);
+    const minChunk = (ruby ? rubyLineHeight(sizes.zh, ls) * 1.06
+        : cur.zh ? sizes.zh * 1.65 * ls * 1.06 : 0) +
+      (!ruby && cur.py && opts.showPinyin
+        ? sizes.py * 1.45 * ls * 1.06 + 4 : 0) +
+      (cur.en && (opts.showEnglish || !cur.zh) ? sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6) : 0) + 30;
     if (layout.availableHeight <= minChunk) { out.push(cur); continue; }
     if ((cur.zh?.length ?? 0) + (cur.py?.length ?? 0) + (cur.en?.length ?? 0) <= 2) {
       out.push(cur); continue;
@@ -626,6 +672,14 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
       const [a, b] = splitText(v, frac); head[f] = a; tail[f] = b;
       tail.offsets[f] = (cur.offsets?.[f] ?? 0) + a.length;
     }
+    if (cur.segments && cur.zh) {
+      const cutAt = head.zh?.length ?? 0;
+      head.segments = sliceRubySegments(cur.segments, 0, cutAt);
+      tail.segments = sliceRubySegments(
+        cur.segments, cutAt, cur.zh.length);
+      if (!head.segments.length) delete head.segments;
+      if (!tail.segments.length) delete tail.segments;
+    } else { delete head.segments; delete tail.segments; }
     // No-progress guard: head identical to parent cannot shrink further.
     if ((['zh','py','en'] as const).every(f => (head[f] ?? '') === (cur[f] ?? ''))) {
       out.push(cur); continue;

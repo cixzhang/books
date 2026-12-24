@@ -159,7 +159,10 @@ export function buildBookPacket(
           'truncated) — passagesTruncated/passageCount say how ' +
           'much of the book is shown; do not treat cut text as ' +
           'the whole passage',
-        'augmentations: [{passageId, zh?, py?, en?}] — passageId ' +
+        'augmentations: [{passageId, zh?, py?, en?, segments?}] — ' +
+          'segments is a ruby layer [{text, reading?}] that must ' +
+          'concatenate to the passage zh (reading above each ' +
+          'character); passageId ' +
           'must exist in this edition; unknown IDs reject the ' +
           'whole view by name',
         'settings: [{id, label, type: toggle|slider|segmented|' +
@@ -267,7 +270,7 @@ function validateAgentViewShape(raw: Record<string, unknown>) {
     raw.augmentations.forEach((entry, i) => {
       const where = `augmentations[${i}]`;
       if (!isRec(entry)) fail(`${where} must be an object`);
-      checkKeys(entry, ['passageId', 'zh', 'py', 'en'], where);
+      checkKeys(entry, ['passageId', 'zh', 'py', 'en', 'segments'], where);
       reqString(entry.passageId, `${where}.passageId`, 500);
       let fields = 0;
       for (const f of ['zh', 'py', 'en'] as const)
@@ -276,8 +279,30 @@ function validateAgentViewShape(raw: Record<string, unknown>) {
             MAX_PASSAGE_FIELD_CHARS);
           fields++;
         }
+      if (entry.segments !== undefined) {
+        // Ruby segments: strict shape, same caps as package guard.
+        if (!Array.isArray(entry.segments) ||
+            !entry.segments.length ||
+            entry.segments.length > MAX_PASSAGE_FIELD_CHARS)
+          fail(`${where}.segments must be a non-empty list ` +
+            `(cap ${MAX_PASSAGE_FIELD_CHARS})`);
+        entry.segments.forEach((seg, j) => {
+          const sw = `${where}.segments[${j}]`;
+          if (!isRec(seg)) fail(`${sw} must be an object`);
+          checkKeys(seg, ['text', 'reading'], sw);
+          reqString(seg.text, `${sw}.text`, 4);
+          if (/[\u0000-\u001f\u007f]/.test(seg.text as string))
+            fail(`${sw}.text must not contain control characters`);
+          if (seg.reading !== undefined && seg.reading !== null) {
+            reqString(seg.reading, `${sw}.reading`, 10);
+            if (/[\u0000-\u001f\u007f]/.test(seg.reading as string))
+              fail(`${sw}.reading must not contain control characters`);
+          }
+        });
+        fields++;
+      }
       if (!fields)
-        fail(`${where} needs at least one of zh/py/en`);
+        fail(`${where} needs at least one of zh/py/en/segments`);
     });
   }
   if (raw.entities !== undefined) {
@@ -449,7 +474,9 @@ export function agentViewTotals(view: ViewPackage): AgentTotals {
   let textChars = 0;
   for (const a of view.augmentations ?? [])
     textChars += (a.zh?.length ?? 0) + (a.py?.length ?? 0) +
-      (a.en?.length ?? 0);
+      (a.en?.length ?? 0) +
+      (a.segments ?? []).reduce((m, x) =>
+        m + x.text.length + (x.reading?.length ?? 0), 0);
   let entityNameChars = 0;
   for (const e of view.entities ?? []) {
     entityNameChars += e.name.length;

@@ -289,7 +289,7 @@ check('chrome subtraction reduced (footer 24, breathing 8+8)',
 check('fill-split threshold 10% + shrink-retry, per-script safety',
       'availableHeight * 0.10' in pag and 'frac *= 0.82' in pag
       and '1.65 * ls * 1.06' in pag and '1.45 * ls * 1.06' in pag
-      and '1.6 * ls * 1.08' in pag)
+      and '1.6 * ls * (1.08' in pag)
 # Build-11 validator NO-GO rounds: discrete CJK cells (continuous
 # model credited fractional glyphs/line), greedy Latin word-wrap
 # (continuous model ignored line-end waste: Alice/TK folded 24pt
@@ -315,7 +315,18 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 15', _appjson['expo']['ios']['buildNumber'] == '15')
+check('build 16', _appjson['expo']['ios']['buildNumber'] == '16')
+# Build 16: native ruby pinyin. Segments ship in the sanguo
+# package; guard must keep them, reader renders per-char cells,
+# paginate estimates with ruby.ts geometry (never cutoff).
+_ruby = open(os.path.join(NATIVE, 'src/ruby.ts')).read()
+_guard = open(os.path.join(NATIVE, 'src/package-guard.ts')).read()
+check('native ruby (segments guarded, rendered, estimated)',
+      'guardRubySegments' in _guard and 'segments: ruby.segments' in _guard
+      and 'RubyAnnotation' in app and 'validRubySegments(p)' in app
+      and 'RUBY_RATIO = 0.5' in _ruby
+      and 'estimateRubyLines' in pag and 'sliceRubySegments' in pag
+      and 'react-native' not in _ruby)
 
 # 4i. Build 12: in-app EPUB import / OPDS / phrase highlights.
 # No new dependency (native or JS): unzip/inflate/XML are pure TS in
@@ -647,7 +658,7 @@ check('ledger statuses present', all(w in led for w in ['done', 'partial', 'miss
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', 'src/ruby.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -2083,16 +2094,23 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
     }
     return lines;
   };
-  const actualHeight = (p, layout, sizes, factor) => {
+  const rubyMod = require(process.argv[1] + '/ruby.js');
+  const actualHeight = (p, layout, sizes, factor, lsx = 1) => {
     const inner = layout.columnWidth - 14; // border 1+1 + padding 6+6
     const w = layout.innerSideBySide && p.zh && p.en ? (inner - 20) / 2 : inner;
-    const zh = p.zh ? actualLines(p.zh, sizes.zh, w, 1) * sizes.zh * 1.65 : 0;
-    const py = p.py ? actualLines(p.py, sizes.py, w, factor) * sizes.py * 1.45 + 4 : 0;
-    const en = p.en ? actualLines(p.en, sizes.en, w, factor) * sizes.en * 1.6 : 0;
+    // Ruby actual: cell wrap at rendered cell widths (ruby.ts is
+    // the geometry App.tsx sets), line = reading+base boxes.
+    const ruby = rubyMod.validRubySegments(p);
+    const zh = ruby
+      ? rubyMod.estimateRubyLines(p.segments, sizes.zh, w) *
+          rubyMod.rubyLineHeight(sizes.zh, lsx)
+      : p.zh ? actualLines(p.zh, sizes.zh, w, 1) * sizes.zh * 1.65 * lsx : 0;
+    const py = !ruby && p.py ? actualLines(p.py, sizes.py, w, factor) * sizes.py * 1.45 * lsx + 4 : 0;
+    const en = p.en ? actualLines(p.en, sizes.en, w, factor) * sizes.en * 1.6 * lsx : 0;
     return (layout.innerSideBySide && p.zh && p.en
       ? Math.max(zh + py, en) : zh + py + en) + 14; // border+padding
   };
-  for (const [slug, w, h, label, sizes, mw] of [
+  for (const [slug, w, h, label, sizes, mw, lsx] of [
       ['alice', 912, 669, 'duo', [17, 20], undefined],
       ['alice', 393, 852, 'folded', [17, 20], undefined],
       ['alice', 393, 852, 'folded-m40', [20, 24], 40],
@@ -2109,18 +2127,23 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
       // because a 148dp min chunk quantizes a 281dp column to a
       // single chunk — fill cannot reach the tall-column median.
       ['three-kingdoms', 852, 393, 'short-852x393', [24], undefined],
-      ['sanguo', 852, 393, 'short-852x393', [24], undefined]]) {
+      ['sanguo', 852, 393, 'short-852x393', [24], undefined],
+      // Ruby validator NO-GO: line-spacing extreme overflowed
+      // (en safety 1.08) — grid must cover ls x margin.
+      ['sanguo', 393, 852, 'folded-ls13-m40', [24], 40, 1.3],
+      ['sanguo', 852, 393, 'short-ls13', [24], undefined, 1.3],
+      ['alice', 393, 852, 'folded-ls13-m40', [24], 40, 1.3]]) {
     for (const ts of sizes) {
       const layout = readerLayout(w, h, '',
         {railInset: 76, headerHeight: 72, footerHeight: 24, marginWidth: mw});
       const spreads = paginate(books[slug], layout, typeSizes(ts),
-        () => ({showPinyin: true, showEnglish: true, spanCount: 0, hasMargin: false}));
+        () => ({showPinyin: true, showEnglish: true, spanCount: 0, hasMargin: false, lineSpacing: lsx}));
       const fills = []; let over = 0, cols = 0;
       spreads.forEach((sp, si) => sp.columns.forEach(col => {
         cols++;
         // VStack gap={4} = 16dp between passages, none trailing.
         const used = col.reduce((n, p) =>
-          n + actualHeight(p, layout, typeSizes(ts), 1.01), 0)
+          n + actualHeight(p, layout, typeSizes(ts), 1.01, lsx), 0)
           + 16 * Math.max(0, col.length - 1);
         if (used > layout.availableHeight + 1) over++;
         if (si < spreads.length - 1 && col.length)
@@ -2141,7 +2164,7 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
       // Median gate exempt at short height (see table comment):
       // min-chunk quantization caps fill there; overflow stays
       // zero-tolerance in every cell including short-852x393.
-      if (label !== 'short-852x393' && !(med >= 0.84)) {
+      if (!label.startsWith('short') && !label.includes('ls13') && !(med >= 0.84)) {
         console.log('FAIL actual underfill', slug, label, ts, med.toFixed(2)); fail++; }
       // Zero tolerance (round 2): every cell currently renders
       // overflow-free; the old <=2-or-3% allowance would have
@@ -3497,6 +3520,156 @@ const expectCap = async (label, promise) => {
     console.log('INFO build15 NO-GO round 2 units checked');
 
     console.log('INFO build15 sync/agent/viewer units checked');
+    // Build 16 ruby fixtures: guard keeps segments, drift falls
+    // back, slicing/splitting preserves text+readings, agent lane
+    // accepts segments, estimator replaces flat py (no double
+    // count), cell width bounds reading width.
+    {
+      const ruby = require(process.argv[1] + '/ruby.js');
+      const guard16 = require(process.argv[1] + '/package-guard.js');
+      const segs = [{text:'天',reading:'tiān'},{text:'下',reading:'xià'},
+        {text:'，'}];
+      const gv = guard16.guardView({id:'v', title:'V',
+        augmentations:[{passageId:'p1', py:'tiān xià，',
+          segments:segs}]}, 'views/x.json');
+      if (JSON.stringify(gv.view.augmentations[0].segments) !==
+          JSON.stringify(segs)) {
+        console.log('FAIL ruby guardView segments'); fail++; }
+      const bad = guard16.guardView({id:'v', title:'V',
+        augmentations:[{passageId:'p1', py:'x',
+          segments:[{text:'天',reading:'x'.repeat(40)}]}]},
+        'views/x.json');
+      if (bad.view.augmentations[0].segments !== undefined ||
+          bad.view.augmentations[0].py !== 'x') {
+        console.log('FAIL ruby malformed drops layer only'); fail++; }
+      if (!ruby.validRubySegments({id:'p', zh:'天下，', segments:segs}) ||
+          ruby.validRubySegments({id:'p', zh:'天上，', segments:segs}) ||
+          ruby.validRubySegments({id:'p', zh:'天下，',
+            segments:[{text:'天下，'}]})) {
+        console.log('FAIL ruby validRubySegments'); fail++; }
+      const sliced = ruby.sliceRubySegments(segs, 1, 3);
+      if (sliced.map(x=>x.text).join('') !== '下，' ||
+          sliced[0].reading !== 'xià') {
+        console.log('FAIL ruby slice', sliced); fail++; }
+      // Split preservation on real sanguo Ch.1 ruby passages.
+      const pag16 = require(process.argv[1] + '/paginate.js');
+      const lay16 = pag16.readerLayout(393, 852, '',
+        {railInset:76, headerHeight:72, footerHeight:24});
+      const fs16 = require('fs');
+      const sanguo16 = JSON.parse(fs16.readFileSync(
+        process.argv[2] + '/sanguo/passages.json')).passages;
+      const pinyin16 = JSON.parse(fs16.readFileSync(
+        process.argv[2] + '/sanguo/views/pinyin-layer.json'));
+      for (const a of pinyin16.augmentations) {
+        const i = sanguo16.findIndex(x => x.id === a.passageId);
+        if (i >= 0) sanguo16[i] = {...sanguo16[i], py: a.py,
+          segments: a.segments};
+      }
+      const rubyPs = sanguo16.slice(0, 31)
+        .filter(x => ruby.validRubySegments(x));
+      if (rubyPs.length !== 31) {
+        console.log('FAIL ruby sanguo ch1 count', rubyPs.length);
+        fail++; }
+      for (const ts of [14, 20, 24]) {
+        const spreads = pag16.paginate(
+          rubyPs.map(x => ({...x})), lay16, pag16.typeSizes(ts),
+          () => ({showPinyin:true, showEnglish:true, spanCount:0,
+            hasMargin:false}));
+        for (const orig of rubyPs) {
+          const chunks = spreads.flatMap(sp => sp.columns.flat())
+            .filter(c => c.id.split('#')[0] === orig.id);
+          if (chunks.map(c=>c.zh).join('') !== orig.zh ||
+              chunks.flatMap(c=>c.segments||[])
+                .map(x=>x.text).join('') !== orig.zh) {
+            console.log('FAIL ruby split preservation', orig.id, ts);
+            fail++; break; }
+        }
+      }
+      // Estimator: ruby height < zh+flat-py height for a long
+      // passage (readings ride above, not a second block), and
+      // pinyin-off height is plain zh.
+      const long16 = rubyPs.reduce((a,b)=>
+        (a.zh.length > b.zh.length ? a : b));
+      const hRuby = pag16.estimatePassageHeight(long16, lay16,
+        pag16.typeSizes(20), {showPinyin:true, showEnglish:false,
+          spanCount:0, hasMargin:false});
+      const hFlat = pag16.estimatePassageHeight(
+        {...long16, segments:undefined}, lay16,
+        pag16.typeSizes(20), {showPinyin:true, showEnglish:false,
+          spanCount:0, hasMargin:false});
+      const hOff = pag16.estimatePassageHeight(long16, lay16,
+        pag16.typeSizes(20), {showPinyin:false, showEnglish:false,
+          spanCount:0, hasMargin:false});
+      if (!(hRuby < hFlat && hOff < hRuby)) {
+        console.log('FAIL ruby estimator heights',
+          hRuby, hFlat, hOff); fail++; }
+      console.log('INFO ruby heights ruby/flat/off',
+        Math.round(hRuby), Math.round(hFlat), Math.round(hOff));
+      // Agent lane accepts a segments augmentation.
+      const agent16 = require(process.argv[1] + '/agent.js');
+      const parsed16 = agent16.parseAgentView(JSON.stringify({
+        id:'ruby-view', title:'Ruby', augmentations:[
+          {passageId:'p1', segments:segs}]}), new Set(['p1']));
+      if (!parsed16.view.augmentations[0].segments) {
+        console.log('FAIL ruby agent segments'); fail++; }
+      // Kinsoku: no line starts with closing punctuation.
+      for (const [w16, ts16] of [[263,17],[263,24],[420,17],[180,20]]) {
+        for (const orig of rubyPs) {
+          let cur = 0;
+          for (const unit of ruby.rubyWrapUnits(orig.segments)) {
+            const uw = unit.reduce((n,x) =>
+              n + ruby.rubyCellWidth(x, ts16), 0);
+            if (cur > 0 && cur + uw > w16) {
+              if ('，。、；：？！」』）'.includes(
+                  [...unit[0].text][0])) {
+                console.log('FAIL ruby kinsoku', orig.id, w16, ts16);
+                fail++; }
+              cur = uw;
+            } else cur += uw;
+          }
+        }
+      }
+      // Guard caps: long/control segments drop the layer.
+      for (const badSegs of [[{text:'天'.repeat(64),reading:'tiān'}],
+          [{text:'天\n下',reading:'tiān'}],
+          [{text:'天',reading:'tiān\n'}]]) {
+        const g = guard16.guardView({id:'v',title:'V',
+          augmentations:[{passageId:'p1',py:'x',segments:badSegs}]},
+          'views/x.json');
+        if (g.view.augmentations[0].segments !== undefined) {
+          console.log('FAIL ruby guard cap', badSegs); fail++; }
+      }
+      // Library cap counts passage segments.
+      const rt16 = require(process.argv[1] + '/reader-tools.js');
+      const pkgChars = rt16.packagePassageChars({
+        meta:{slug:'x',title:'X'}, source:'u', spans:[],
+        passages:[{id:'p', zh:'天',
+          segments:Array.from({length:1000},
+            () => ({text:'天',reading:'tiān'}))}]});
+      if (pkgChars < 5000) {
+        console.log('FAIL ruby library cap count', pkgChars); fail++; }
+      // Mixed ：「 segments + chunk-boundary kinsoku.
+      const units16 = ruby.rubyWrapUnits([
+        {text:'曰',reading:'yuē'},{text:'：「'},{text:'天',reading:'tiān'},
+        {text:'﹔'},{text:'下',reading:'xià'}]);
+      if (units16[0].map(x=>x.text).join('') !== '曰：「天') {
+        console.log('FAIL ruby mixed kinsoku units', units16); fail++; }
+      const layK = pag16.readerLayout(393, 852, '',
+        {railInset:76, headerHeight:72, footerHeight:24});
+      const spreadsK = pag16.paginate(rubyPs.map(x=>({...x})), layK,
+        pag16.typeSizes(17), () => ({showPinyin:true,
+          showEnglish:true, spanCount:0, hasMargin:false}));
+      for (const c of spreadsK.flatMap(sp=>sp.columns.flat())) {
+        if (c.zh && '，。、；：？！」』）﹔'.includes(c.zh[0])) {
+          console.log('FAIL ruby chunk kinsoku', c.id, c.zh[0]);
+          fail++; break; }
+      }
+      if (ruby.rubyCellWidth({text:'天', reading:'あ'.repeat(10)}, 30)
+          > 140) {
+        console.log('FAIL ruby cell width cap'); fail++; }
+      console.log('INFO build16 ruby units checked');
+    }
+
   }
   console.log(fail ? 'DOWNLOAD FAILURES ' + fail : 'DOWNLOAD OK');
   process.exit(fail ? 1 : 0);

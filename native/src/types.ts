@@ -30,8 +30,17 @@ export interface BookMeta {
   viewer?: {entry?: string; sdkVersion?: string; fallback?: string};
   note?: string; // package/importer note (description, coverage labels)
 }
+/** Per-character ruby segment (web RubyText model, gifted by
+ * Jurmarcus Allen via Konata): base text + optional reading
+ * rendered above it (pinyin / zhuyin / furigana). Segments must
+ * concatenate to the passage zh or native falls back to flat py. */
+export interface RubySegment { text: string; reading?: string | null; }
 export interface Passage {
   id: string; zh?: string; py?: string; en?: string;
+  /** Ruby layer over zh (build 16 native rendering). Travels in
+   * the book package (passages or view augmentations), never
+   * hardcoded; flat py kept for search/fallback. */
+  segments?: RubySegment[];
   /** Illustration (build 14): data URI (EPUB import, capped) or
    * http(s) URL (package). Alt/caption text rides zh/en. */
   image?: string;
