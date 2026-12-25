@@ -62,9 +62,17 @@ def read_bmp(path):
     w, h = struct.unpack_from("<ii", data, 18)
     planes, bpp = struct.unpack_from("<HH", data, 26)
     compression = struct.unpack_from("<I", data, 30)[0]
-    if planes != 1 or bpp not in (24, 32) or compression != 0:
+    # sips writes 32-bit BMP as BI_BITFIELDS (compression=3)
+    # with channel masks right after the 40-byte header
+    # (run 51714637357); accept it and extract via the masks.
+    if planes != 1 or bpp not in (24, 32) or \
+            compression not in (0, 3) or \
+            (compression == 3 and bpp != 32):
         fail(f"{path}: unsupported BMP planes={planes} bpp={bpp} "
              f"compression={compression}")
+    masks = None
+    if compression == 3:
+        masks = struct.unpack_from("<III", data, 54)
     height = abs(h)
     row = ((bpp * w + 31) // 32) * 4
     need = offset + row * height
@@ -78,8 +86,19 @@ def read_bmp(path):
         # BMP rows are bottom-up unless height is negative.
         src_y = y if h < 0 else height - 1 - y
         at = offset + src_y * row + x * step
-        b, g, r = data[at], data[at + 1], data[at + 2]
-        samples.append((r, g, b))
+        if masks:
+            px = struct.unpack_from("<I", data, at)[0]
+            rgb = []
+            for mask in masks:
+                shift = (mask & -mask).bit_length() - 1
+                bits = bin(mask).count("1")
+                v = (px & mask) >> shift
+                rgb.append(v * 255 // ((1 << bits) - 1)
+                           if bits else 0)
+            samples.append(tuple(rgb))
+        else:
+            b, g, r = data[at], data[at + 1], data[at + 2]
+            samples.append((r, g, b))
     return w, height, samples
 
 
@@ -134,6 +153,21 @@ def main():
             check_png(os.path.join(shots, name + ".png"))
         lw, lh, library = read_bmp(os.path.join(
             shots, f"iPhone-Duo-display{display}.bmp"))
+        # Folded Duo: the secondary display (3) is powered
+        # off and screenshots solid black in every phase
+        # (run 51714637357) — it carries no evidence either
+        # way, so a blank library shot there skips that
+        # display's diffs; display 1 carries the gate. If
+        # the library shot is ever non-blank (unfolded),
+        # the full checks below apply to it too.
+        lib_colors = Counter(library)
+        if display == 3 and len(lib_colors) == 1 and \
+                sum(next(iter(lib_colors))) < 48:
+            print(f"display{display}: library shot blank "
+                  f"({len(lib_colors)} sampled colors, "
+                  f"{lw}x{lh}) — powered-off display, "
+                  f"diffs skipped")
+            continue
         rw, rh, reader = read_bmp(os.path.join(
             shots, f"sanguo-reader-display{display}.bmp"))
         ow, oh, reopen = read_bmp(os.path.join(
