@@ -68,6 +68,30 @@ running() {
 
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b
+# Pre-approve the books:// scheme for CoreSimulatorBridge,
+# the same schemeapproval plist Expo CLI writes before
+# openurl. Without it iOS 27 shows an "Open in Threadbound
+# Books?" system prompt that simctl cannot tap, and the seed
+# link never reaches the app (runs 51700356709/51707109102:
+# prompt screenshot, zero fetches). Must land before the
+# first openurl; approving does not dismiss a shown prompt.
+python3 - "$UDID" "$BUNDLE" <<'PY'
+import os, plistlib, sys
+udid, bundle = sys.argv[1], sys.argv[2]
+path = os.path.expanduser(
+    f"~/Library/Developer/CoreSimulator/Devices/{udid}"
+    "/data/Library/Preferences/"
+    "com.apple.launchservices.schemeapproval.plist")
+data = {}
+if os.path.exists(path):
+    with open(path, "rb") as f:
+        data = plistlib.load(f)
+data["com.apple.CoreSimulator.CoreSimulatorBridge-->books"] = bundle
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path, "wb") as f:
+    plistlib.dump(data, f)
+print("schemeapproval:", path, data)
+PY
 # Fresh install: the loopback deep-link exemption covers a
 # new slug only; an overwrite would (correctly) stop at the
 # consent sheet and the reopen phase below would fail.
