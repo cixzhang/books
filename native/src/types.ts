@@ -18,6 +18,15 @@ export interface BookMeta {
   slug: string; title: string; subtitle?: string; author?: string;
   kind: string; enhanced?: boolean; languagePair?: string[];
   theme?: string; demoText?: string; version?: number;
+  /** sha256 over canonical meta (this field excluded) +
+   * passages.json + views (scripts/package-hash.py, recomputed
+   * on download in fetchPackage).
+   * The update probe repairs an installed copy whose hash differs
+   * even at equal version — build 16 shipped ruby segments into
+   * sanguo without a version bump, so devices holding the old
+   * same-version package never re-downloaded and ruby never
+   * appeared. Publishers bump version AND refresh this hash. */
+  contentHash?: string;
   /** Declared chapters in reading order; `passages` is the chapter's
    * passage count (starts are cumulative). `note` labels layer
    * coverage that applies to this chapter only (e.g. sanguo Ch. 1
@@ -70,6 +79,18 @@ export interface BookPackage {
    * re-downloading the whole book. Absent = folder package. */
   sourceKind?: 'package' | 'epub';
   coverUrl?: string;
+  /** Transient: final URL the package meta/EPUB landed on
+   * after redirects (download layer). Deep-link consent names
+   * this host when a loopback link redirected within
+   * loopback. Stripped before persistence (saveInstalled);
+   * never loaded back. */
+  finalUrl?: string;
+  /** Unique token minted on every install/replace of this slug
+   * (build 17 NO-GO): the update merge guard compares it, so a
+   * probe started before a remove+reinstall of the same
+   * version/hash/source cannot overwrite the fresh copy.
+   * Absent on copies installed before the token existed. */
+  installGeneration?: string;
   /** Guarded views/viewer.json (build 15); absent when the package
    * declares none or it failed validation (standard-frame fallback). */
   viewer?: ViewerPackage;

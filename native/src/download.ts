@@ -40,16 +40,77 @@ export const DOWNLOAD_TIMEOUT_MS = 30000;
 export const LARGE_DOWNLOAD_TIMEOUT_MS = 120000;
 export interface DownloadOpts {
   timeoutMs?: number;
+  /** Build 17: append a cache-busting query so a CDN/browser
+   * cache cannot serve a stale meta.json/passages/views after a
+   * package content change (the ruby segments sat behind the
+   * same URLs devices had already fetched). Package JSON only;
+   * large binaries keep their cacheable URLs. */
+  cacheBust?: boolean;
   /** Caller cancellation (NO-GO round 7): superseded catalog/
    * browse generations abort their fetches instead of only
    * discarding results, so rapid add/remove/browse cannot spawn
    * unbounded overlapping downloads. */
   signal?: AbortSignal;
+  /** Redirect final-URL policy (re-validation NO-GO): called
+   * with the URL the download actually landed on after
+   * redirects (XHR responseURL / fetch Response.url) and the
+   * requested URL; return a refusal message to reject, null
+   * to accept. Deep-link installs pass a policy so a loopback
+   * link cannot redirect to a remote host past the consent
+   * exemption, and a consented host cannot redirect the
+   * package to a different host than the sheet named. When a
+   * policy is present and the runtime surfaces no final URL,
+   * the download is refused — never silently assumed to have
+   * stayed put. */
+  finalUrlCheck?: (finalUrl: string,
+    requestedUrl: string) => string | null;
 }
-export class DownloadAborted extends Error {
-  constructor(label: string) {
-    super(`${label}: download cancelled`); this.name = 'DownloadAborted';
+/** Typed download failure: the update probe classifies by
+ * kind/status (transient network/timeout/5xx retry next
+ * launch; deterministic content errors record an attempt and
+ * stop the re-download loop), not by message regex alone. */
+export type DownloadErrorKind =
+  'cap' | 'timeout' | 'network' | 'invalid-json' | 'redirect' |
+  'http' | 'aborted';
+export class DownloadError extends Error {
+  kind: DownloadErrorKind;
+  status?: number;
+  finalUrl?: string;
+  constructor(message: string, kind: DownloadErrorKind,
+      opts?: {status?: number; finalUrl?: string}) {
+    super(message);
+    this.name = 'DownloadError';
+    this.kind = kind;
+    if (opts?.status !== undefined) this.status = opts.status;
+    if (opts?.finalUrl !== undefined) this.finalUrl = opts.finalUrl;
   }
+}
+export class DownloadAborted extends DownloadError {
+  constructor(label: string) {
+    super(`${label}: download cancelled`, 'aborted');
+    this.name = 'DownloadAborted';
+  }
+}
+/** HTTP status failure as a typed error (5xx = transient for
+ * the update probe, 4xx = deterministic). */
+export function httpDownloadError(
+  label: string, status: number, finalUrl?: string,
+): DownloadError {
+  return new DownloadError(`${label}: HTTP ${status}`, 'http',
+    {status, finalUrl});
+}
+function redirectRefusal(
+  check: DownloadOpts['finalUrlCheck'], label: string,
+  finalUrl: string | undefined, requestedUrl: string,
+): DownloadError | null {
+  if (!check) return null;
+  if (!finalUrl)
+    return new DownloadError(
+      `${label}: final URL unavailable after redirects — ` +
+      'refused', 'redirect');
+  const refusal = check(finalUrl, requestedUrl);
+  return refusal
+    ? new DownloadError(refusal, 'redirect', {finalUrl}) : null;
 }
 // Global download semaphore: nested bounds (4 catalogs x 8 meta
 // resolutions = 32 in flight) do not compose; this caps actual
@@ -101,22 +162,27 @@ function timeoutFor(maxBytes: number, opts?: DownloadOpts): number {
     ? LARGE_DOWNLOAD_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS;
 }
 function timeoutError(label: string, timeoutMs: number): Error {
-  return new Error(
+  return new DownloadError(
     `${label}: download timed out after ` +
     (timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s`
-      : `${timeoutMs}ms`));
+      : `${timeoutMs}ms`), 'timeout');
 }
 
 export interface CappedDownload {
   status: number;
   ok: boolean;
   bytes: Uint8Array;
+  /** URL after redirects (XHR responseURL / Response.url);
+   * the requested URL when the runtime surfaces none and no
+   * finalUrlCheck policy required it. */
+  finalUrl: string;
 }
 
 function capError(label: string, maxBytes: number): Error {
   const mb = maxBytes / 1048576;
-  return new Error(
-    `${label}: download larger than ${mb >= 1 ? `${mb} MB` : `${maxBytes} bytes`} cap`);
+  return new DownloadError(
+    `${label}: download larger than ${mb >= 1 ? `${mb} MB` : `${maxBytes} bytes`} cap`,
+    'cap');
 }
 
 interface XhrLike {
@@ -128,6 +194,9 @@ interface XhrLike {
   status: number;
   readyState: number;
   response: unknown;
+  /** Final URL after redirects (RN sets it from the native
+   * response; absent until headers arrive). */
+  responseURL?: string;
   onprogress: ((e: {loaded: number; total: number}) => void) | null;
   onreadystatechange: (() => void) | null;
   onload: (() => void) | null;
@@ -140,6 +209,7 @@ interface XhrLike {
 function fetchViaXhr(
   url: string, maxBytes: number, label: string, timeoutMs: number,
   signal?: AbortSignal,
+  finalUrlCheck?: DownloadOpts['finalUrlCheck'],
 ): Promise<CappedDownload> {
   const XHR = (globalThis as {XMLHttpRequest?: new () => XhrLike})
     .XMLHttpRequest!;
@@ -161,6 +231,15 @@ function fetchViaXhr(
     xhr.responseType = 'arraybuffer';
     xhr.onprogress = e => {
       if (e.loaded > maxBytes || e.total > maxBytes) abortOverCap();
+      // Redirect policy as soon as the final URL is known
+      // (headers received), not only after the body lands.
+      const refusal = xhr.responseURL
+        ? redirectRefusal(finalUrlCheck, label,
+            xhr.responseURL, url) : null;
+      if (refusal) {
+        fail(refusal);
+        try { xhr.abort(); } catch { /* already done */ }
+      }
     };
     xhr.onreadystatechange = () => {
       // HEADERS_RECEIVED: a declared length past the cap aborts
@@ -173,12 +252,16 @@ function fetchViaXhr(
     };
     xhr.onload = () => {
       if (settled) return;
+      const refusal = redirectRefusal(finalUrlCheck, label,
+        xhr.responseURL || undefined, url);
+      if (refusal) { fail(refusal); return; }
       const bytes = xhr.response instanceof ArrayBuffer
         ? new Uint8Array(xhr.response) : new Uint8Array(0);
       if (bytes.length > maxBytes) { fail(capError(label, maxBytes)); return; }
       settled = true; clearTimeout(timer);
       resolve({status: xhr.status,
-        ok: xhr.status >= 200 && xhr.status < 300, bytes});
+        ok: xhr.status >= 200 && xhr.status < 300, bytes,
+        finalUrl: xhr.responseURL || url});
     };
     const onSignalAbort = () => {
       fail(new DownloadAborted(label));
@@ -188,7 +271,8 @@ function fetchViaXhr(
       if (signal.aborted) { onSignalAbort(); return; }
       signal.addEventListener('abort', onSignalAbort, {once: true});
     }
-    xhr.onerror = () => fail(new Error(`${label}: network error`));
+    xhr.onerror = () => fail(new DownloadError(
+      `${label}: network error`, 'network'));
     xhr.onabort = () => fail(capError(label, maxBytes));
     xhr.ontimeout = () => fail(timeoutError(label, timeoutMs));
     try { xhr.timeout = timeoutMs; } catch { /* manual timer above */ }
@@ -199,6 +283,8 @@ function fetchViaXhr(
 interface FetchResponseLike {
   status: number;
   ok: boolean;
+  /** Final URL after redirects (Response.url). */
+  url?: string;
   headers?: {get(name: string): string | null};
   body?: {
     getReader?: () => {
@@ -213,6 +299,7 @@ interface FetchResponseLike {
 async function fetchViaFetch(
   url: string, maxBytes: number, label: string, timeoutMs: number,
   signal?: AbortSignal,
+  finalUrlCheck?: DownloadOpts['finalUrlCheck'],
 ): Promise<CappedDownload> {
   // Deadline race + AbortController: the signal stops a real
   // fetch/body, the race bounds even a body read that ignores it.
@@ -248,6 +335,14 @@ async function fetchViaFetch(
       controller ? {signal: controller.signal} : undefined) as
       unknown as Promise<FetchResponseLike>;
     const res = await bounded(fetchWork);
+    // Redirect policy before the body streams in.
+    const refusal = redirectRefusal(finalUrlCheck, label,
+      res.url || undefined, url);
+    if (refusal) {
+      await cancelBounded(() => res.body?.cancel?.() ?? Promise.resolve());
+      throw refusal;
+    }
+    const finalUrl = res.url || url;
     const declared = Number(res.headers?.get('content-length'));
     if (Number.isFinite(declared) && declared > maxBytes) {
       await cancelBounded(() => res.body?.cancel?.() ?? Promise.resolve());
@@ -277,19 +372,33 @@ async function fetchViaFetch(
       const bytes = new Uint8Array(total);
       let at = 0;
       for (const c of chunks) { bytes.set(c, at); at += c.length; }
-      return {status: res.status, ok: res.ok, bytes};
+      return {status: res.status, ok: res.ok, bytes, finalUrl};
     }
     const bytes = new Uint8Array(await bounded(res.arrayBuffer()));
     if (bytes.length > maxBytes) throw capError(label, maxBytes);
-    return {status: res.status, ok: res.ok, bytes};
+    return {status: res.status, ok: res.ok, bytes, finalUrl};
   } catch (e) {
     if (signal?.aborted && !(e instanceof DownloadAborted))
       throw new DownloadAborted(label);
-    throw e;
+    if (e instanceof DownloadError) throw e;
+    // fetch()/reader/arrayBuffer rejection: a network failure
+    // (transient for the update probe), message preserved.
+    throw new DownloadError(
+      e instanceof Error && e.message
+        ? e.message : `${label}: network error`, 'network');
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     signal?.removeEventListener('abort', onSignalAbort);
   }
+}
+
+/** Cache-busting URL (build 17): tb=<now> merged into any
+ * existing query, fragment preserved. Pure, fixture-checked. */
+export function cacheBustUrl(url: string, now: number): string {
+  const hashAt = url.indexOf('#');
+  const base = hashAt >= 0 ? url.slice(0, hashAt) : url;
+  const frag = hashAt >= 0 ? url.slice(hashAt) : '';
+  return `${base}${base.includes('?') ? '&' : '?'}tb=${now}${frag}`;
 }
 
 /** GET `url` with a hard byte cap, aborting mid-download past it.
@@ -300,6 +409,7 @@ export async function fetchCapped(
   url: string, maxBytes: number, label: string, opts?: DownloadOpts,
 ): Promise<CappedDownload> {
   const timeoutMs = timeoutFor(maxBytes, opts);
+  if (opts?.cacheBust) url = cacheBustUrl(url, Date.now());
   const startedAt = Date.now();
   await acquireDownload(opts?.signal, timeoutMs, label);
   // Total deadline includes queue wait (NO-GO round 9).
@@ -310,9 +420,9 @@ export async function fetchCapped(
       .XMLHttpRequest === 'function';
     if (hasXhr && /^https?:\/\//i.test(url))
       return await fetchViaXhr(url, maxBytes, label, remainingMs,
-        opts?.signal);
+        opts?.signal, opts?.finalUrlCheck);
     return await fetchViaFetch(url, maxBytes, label, remainingMs,
-      opts?.signal);
+      opts?.signal, opts?.finalUrlCheck);
   } finally { releaseDownload(); }
 }
 
@@ -333,6 +443,9 @@ export async function fetchCappedJson<T>(
   if (!dl.ok) return {...dl, json: undefined as T};
   let json: T;
   try { json = JSON.parse(dl.text) as T; }
-  catch { throw new Error(`${label}: invalid JSON`); }
+  catch {
+    throw new DownloadError(`${label}: invalid JSON`,
+      'invalid-json', {finalUrl: dl.finalUrl});
+  }
   return {...dl, json};
 }

@@ -7,9 +7,13 @@ concurrency:
 on:
   push:
     branches: [main]
-    paths: ["native/**", ".github/workflows/native-ios.yml"]
+    # Every package the hash/seed gates read (alice and
+    # picture-book included) and the gate scripts themselves:
+    # a package-only or script-only change must not skip CI
+    # (re-validation NO-GO).
+    paths: ["native/**", "sanguo/**", "three-kingdoms/**", "alice/**", "picture-book/**", "scripts/**", ".github/workflows/native-ios.yml"]
   pull_request:
-    paths: ["native/**", ".github/workflows/native-ios.yml"]
+    paths: ["native/**", "sanguo/**", "three-kingdoms/**", "alice/**", "picture-book/**", "scripts/**", ".github/workflows/native-ios.yml"]
   workflow_dispatch:
     inputs:
       testflight:
@@ -79,7 +83,12 @@ jobs:
           mkdir -p sim-shots
           for KIND in "iPhone Duo" iPad; do
             UDID=$(xcrun simctl list devices available | grep -F "$KIND" | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}' | tail -1)
-            if [ -z "$UDID" ]; then echo "No $KIND simulator available"; continue; fi
+            if [ -z "$UDID" ]; then
+              if [ "$KIND" = "iPhone Duo" ]; then
+                echo "::error::No iPhone Duo simulator available"; exit 1
+              fi
+              echo "No $KIND simulator available"; continue
+            fi
             NAME=$(echo "$KIND" | tr ' ' '-')
             echo "$KIND simulator $UDID"
             xcrun simctl boot "$UDID" || true
@@ -88,18 +97,45 @@ jobs:
             xcrun simctl launch "$UDID" com.cixzhang.books
             sleep 8
             xcrun simctl spawn "$UDID" launchctl list | grep -q com.cixzhang.books || { echo "::error::app not running after launch (crash?)"; exit 1; }
-            xcrun simctl io "$UDID" screenshot "sim-shots/$NAME.png" || true
-            for D in 1 3; do
-              xcrun simctl io "$UDID" screenshot --display=$D "sim-shots/$NAME-display$D.png" || true
-            done
+            if [ "$KIND" = "iPhone Duo" ]; then
+              # Duo shots are gated evidence (build 17 NO-GO):
+              # a failed screenshot fails the job, never `|| true`.
+              for D in 1 3; do
+                xcrun simctl io "$UDID" screenshot --display=$D "sim-shots/$NAME-display$D.png"
+                test -s "sim-shots/$NAME-display$D.png"
+              done
+            else
+              xcrun simctl io "$UDID" screenshot "sim-shots/$NAME.png" || true
+              for D in 1 3; do
+                xcrun simctl io "$UDID" screenshot --display=$D "sim-shots/$NAME-display$D.png" || true
+              done
+            fi
             xcrun simctl shutdown "$UDID" || true
           done
           ls -la sim-shots
+      # Seeded reader screenshots (build 17): empty-library
+      # shots cannot evidence ruby/pagination, and a consent
+      # sheet differs from the library just as a reader does.
+      # scripts/ci-seeded-reader.sh seeds the real sanguo
+      # package over loopback, screenshots the reader, then
+      # terminates/relaunches and screenshots books://open/
+      # sanguo; check-sim-shots.py requires the reopen shots
+      # to match the seeded reader and differ from the empty
+      # library. The TestFlight job runs the same script
+      # before archiving. Simulator evidence only, never a
+      # device verdict (AGENTS #9/#23).
+      - name: Simulator seeded sanguo reader screenshots
+        run: |
+          APP=$(find build/dd -name '*.app' -path '*iphonesimulator*' | head -1)
+          bash ../scripts/ci-seeded-reader.sh "$APP"
+      # Evidence even when the gate fails (the gate script
+      # itself fails the job on missing shots).
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: simulator-screenshots
           path: native/sim-shots/*.png
-          if-no-files-found: error
+          if-no-files-found: ignore
 
   testflight:
     name: TestFlight upload
@@ -144,6 +180,34 @@ jobs:
           echo "WS=$WS" >> "$GITHUB_ENV"
           echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
           echo "Workspace $WS scheme $SCHEME"
+      # Seeded reader gate before archive/upload (re-validation
+      # NO-GO): the TestFlight job used to ship without ever
+      # running the simulator seed, so a consent-sheet-stuck
+      # or reader-broken build could upload on the strength of
+      # a PR job that may not have run for this commit. Build
+      # the simulator app and run the same script as the
+      # push/PR job; a gate failure stops the upload.
+      - name: Build (unsigned, simulator, for seeded gate)
+        run: |
+          xcodebuild \
+            -workspace "$WS" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath build/dd-sim \
+            build
+      - name: Simulator seeded sanguo reader gate
+        run: |
+          APP=$(find build/dd-sim -name '*.app' -path '*iphonesimulator*' | head -1)
+          bash ../scripts/ci-seeded-reader.sh "$APP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: testflight-simulator-screenshots
+          path: native/sim-shots/*.png
+          if-no-files-found: ignore
       - name: Write ASC API key
         env:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}

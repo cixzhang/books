@@ -7,7 +7,8 @@
 // be mistaken for content); references are line refs, not page numbers.
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
-  AppState, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet,
+  AppState, FlatList, Image, Linking, Modal, Pressable, ScrollView,
+  StyleSheet,
   Text as RNText, View, useWindowDimensions,
 } from 'react-native';
 import type {GestureResponderEvent, ScrollViewInstance} from 'react-native';
@@ -23,6 +24,7 @@ import {
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
   checkUpdate, exportSyncBundle, fetchCatalog, fetchCatalogs,
+  fetchPackageMeta, forceUpdatePackage, recordUpdateAttempt,
   fetchPackage, getJSON, importEpubBytes, importSyncBundle, key,
   loadCatalogUrls,
   loadCollections, loadDailyReading, loadInstalled,
@@ -35,12 +37,16 @@ import {
   EMPTY_STATS, MAX_CATALOGS, MAX_NOTE_CHARS, MAX_QUERY_CHARS,
   MAX_SELECT_TOKENS, MAX_USER_MARKS, addRangeHighlight,
   applyPackageUpdates, buildDictionary, buildSearchIndex, buildSegments,
+  deepLinkFinalUrlCheck, deepLinkNeedsConsent,
+  installRelation, isLoopbackUrl,
+  isPackageUrl, parseDeepLink,
   buildSpeechQueue, catalogLabel, createSerialQueue,
   entityPassageCounts, findOccurrences, formatMinutes, formatSeconds,
   guardNotes, guardProgress, guardRangeHighlights, guardSettingsValues,
   guardStats, guardStringList, guardThemeChoice, indexMarks,
   indexPassagesById, indexSpansByPassage, libraryWithinCaps,
-  lookupDictionaryWithTotal, mapWithConcurrency, marksInText, mergeStats,
+  lookupDictionaryWithTotal, mapWithConcurrency, marksInText,
+  mergeAugmentations, mergeStats,
   normalizeCatalogUrl, rangeFromTokens, rangeInChunk,
   readingMinutesBetween, readingMinutesPrefix, removePackage,
   searchIndex, tokenizeForSelection, upsertPackage,
@@ -223,12 +229,15 @@ function CatalogRow({entry, onInstall, onBrowse}: {
     </HStack>);
 }
 
-function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemove, notice}: {
+function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemove, onUpdate, notice}: {
   books: BookPackage[]; onOpen: (b: BookPackage) => void;
   onInstall: (url: string, kind?: CatalogEntry['kind']) => void;
   onInstallPackage: (pkg: BookPackage) => void;
   onRefresh: () => void;
-  onRemove: (slug: string) => void; notice: string;
+  onRemove: (slug: string) => void;
+  /** Manual package re-download (build 17 repair). */
+  onUpdate: (b: BookPackage) => Promise<void>;
+  notice: string;
 }) {
   const {tokens} = useAstryx();
   const [dims, setDims] = useState({width: 0, height: 0});
@@ -236,6 +245,8 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
   const [detail, setDetail] = useState<BookPackage | null>(null);
+  const [updatingSlug, setUpdatingSlug] = useState('');
+  const [detailNotice, setDetailNotice] = useState('');
   const [perm, requestPerm] = useCameraPermissions();
   const [progress, setProgress] =
     useState<Record<string, number>>(Object.create(null));
@@ -618,9 +629,32 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
                 setNewCollection('');
               }} />
           </HStack>
+          {!!detailNotice && <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>{detailNotice}</Text>}
           <HStack gap={2}>
             <Button label="Open" variant="primary"
               onPress={() => { const b = detail; setDetail(null); openBook(b); }} />
+            {detail.sourceKind !== 'epub' &&
+              detail.source.startsWith('http') && (
+              <View style={{width: 112, flexShrink: 0}}>
+                <Button
+                  label={updatingSlug === detail.meta.slug
+                    ? 'Updating…' : 'Update'}
+                  variant="secondary" icon="refresh"
+                  isDisabled={updatingSlug === detail.meta.slug}
+                  onPress={() => {
+                    const b = detail;
+                    setUpdatingSlug(b.meta.slug);
+                    setDetailNotice('');
+                    void onUpdate(b).then(() => {
+                      setDetailNotice(
+                        'Updated from source. Reopen the book to ' +
+                        'see the refreshed package.');
+                    }).catch((e: Error) =>
+                      setDetailNotice(`Update failed: ${e.message}`))
+                      .finally(() => setUpdatingSlug(''));
+                  }} />
+              </View>)}
             <View style={{flex: 1}} />
             <Button label="Remove" variant="destructive" icon="trash"
               onPress={() => { onRemove(detail.meta.slug); setDetail(null); }} />
@@ -1315,20 +1349,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     }
     return marksInText(idx, text);
   };
-  const aug = useMemo(() => {
-    const out: Record<string, Partial<(typeof book.passages)[number]>> =
-      Object.create(null);
-    // Book views first, agent views last: user-built overrides
-    // book-provided on the same passage field (SPEC precedence).
-    allViews.forEach(v => (v.augmentations ?? []).forEach(a => {
-      const {passageId, ...fields} = a;
-      out[passageId] = {...(out[passageId] ?? {}), ...fields};
-    }));
-    return out;
-  }, [allViews]);
+  // Book views first, agent views last: user-built overrides
+  // book-provided on the same passage field (SPEC precedence).
+  // Field-by-field with the zh-replacement rule (reader-tools
+  // mergeAugmentations, build 17): an english-only layer never
+  // disturbs pinyin segments; a zh override drops stale py/ruby.
   const merged = useMemo(
-    () => book.passages.map(p => ({...p, ...(aug[p.id] ?? {})})),
-    [book, aug]);
+    () => mergeAugmentations(book.passages, allViews),
+    [book, allViews]);
   const indexById = useMemo(() => indexPassagesById(merged), [merged]);
   const passageAt = useCallback(
     (ref: string) => merged[indexById.get(ref) ?? -1],
@@ -2845,8 +2873,23 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   );
 }
 
+/** A deep-link install awaiting the reader's consent (sheet
+ * shows host/slug/version + overwrite/downgrade relation). */
+interface PendingDeepLink {
+  target: string; openAfter: boolean; host: string;
+  slug: string; title: string; version: number;
+  contentHash?: string;
+  /** Downloaded package, when consent follows the download
+   * (EPUB target, loopback overwrite, re-prompt); absent when
+   * consent precedes it (folder package identified by meta). */
+  pkg?: BookPackage;
+  existingVersion?: number;
+  existingGeneration?: string;
+}
+
 function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const {tokens} = useAstryx();
+  const shellDims = useWindowDimensions();
   const [installed, setInstalled] = useState<BookPackage[]>([]);
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -2860,6 +2903,13 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   // (applyPackageUpdates) instead of replacing the whole list,
   // so it cannot resurrect a removed book or drop a fresh one.
   const installedRef = useRef<BookPackage[]>([]);
+  // Deep links queue until the stored library has loaded, so
+  // their overwrite check runs against the real library.
+  const libraryLoadedRef = useRef(false);
+  const queuedLinksRef = useRef<
+    {target: string; open: boolean}[]>([]);
+  const deepLinkDrainRef = useRef<
+    ((target: string, open: boolean) => void) | null>(null);
   const mutationQueue = useRef(createSerialQueue());
   const mutateLibrary = useCallback((
     fn: (list: BookPackage[]) => BookPackage[],
@@ -2887,16 +2937,26 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       (u): u is PackageUpdate => u !== null);
     if (!updates.length) return;
     let applied = 0;
+    let appliedSlugs: string[] = [];
     try {
       await mutateLibrary(current => {
         const merged = applyPackageUpdates(current, updates);
         applied = merged.applied;
+        appliedSlugs = merged.appliedSlugs;
         return merged.list;
       });
     } catch (e) {
+      // Downloaded but not landed (caps/save): remember the
+      // attempt so the same promise is not re-downloaded on
+      // every launch; manual Update remains the retry.
+      for (const u of updates)
+        if (u.attempt) void recordUpdateAttempt(u.attempt);
       setNotice(`Update failed: ${e instanceof Error ? e.message : e}`);
       return;
     }
+    for (const u of updates)
+      if (u.attempt && !appliedSlugs.includes(u.pkg.meta.slug))
+        void recordUpdateAttempt(u.attempt);
     if (applied) setNotice('Books updated from their sources.');
   }, [mutateLibrary]);
   useEffect(() => {
@@ -2907,15 +2967,26 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
           ? [...list.filter(b => !installedNow.some(
               x => x.meta.slug === b.meta.slug)), ...installedNow]
           : list);
+      libraryLoadedRef.current = true;
+      const queued = queuedLinksRef.current.splice(0);
+      for (const link of queued)
+        deepLinkDrainRef.current?.(link.target, link.open);
       void refresh(current);
-    }).catch(e => setNotice(
-      `Library load failed: ${e instanceof Error ? e.message : e}`));
+    }).catch(e => {
+      // Library state unknown: queued deep-link installs are
+      // refused rather than risk a blind overwrite.
+      libraryLoadedRef.current = true;
+      queuedLinksRef.current.splice(0);
+      setNotice(
+        `Library load failed: ${e instanceof Error ? e.message : e}`);
+    });
   }, [mutateLibrary, refresh]);
   // Install dedupe/tombstones/notice generation (NO-GO round 7):
   // double-tap or repeated QR callbacks duplicated downloads;
   // removing a book mid-reinstall resurrected it on completion;
   // a slower older install overwrote a newer notice.
-  const installsInFlight = useRef<Map<string, Promise<void>>>(new Map());
+  const installsInFlight = useRef<Map<string,
+    Promise<BookPackage | undefined>>>(new Map());
   const removedAt = useRef<Map<string, number>>(new Map());
   const noticeGen = useRef(0);
   const installPackage = async (
@@ -2926,16 +2997,34 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       if ((removedAt.current.get(pkg.meta.slug) ?? 0) > startedAt) {
         if (noticeGen.current === gen)
           setNotice(`Install cancelled: ${pkg.meta.title} was removed.`);
-        return;
+        return false;
       }
       await mutateLibrary(list => upsertPackage(list, pkg));
       if (noticeGen.current === gen)
         setNotice(`Installed ${pkg.meta.title}.`);
+      return true;
     } catch (e) {
       if (noticeGen.current === gen)
         setNotice(`Install failed: ${e instanceof Error ? e.message : e}`);
       throw e;
     }
+  };
+  // Manual Update (build 17): unconditional re-download from
+  // the book's source, merged under the same generation guard
+  // as probed updates. Repairs a stale same-version package
+  // (build-16 ruby) without remove+reinstall; user data is
+  // slug+passageId-keyed and untouched.
+  const updateBook = async (book: BookPackage) => {
+    const update = await forceUpdatePackage(book);
+    let applied = 0;
+    await mutateLibrary(current => {
+      const merged = applyPackageUpdates(current, [update]);
+      applied = merged.applied;
+      return merged.list;
+    });
+    if (!applied)
+      throw new Error('book changed while updating — try again');
+    setNotice(`Updated ${book.meta.title} from its source.`);
   };
   const removeBook = (slug: string) => {
     removedAt.current.set(slug, Date.now());
@@ -2943,18 +3032,39 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       .catch(e => setNotice(
         `Remove failed: ${e instanceof Error ? e.message : e}`));
   };
+  // Fetch dedupe shared by install + deep-link preflight.
+  // A deep-link fetch carries its redirect final-URL policy
+  // in the dedupe key: it must never share an unchecked
+  // manual/catalog fetch of the same URL (or vice versa).
+  const fetchesInFlight = useRef<Map<string,
+    Promise<BookPackage>>>(new Map());
+  const fetchOnce = (url: string,
+      kind?: CatalogEntry['kind'],
+      finalUrlCheck?: (finalUrl: string) => string | null,
+  ): Promise<BookPackage> => {
+    const k = `${kind ?? ''}|${url}|` +
+      (finalUrlCheck ? 'deeplink-policy' : '');
+    const existing = fetchesInFlight.current.get(k);
+    if (existing) return existing;
+    const run = fetchPackage(url,
+      kind === 'epub' ? 'epub'
+        : kind === 'package' ? 'package' : undefined,
+      {finalUrlCheck})
+      .finally(() => fetchesInFlight.current.delete(k));
+    fetchesInFlight.current.set(k, run);
+    return run;
+  };
   const install = (url: string, kind?: CatalogEntry['kind']) => {
     const k = `${kind ?? ''}|${url}`;
     const existing = installsInFlight.current.get(k);
     if (existing) return existing;
     const startedAt = Date.now();
     const gen = ++noticeGen.current;
-    const run = (async () => {
+    const run = (async (): Promise<BookPackage | undefined> => {
       try {
-        const pkg = await fetchPackage(url,
-          kind === 'epub' ? 'epub'
-            : kind === 'package' ? 'package' : undefined);
+        const pkg = await fetchOnce(url, kind);
         await installPackage(pkg, startedAt);
+        return pkg;
       } catch (e) {
         if (noticeGen.current === gen)
           setNotice(
@@ -2964,7 +3074,177 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
     installsInFlight.current.set(k, run);
     return run;
   };
+  // Deep links (build 17, NO-GO round): books://install?url=…
+  // never installs or overwrites silently — any app or page can
+  // open the link. A confirmation sheet names the host, slug,
+  // and version, and whether it replaces/downgrades an installed
+  // copy; only the reader's tap installs. Folder packages are
+  // identified from meta.json first, so consent precedes the
+  // full download, and the downloaded package must match the
+  // consented slug/version/hash. EPUB targets carry slug/version
+  // inside the file, so they download+parse (capped/guarded)
+  // first and consent precedes the install. The one exemption
+  // is loopback with no same-slug book installed — the CI
+  // simulator seed / a local dev server; a loopback overwrite
+  // or downgrade still gets the sheet. Redirects are checked
+  // at the download layer (re-validation NO-GO): the loopback
+  // exemption requires every file to land on loopback, and a
+  // consented install must land on the host the sheet named —
+  // a redirect elsewhere is refused by name, never installed
+  // under the original consent/exemption. books://open/<slug>
+  // opens an installed book. Links arriving before the stored
+  // library loads queue behind it, so the overwrite check sees
+  // the real library.
+  const [pendingLink, setPendingLinkState] =
+    useState<PendingDeepLink | null>(null);
+  const pendingLinkRef = useRef<PendingDeepLink | null>(null);
+  const setPendingLink = (p: PendingDeepLink | null) => {
+    pendingLinkRef.current = p;
+    setPendingLinkState(p);
+  };
+  const [linkBusy, setLinkBusy] = useState(false);
+  const linkInFlight = useRef(false);
+  const existingFor = (slug: string) =>
+    installedRef.current.find(b => b.meta.slug === slug);
+  const pendLink = (
+    target: string, openAfter: boolean, host: string,
+    slug: string, title: string, version: number,
+    contentHash: string | undefined,
+    pkg: BookPackage | undefined,
+  ) => {
+    const existing = existingFor(slug);
+    setPendingLink({target, openAfter, host, slug, title,
+      version, contentHash, pkg,
+      existingVersion: existing
+        ? existing.meta.version ?? 1 : undefined,
+      existingGeneration: existing?.installGeneration});
+  };
+  const handleDeepLink = async (
+    target: string, openAfter: boolean,
+  ) => {
+    if (pendingLinkRef.current || linkInFlight.current) {
+      setNotice('Finish the current install prompt first.');
+      return;
+    }
+    let host = '';
+    try {
+      const u = new URL(target);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:')
+        throw new Error('scheme');
+      host = u.host;
+    } catch {
+      setNotice('Deep link target is not an http(s) URL.');
+      return;
+    }
+    linkInFlight.current = true;
+    try {
+      const finalUrlCheck = deepLinkFinalUrlCheck(target);
+      if (isLoopbackUrl(target)) {
+        const pkg = await fetchOnce(target, undefined,
+          finalUrlCheck);
+        const existing = existingFor(pkg.meta.slug);
+        if (!deepLinkNeedsConsent(target, existing)) {
+          if (await installPackage(pkg) && openAfter)
+            setOpenSlug(pkg.meta.slug);
+          return;
+        }
+        // Overwrite/downgrade sheet names the host the
+        // package actually landed on (a redirect within
+        // loopback), not just the link's host.
+        let finalHost = host;
+        try {
+          if (pkg.finalUrl) finalHost = new URL(pkg.finalUrl).host;
+        } catch { /* policy already refused unparseable finals */ }
+        pendLink(target, openAfter, finalHost, pkg.meta.slug,
+          pkg.meta.title, pkg.meta.version ?? 1,
+          pkg.meta.contentHash, pkg);
+      } else if (isPackageUrl(target)) {
+        const meta = await fetchPackageMeta(target,
+          {finalUrlCheck});
+        pendLink(target, openAfter, host, meta.slug, meta.title,
+          meta.version ?? 1, meta.contentHash, undefined);
+      } else {
+        const pkg = await fetchOnce(target, undefined,
+          finalUrlCheck);
+        pendLink(target, openAfter, host, pkg.meta.slug,
+          pkg.meta.title, pkg.meta.version ?? 1,
+          pkg.meta.contentHash, pkg);
+      }
+    } catch (e) {
+      setNotice(
+        `Install failed: ${e instanceof Error ? e.message : e}`);
+    } finally { linkInFlight.current = false; }
+  };
+  const confirmDeepLink = async () => {
+    const p = pendingLinkRef.current;
+    if (!p || linkBusy) return;
+    setLinkBusy(true);
+    try {
+      let pkg = p.pkg;
+      if (!pkg) {
+        // Consented download: every file must land on the
+        // host the sheet named (deepLinkFinalUrlCheck).
+        pkg = await fetchOnce(p.target, undefined,
+          deepLinkFinalUrlCheck(p.target));
+        if (pkg.meta.slug !== p.slug ||
+            (pkg.meta.version ?? 1) !== p.version ||
+            (p.contentHash &&
+              pkg.meta.contentHash !== p.contentHash)) {
+          setPendingLink(null);
+          setNotice('Install refused: the package changed ' +
+            'after the prompt (slug/version/hash mismatch).');
+          return;
+        }
+      }
+      // The library may have changed while the sheet was up:
+      // consent was given against a specific installed copy
+      // (or none). A different copy now present means a fresh
+      // prompt against the current library, never a silent
+      // overwrite under the old consent.
+      const existing = existingFor(p.slug);
+      const existingVersion = existing
+        ? existing.meta.version ?? 1 : undefined;
+      if (existingVersion !== p.existingVersion ||
+          existing?.installGeneration !== p.existingGeneration) {
+        pendLink(p.target, p.openAfter, p.host, p.slug, p.title,
+          p.version, p.contentHash, pkg);
+        return;
+      }
+      setPendingLink(null);
+      if (await installPackage(pkg) && p.openAfter)
+        setOpenSlug(pkg.meta.slug);
+    } catch (e) {
+      setPendingLink(null);
+      setNotice(
+        `Install failed: ${e instanceof Error ? e.message : e}`);
+    } finally { setLinkBusy(false); }
+  };
+  const deepLinkRef = useRef(handleDeepLink);
+  deepLinkRef.current = handleDeepLink;
+  deepLinkDrainRef.current = (target, openAfter) =>
+    void deepLinkRef.current(target, openAfter);
+  useEffect(() => {
+    const handle = (url: string | null | undefined) => {
+      if (!url) return;
+      const link = parseDeepLink(url);
+      if (!link) return;
+      if (link.kind === 'open') { setOpenSlug(link.slug); return; }
+      if (!libraryLoadedRef.current) {
+        queuedLinksRef.current.push(link);
+        return;
+      }
+      void deepLinkRef.current(link.target, link.open);
+    };
+    void Linking.getInitialURL().then(handle).catch(() => {});
+    const sub = Linking.addEventListener('url',
+      e => handle(e.url));
+    return () => sub.remove();
+  }, []);
   const open = books.find(b => b.meta.slug === openSlug);
+  const pendingRelation = pendingLink
+    ? installRelation(existingFor(pendingLink.slug),
+        pendingLink.version)
+    : 'new';
   // Paint the FULL window in the theme background, then inset content
   // to the safe area: the Duo's right iOS info/status strip and bottom
   // inset otherwise show unpainted white and screens look shifted
@@ -2986,10 +3266,67 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         ? <Reader book={open} onTheme={onTheme} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
             onInstallPackage={pkg => void installPackage(pkg)}
-            onRemove={removeBook}
+            onRemove={removeBook} onUpdate={updateBook}
             onRefresh={() => void refresh(installedRef.current)}
             onOpen={b => setOpenSlug(b.meta.slug)} />}
     </SafeAreaView>
+    {/* Deep-link install consent (build 17 NO-GO): host, slug,
+        version, and the overwrite/downgrade relation are named
+        before anything installs; Cancel discards the package. */}
+    <BottomSheet isOpen={!!pendingLink} label="Install book"
+      height="capped"
+      onOpenChange={open => {
+        if (!open && !linkBusy) setPendingLink(null); }}>
+      {pendingLink && (
+      <ScrollView showsVerticalScrollIndicator={false}
+        style={{backgroundColor: tokens.color.backgroundSurface}}
+        contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
+          alignItems: 'center'}}>
+      <View style={{width: '100%',
+        maxWidth: Math.min(560, shellDims.width / 1.618)}}>
+      <VStack gap={3}>
+        <Heading level={3}>
+          {`Install ${pendingLink.title}?`}</Heading>
+        <Text type="body" maxFontSizeMultiplier={1.3}>
+          {`From ${pendingLink.host} · ${pendingLink.slug} · ` +
+            `version ${pendingLink.version}`}</Text>
+        <Text type="supporting" color="secondary"
+          maxFontSizeMultiplier={1.3}>
+          {pendingRelation === 'new'
+            ? 'This book is not in your library yet.'
+            : pendingRelation === 'downgrade'
+              ? `Version ${pendingLink.existingVersion} is ` +
+                'installed — this link serves an older version. ' +
+                'Replacing keeps your progress and notes.'
+              : pendingRelation === 'same-version'
+                ? `Version ${pendingLink.existingVersion} is ` +
+                  'already installed — this replaces it with ' +
+                  'the copy from the link. Progress and notes ' +
+                  'are kept.'
+                : `This replaces installed version ` +
+                  `${pendingLink.existingVersion}. Progress ` +
+                  'and notes are kept.'}</Text>
+        <HStack gap={2}>
+          <Button label="Cancel" variant="secondary"
+            isDisabled={linkBusy}
+            onPress={() => setPendingLink(null)} />
+          <View style={{flex: 1}} />
+          <Button
+            label={linkBusy ? 'Installing…'
+              : pendingLink.existingVersion !== undefined &&
+                  pendingLink.version <
+                    pendingLink.existingVersion
+                ? 'Replace with older version'
+                : pendingLink.existingVersion !== undefined
+                  ? 'Replace' : 'Install'}
+            variant="primary" icon="download"
+            isDisabled={linkBusy}
+            onPress={() => void confirmDeepLink()} />
+        </HStack>
+      </VStack>
+      </View>
+      </ScrollView>)}
+    </BottomSheet>
     </View>
   );
 }

@@ -46,7 +46,8 @@ check('no ghost buttons', "variant=\"ghost\"" not in app and "variant='ghost'" n
 # surfaces: detail Open, add-book Install, save annotation, export,
 # practice Got-it, save phrase highlight (build 12), sync Import and
 # merge, install agent view, picture-book Next (build 15)
-check('one primary max per surface (<=9 total)', app.count('variant="primary"') <= 9, str(app.count('variant="primary"')))
+# +1 build 17 NO-GO: deep-link install consent sheet primary.
+check('one primary max per surface (<=10 total)', app.count('variant="primary"') <= 10, str(app.count('variant="primary"')))
 check('AppHeader nav frame', 'AppHeader' in app and 'TopBar' in app)
 check('refresh top-right', 'icon="refresh"' in app)
 check('EmptyState not card', 'EmptyState' in app)
@@ -315,7 +316,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 16', _appjson['expo']['ios']['buildNumber'] == '16')
+check('build 17', _appjson['expo']['ios']['buildNumber'] == '17')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -327,6 +328,256 @@ check('native ruby (segments guarded, rendered, estimated)',
       and 'RUBY_RATIO = 0.5' in _ruby
       and 'estimateRubyLines' in pag and 'sliceRubySegments' in pag
       and 'react-native' not in _ruby)
+# Build 17: same-version content repair. Ruby segments reached
+# sanguo at meta.version 4 (already installed on device), so the
+# version-only probe never re-downloaded. Packages now carry a
+# contentHash (canonical meta excluding the hash field itself +
+# passages+views; scripts/package-hash.py is the one definition,
+# native recomputes it over downloaded bytes), the probe repairs
+# on hash drift at equal version, package JSON is cache-busted,
+# the detail sheet has a manual Update, splits align zh/py/en at
+# one boundary, and CI seeds the simulator reader via deep link.
+# NO-GO round: deep-link installs need a consent sheet (host/
+# slug/version, loopback-new-slug exemption only), the update
+# merge guard compares version+hash+source+generation, the
+# probe requires the download to match the meta promise and
+# persists attempts, manual Update refuses downgrades, zh
+# overrides drop segments regardless of py, and the CI seeded
+# screenshots are gated (existence/size/non-blank/reader-diff).
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location(
+    'package_hash', os.path.join(ROOT, 'scripts/package-hash.py'))
+_pkghash = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_pkghash)
+_pkg_metas = {slug: json.load(open(os.path.join(
+    ROOT, slug, 'meta.json')))
+    for slug in ('sanguo', 'three-kingdoms', 'alice',
+                 'picture-book')}
+_pkg_min_version = {'sanguo': 6, 'three-kingdoms': 6,
+                    'alice': 3, 'picture-book': 2}
+check('build17 package versions + contentHash fresh (all packages)',
+      all(_pkg_metas[slug].get('version', 0) >=
+          _pkg_min_version[slug]
+          and _pkg_metas[slug].get('contentHash') ==
+          _pkghash.package_hash(slug)
+          for slug in _pkg_metas),
+      str({k: (v.get('version'), v.get('contentHash'))
+           for k, v in _pkg_metas.items()}))
+# Canonical meta formatting must match JS JSON.stringify
+# (package-hash.ts) or on-device recompute would reject every
+# package whose meta carries such a number.
+check('canonical meta JS number/string formatting',
+      _pkghash.canonical_meta_bytes(
+          {'b': 1, 'a': [1.0, 0.1, 1e21, 1e-7, 1e16, 0.000001,
+                         '天', None, True],
+           'contentHash': 'f' * 64}) ==
+      '{"a":[1,0.1,1e+21,1e-7,10000000000000000,0.000001,'
+      '"天",null,true],"b":1}'.encode('utf-8'))
+# Re-validation NO-GO: lone surrogates. Well-formed
+# JSON.stringify escapes them (\\ud800); Python json.dumps
+# emitted them raw (CESU-8), so publisher and device hashed
+# different bytes. _js_string mirrors JSON.stringify: lone
+# surrogate escaped in value AND key, adjacent pair combined
+# to the astral character. The JS fixture below asserts the
+# identical canonical string + framed hash from TS.
+check('canonical meta lone-surrogate JS string formatting',
+      _pkghash.canonical_meta_bytes(
+          {'slug': 'x', 'title': 'a\ud800b',
+           '\udc00k': '\ud83d\ude00', 'pair': '\U0001F600',
+           'ctl': '\x01\x7f\u2028"\\'}) ==
+      ('{"ctl":"\\u0001\x7f\u2028\\"\\\\",'
+       '"pair":"\U0001F600","slug":"x",'
+       '"title":"a\\ud800b","\\udc00k":"\U0001F600"}'
+       ).encode('utf-8'))
+_wf = open(os.path.join(
+    ROOT, '.github/workflows/native-ios.yml')).read()
+_seed = open(os.path.join(
+    ROOT, 'scripts/ci-seeded-reader.sh')).read()
+_tools17 = open(os.path.join(NATIVE, 'src/reader-tools.ts')).read()
+check('build17 repair: hash probe, cache-bust, manual update, '
+      'aligned splits, deep-link seed',
+      'hashRepair' in _tools17
+      and 'mergeAugmentations' in _tools17
+      and 'contentHash' in _guard
+      and 'cacheBust: true' in store
+      and 'forceUpdatePackage' in store
+      and "'Updating…' : 'Update'" in app
+      and 'parseDeepLink' in app and 'Linking' in app
+      and 'splitFieldsAligned' in pag
+      and 'sanguo-reader' in _seed
+      and 'books://install?url=' in _seed
+      and 'ci-seeded-reader.sh' in _wf)
+check('build17 NO-GO: consent sheet, full merge guard, attempt '
+      'persistence, downgrade refusal, hash recompute, CI gate',
+      'deepLinkNeedsConsent' in _tools17
+      and 'isLoopbackUrl' in _tools17
+      and 'pendingLink' in app
+      and 'Install ${pendingLink.title}?' in app
+      and 'pendingLink.host' in app
+      and 'pendingLink.slug' in app
+      and 'pendingLink.version' in app
+      and 'Replace with older version' in app
+      and 'baseHash' in _tools17 and 'baseSource' in _tools17
+      and 'baseGeneration' in _tools17
+      and 'installGeneration' in store
+      and 'guardUpdateAttempts' in _tools17
+      and 'books.updateAttempts.v1' in store
+      and 'recordUpdateAttempt' in store
+      and 'manualUpdateRefusal' in store
+      and 'packageContentHash' in store
+      and 'contentHash mismatch' in store
+      and 'fetchPackageMeta' in store
+      and 'check-sim-shots.py' in _seed
+      and 'skipping seeded shots' not in _wf
+      and 'sanguo-reader-display$D.png" || true' not in _wf
+      and os.path.exists(os.path.join(
+          ROOT, 'scripts/check-sim-shots.py')))
+# Re-validation NO-GO (4 defects): (1) CI gate distinguishes
+# reader from consent sheet via relaunch+books://open/sanguo
+# reopen shots, trigger paths cover alice/picture-book/
+# scripts, and the TestFlight job runs the seeded gate
+# before archive/upload; (2) deterministic content errors
+# record a probe attempt, only transient network/timeout/5xx
+# retry unrecorded; (3) download layer surfaces the final
+# URL and deep-link installs enforce loopback-final /
+# consented-same-host on every file; (4) canonical hash
+# lone-surrogate agreement (fixture above + JS below).
+_dl17 = open(os.path.join(NATIVE, 'src/download.ts')).read()
+_tf = _wf.split('\n  testflight:\n')[1]
+check('re-validation NO-GO: reopen gate, trigger paths, '
+      'TestFlight seeded gate, attempt classification, '
+      'redirect final-URL policy',
+      'books://open/sanguo' in _seed
+      and 'simctl terminate' in _seed
+      and 'sanguo-reopen' in _seed
+      and all(f'"{p}"' in _wf for p in (
+          'alice/**', 'picture-book/**', 'scripts/**'))
+      and _wf.count('"alice/**"') == 2
+      and _wf.count('"picture-book/**"') == 2
+      and _wf.count('"scripts/**"') == 2
+      and 'ci-seeded-reader.sh' in _tf
+      and _tf.index('ci-seeded-reader.sh') <
+          _tf.index('Archive (unsigned')
+      and 'isTransientUpdateError' in _tools17
+      and 'deepLinkFinalUrlCheck' in _tools17
+      and 'deepLinkFinalUrlCheck' in app
+      and 'finalUrlCheck' in _dl17
+      and 'responseURL' in _dl17
+      and 'finalUrl' in _dl17
+      and 'finalUrlCheck' in store
+      and 'httpDownloadError' in store)
+# Final NO-GO defect 2: (a) transient classification is typed
+# kind/status only — no message/name substring fallback for
+# untrusted filenames ("network error.json", "HTTP 503.json")
+# to impersonate a transient failure (adversarial probe matrix
+# in the JS fixtures below); (b) optional-file failures throw
+# regardless of contentHash — views index / listed view (and
+# passages/book.epub/declared viewer) non-ok throws before
+# the hash-missing gate, thrown network/timeout errors are
+# not caught into a fallback, and no
+# noteTransient/transientFailure swallow remains in store.ts
+# (store imports AsyncStorage, so wiring is source-checked;
+# the predicates + classifier are fixture-checked in JS).
+# Residual: the fallback gate is integer 400-499 ONLY
+# (isOptionalFileMissingStatus), not merely non-5xx — the
+# old transient-only gate let 302/0/600 fall back as if the
+# file were missing. Every optional site must gate on
+# !isOptionalFileMissingStatus(...) into httpDownloadError,
+# and no isTransientHttpStatus gate may remain in store.ts.
+check('final NO-GO defect2 + residual: typed-only transient '
+      'classification, optional-file fallback integer '
+      '400-499 only, other non-ok throws',
+      'network request failed' not in _tools17.lower()
+      and 'DownloadAborted' not in _tools17
+      and 'isTransientHttpStatus' in _tools17
+      and 'isOptionalFileMissingStatus' in _tools17
+      and 'isTransientHttpStatus' not in store
+      and store.count('isOptionalFileMissingStatus') == 6
+      and all(f'!isOptionalFileMissingStatus({v}.status)'
+              in store for v in
+              ('pRes', 'eRes', 'idxRes', 'vRes', 'viewerRes'))
+      and 'noteTransient' not in store
+      and 'transientFailure' not in store
+      and store.index(
+          '!isOptionalFileMissingStatus(pRes.status)') <
+          store.index("'passages.json missing'")
+      and store.index(
+          '!isOptionalFileMissingStatus(idxRes.status)') <
+          store.index("'views/index.json missing'")
+      and store.index(
+          '!isOptionalFileMissingStatus(vRes.status)') <
+          store.index('views/${f} missing'))
+
+# NO-GO 6b: CI screenshot gate actually gates. Synthetic
+# library/reader shots: a diverse reader differing from the
+# library passes; blank, identical-to-library, and missing
+# reader shots fail the checker (nonzero exit).
+def _write_bmp(path, w, h, pixel):
+    row = ((24 * w + 31) // 32) * 4
+    body = bytearray()
+    for y in range(h - 1, -1, -1):  # bottom-up
+        line = bytearray()
+        for x in range(w):
+            r, g, b = pixel(x, y)
+            line += bytes((b, g, r))
+        line += b'\0' * (row - len(line))
+        body += line
+    header = b'BM' + (54 + len(body)).to_bytes(4, 'little') + \
+        b'\0\0\0\0' + (54).to_bytes(4, 'little') + \
+        (40).to_bytes(4, 'little') + \
+        w.to_bytes(4, 'little', signed=True) + \
+        h.to_bytes(4, 'little', signed=True) + \
+        (1).to_bytes(2, 'little') + (24).to_bytes(2, 'little') + \
+        b'\0' * 24
+    open(path, 'wb').write(header + body)
+def _sim_shots_case(reader_pixel, drop=None, reopen_pixel=None):
+    td = tempfile.mkdtemp()
+    for display in (1, 3):
+        for name, pixel in (
+                (f'iPhone-Duo-display{display}',
+                 lambda x, y: (250, 250, 248) if (x + y) % 97
+                 else (200, 200, 200)),
+                (f'sanguo-reader-display{display}', reader_pixel),
+                (f'sanguo-reopen-display{display}',
+                 reopen_pixel if reopen_pixel is not None
+                 else reader_pixel)):
+            if name == drop:
+                continue
+            open(os.path.join(td, name + '.png'), 'wb').write(
+                b'\x89PNG\r\n\x1a\n' + b'\0' * 20000)
+            _write_bmp(os.path.join(td, name + '.bmp'),
+                       1200, 1500, pixel)
+    r = subprocess.run(
+        [sys.executable,
+         os.path.join(ROOT, 'scripts/check-sim-shots.py'), td],
+        capture_output=True, text=True)
+    return r.returncode
+_reader_px = lambda x, y: ((x * 7 + y * 13) % 256,
+                           (x * 3 + y * 29) % 256,
+                           (x * 11 + y * 5) % 256) \
+    if (x // 9 + y // 14) % 3 else (245, 240, 230)
+_library_px = lambda x, y: (250, 250, 248) if (x + y) % 97 \
+    else (200, 200, 200)
+check('sim-shot gate passes diverse reader+matching reopen, '
+      'fails blank/identical/missing/consent-sheet',
+      _sim_shots_case(_reader_px) == 0
+      and _sim_shots_case(lambda x, y: (255, 255, 255)) != 0
+      and _sim_shots_case(_library_px) != 0
+      and _sim_shots_case(_reader_px,
+                          drop='sanguo-reader-display3') != 0
+      and _sim_shots_case(_reader_px,
+                          drop='sanguo-reopen-display1') != 0
+      # Consent sheet: first shot diverse + differs from the
+      # library (old gate passed this), but nothing installed,
+      # so relaunch+open lands on the library.
+      and _sim_shots_case(_reader_px,
+                          reopen_pixel=_library_px) != 0
+      # Reopen shows a different diverse screen than the
+      # seeded shot: not the same reader reproduced.
+      and _sim_shots_case(
+          _reader_px,
+          reopen_pixel=lambda x, y: ((x * 5 + y * 3) % 256,
+                                     (x * 17 + y) % 256,
+                                     (x + y * 7) % 256)) != 0)
 
 # 4i. Build 12: in-app EPUB import / OPDS / phrase highlights.
 # No new dependency (native or JS): unzip/inflate/XML are pure TS in
@@ -441,11 +692,15 @@ check('round 6: indexes, memo, probe, timeouts, concurrency, '
       'indexSpansByPassage' in app and 'spansByPassage.get(pid)' in app
       and 'book.spans.filter(sp => sp.passageId' not in app
       and 'entityPassageCounts' in app and 'entityPassageCounts' in _rt
-      and 'const aug = useMemo' in app
+      and 'mergeAugmentations(book.passages, allViews)' in app
       and 'readingMinutesPrefix' in app and 'minutesPrefix' in app
       and 'readingMinutes(merged' not in app
       and 'probePackageUpdate' in store
-      and 'fetchPackage(pkg.source' not in store
+      # probe full-downloads only via its injected fetcher;
+      # the one direct fetchPackage(pkg.source) is the manual
+      # Update button (build 17), not the launch probe
+      and store.count('fetchPackage(pkg.source') == 1
+      and 'forceUpdatePackage' in store
       and 'packageMetaUrl' in _rt
       and 'DOWNLOAD_TIMEOUT_MS = 30000' in _dl
       and 'LARGE_DOWNLOAD_TIMEOUT_MS = 120000' in _dl
@@ -658,7 +913,8 @@ check('ledger statuses present', all(w in led for w in ['done', 'partial', 'miss
 
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
-    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', 'src/ruby.ts', '--outDir', td,
+    r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', 'src/ruby.ts',
+          'src/package-hash.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -2286,8 +2542,101 @@ const expectCap = async (label, promise) => {
     await dl.fetchCappedJson('https://x.example/meta.json', 1000, 'meta.json');
     console.log('FAIL capped json invalid no throw'); fail++;
   } catch (e) {
-    if (!/meta\.json: invalid JSON/.test(e.message)) {
+    if (!/meta\.json: invalid JSON/.test(e.message) ||
+        e.kind !== 'invalid-json') {
       console.log('FAIL capped json invalid message', e.message); fail++; }
+  }
+  // Re-validation NO-GO 3: the download layer surfaces the
+  // final URL after redirects and enforces finalUrlCheck
+  // before the body is consumed (fetch) / on load+progress
+  // (XHR, the device path); no final URL + a policy = refuse.
+  {
+    const sameHost = finalUrl =>
+      new URL(finalUrl).host === 'x.example' ? null
+        : 'redirected to ' + new URL(finalUrl).host;
+    let bodyRead = false;
+    global.fetch = async () => ({status: 200, ok: true,
+      url: 'https://evil.example/meta.json',
+      headers: {get: () => null},
+      body: {getReader: () => ({read: async () => {
+          bodyRead = true; return {done: true}; },
+        cancel: async () => {}}), cancel: async () => {}},
+      arrayBuffer: async () => new ArrayBuffer(0)});
+    try {
+      await dl.fetchCapped('https://x.example/meta.json', 1000,
+        'meta.json', {finalUrlCheck: sameHost});
+      console.log('FAIL fetch redirect policy no throw'); fail++;
+    } catch (e) {
+      if (e.kind !== 'redirect' || bodyRead ||
+          e.finalUrl !== 'https://evil.example/meta.json') {
+        console.log('FAIL fetch redirect policy', e.kind,
+          bodyRead, e.finalUrl); fail++; }
+    }
+    global.fetch = async () => ({status: 200, ok: true,
+      url: 'https://x.example/meta.json?tb=1',
+      headers: {get: () => '3'}, body: null,
+      arrayBuffer: async () =>
+        new Uint8Array([1, 2, 3]).buffer});
+    const landed = await dl.fetchCapped(
+      'https://x.example/meta.json', 1000, 'meta.json',
+      {finalUrlCheck: sameHost});
+    if (landed.finalUrl !== 'https://x.example/meta.json?tb=1') {
+      console.log('FAIL fetch finalUrl surfaced',
+        landed.finalUrl); fail++; }
+    global.fetch = async () => ({status: 200, ok: true,
+      headers: {get: () => '0'}, body: null,
+      arrayBuffer: async () => new ArrayBuffer(0)});
+    try {
+      await dl.fetchCapped('https://x.example/meta.json', 1000,
+        'meta.json', {finalUrlCheck: sameHost});
+      console.log('FAIL fetch missing finalUrl no throw'); fail++;
+    } catch (e) {
+      if (e.kind !== 'redirect') {
+        console.log('FAIL fetch missing finalUrl kind',
+          e.kind); fail++; }
+    }
+    // XHR: responseURL is the final URL; cross-host refuses,
+    // same-host resolves with finalUrl surfaced.
+    global.XMLHttpRequest = class {
+      open() {} getResponseHeader() { return '3'; }
+      abort() {}
+      send() { this.readyState = 2; this.onreadystatechange();
+        this.status = 200;
+        this.responseURL = 'https://evil.example/feed';
+        this.response = new Uint8Array([9, 8, 7]).buffer;
+        this.onload(); }
+    };
+    try {
+      await dl.fetchCapped('https://x.example/feed', 1000,
+        'catalog', {finalUrlCheck: sameHost});
+      console.log('FAIL xhr redirect policy no throw'); fail++;
+    } catch (e) {
+      if (e.kind !== 'redirect') {
+        console.log('FAIL xhr redirect policy kind', e.kind);
+        fail++; }
+    }
+    global.XMLHttpRequest = class {
+      open() {} getResponseHeader() { return '3'; }
+      abort() {}
+      send() { this.readyState = 2; this.onreadystatechange();
+        this.status = 200;
+        this.responseURL = 'https://x.example/feed';
+        this.response = new Uint8Array([9, 8, 7]).buffer;
+        this.onload(); }
+    };
+    const xhrLanded = await dl.fetchCapped(
+      'https://x.example/feed', 1000, 'catalog',
+      {finalUrlCheck: sameHost});
+    if (xhrLanded.finalUrl !== 'https://x.example/feed') {
+      console.log('FAIL xhr finalUrl surfaced',
+        xhrLanded.finalUrl); fail++; }
+    delete global.XMLHttpRequest;
+    // Typed HTTP error: 5xx carries status for the probe.
+    const httpErr = dl.httpDownloadError('meta.json', 503,
+      'https://x.example/meta.json');
+    if (!(httpErr.kind === 'http' && httpErr.status === 503 &&
+          httpErr.message === 'meta.json: HTTP 503')) {
+      console.log('FAIL httpDownloadError'); fail++; }
   }
   // NO-GO round 6: download timeouts — a stalled server fails by
   // name in bounded time on every path (fetch, reader, XHR).
@@ -2378,8 +2727,13 @@ const expectCap = async (label, promise) => {
     // a's update applies; c (installed mid-probe) is untouched.
     const updA = pkg('a'); updA.meta.version = 2;
     const updB = pkg('b'); updB.meta.version = 2;
+    const updOf = (u, slug) => ({pkg: u, baseVersion: 1,
+      baseHash: undefined,
+      baseSource: 'https://e.com/' + slug + '/',
+      baseGeneration: undefined,
+      nextGeneration: 'next-' + slug});
     const merged = rt.applyPackageUpdates(list, [
-      {pkg: updA, baseVersion: 1}, {pkg: updB, baseVersion: 1}]);
+      updOf(updA, 'a'), updOf(updB, 'b')]);
     if (!(merged.applied === 1 &&
           merged.list.map(b => b.meta.slug).join(',') === 'a,c' &&
           merged.list[0].meta.version === 2)) {
@@ -2387,7 +2741,7 @@ const expectCap = async (label, promise) => {
         JSON.stringify(merged.list.map(b => b.meta.slug))); fail++; }
     // Stale probe against a since-updated copy is skipped.
     const stale = rt.applyPackageUpdates(merged.list,
-      [{pkg: updA, baseVersion: 1}]);
+      [updOf(updA, 'a')]);
     if (stale.applied !== 0 || stale.list !== merged.list) {
       console.log('FAIL applyPackageUpdates stale base'); fail++; }
   }
@@ -2415,6 +2769,9 @@ const expectCap = async (label, promise) => {
     upd = await rt.probePackageUpdate(installed,
       async () => ({slug: 'a', version: 3}), fetchFull);
     if (!(upd && upd.baseVersion === 2 &&
+          upd.baseSource === 'https://e.com/a/' &&
+          upd.baseHash === undefined &&
+          upd.nextGeneration &&
           upd.pkg.meta.version === 3 && fullCalls === 1)) {
       console.log('FAIL probe newer version'); fail++; }
     const metaUrls = [
@@ -3668,6 +4025,644 @@ const expectCap = async (label, promise) => {
           > 140) {
         console.log('FAIL ruby cell width cap'); fail++; }
       console.log('INFO build16 ruby units checked');
+    }
+    // Build 17 fixtures: same-version hash repair probe,
+    // cache-bust URLs, augmentation merge precedence, aligned
+    // zh/py/en split drift on real sanguo Ch.1.
+    {
+      const rt17 = require(process.argv[1] + '/reader-tools.js');
+      const dl17 = require(process.argv[1] + '/download.js');
+      const base17 = {meta: {slug: 'sanguo', title: 'S',
+          version: 4},
+        passages: [], spans: [],
+        source: 'https://e.com/sanguo/'};
+      let full17 = 0;
+      const fresh17 = hash => async () => { full17++;
+        return {...base17, meta: {...base17.meta,
+          version: 4, contentHash: hash}}; };
+      // Equal version, source gained a hash (ruby segments):
+      // repair downloads exactly once.
+      let upd17 = await rt17.probePackageUpdate(base17,
+        async () => ({slug: 'sanguo', version: 4,
+          contentHash: 'abc'}), fresh17('abc'));
+      if (!(upd17 && upd17.baseVersion === 4 &&
+            upd17.pkg.meta.contentHash === 'abc' &&
+            full17 === 1)) {
+        console.log('FAIL probe hash repair'); fail++; }
+      // Equal version + same hash: no download.
+      const hashed17 = {...base17, meta: {...base17.meta,
+        contentHash: 'abc'}};
+      upd17 = await rt17.probePackageUpdate(hashed17,
+        async () => ({slug: 'sanguo', version: 4,
+          contentHash: 'abc'}), fresh17('abc'));
+      if (upd17 !== null || full17 !== 1) {
+        console.log('FAIL probe same hash downloads'); fail++; }
+      // Source meta promises a hash the package does not carry:
+      // dropped, so launch cannot loop re-downloading.
+      upd17 = await rt17.probePackageUpdate(hashed17,
+        async () => ({slug: 'sanguo', version: 4,
+          contentHash: 'xyz'}), fresh17('abc'));
+      if (upd17 !== null) {
+        console.log('FAIL probe phantom hash'); fail++; }
+      // Downgrade never repairs, even with a different hash.
+      upd17 = await rt17.probePackageUpdate(
+        {...base17, meta: {...base17.meta, version: 5,
+          contentHash: 'abc'}},
+        async () => ({slug: 'sanguo', version: 4,
+          contentHash: 'xyz'}), fresh17('xyz'));
+      if (upd17 !== null) {
+        console.log('FAIL probe downgrade repair'); fail++; }
+      // Cache-bust URL shapes.
+      if (dl17.cacheBustUrl('https://e.com/a/meta.json', 7) !==
+            'https://e.com/a/meta.json?tb=7' ||
+          dl17.cacheBustUrl('https://e.com/a/meta.json?x=1#f', 7) !==
+            'https://e.com/a/meta.json?x=1&tb=7#f') {
+        console.log('FAIL cacheBustUrl'); fail++; }
+      // Augmentation merge: english-only layer keeps ruby;
+      // zh override without segments drops stale py/segments.
+      const segs17 = [{text: '天', reading: 'tiān'},
+        {text: '下', reading: 'xià'}];
+      const merged17 = rt17.mergeAugmentations(
+        [{id: 'p1', zh: '天下'}],
+        [{id: 'py', title: 'P', augmentations: [
+            {passageId: 'p1', py: 'tiān xià',
+             segments: segs17}]},
+         {id: 'en', title: 'E', augmentations: [
+            {passageId: 'p1', en: 'the realm'}]}]);
+      if (!(merged17[0].en === 'the realm' &&
+            merged17[0].py === 'tiān xià' &&
+            merged17[0].segments === segs17)) {
+        console.log('FAIL merge english keeps ruby'); fail++; }
+      const overridden17 = rt17.mergeAugmentations(
+        [{id: 'p1', zh: '天下', py: 'tiān xià',
+          segments: segs17}],
+        [{id: 'agent', title: 'A', augmentations: [
+            {passageId: 'p1', zh: '地上'}]}]);
+      if (!(overridden17[0].zh === '地上' &&
+            overridden17[0].py === undefined &&
+            overridden17[0].segments === undefined)) {
+        console.log('FAIL merge zh override drops stale py');
+        fail++; }
+      // NO-GO 1: deep links never install silently. Parse,
+      // loopback exemption (new slug only), consent for
+      // overwrite/downgrade even on loopback, LAN not exempt.
+      {
+        const dl = rt17.parseDeepLink(
+          'books://install?url=' +
+          encodeURIComponent('https://e.com/sanguo/') + '&open=1');
+        if (!(dl && dl.kind === 'install' &&
+              dl.target === 'https://e.com/sanguo/' && dl.open)) {
+          console.log('FAIL parseDeepLink install'); fail++; }
+        const open17 = rt17.parseDeepLink('books://open/sanguo');
+        if (!(open17 && open17.kind === 'open' &&
+              open17.slug === 'sanguo')) {
+          console.log('FAIL parseDeepLink open'); fail++; }
+        for (const bad of ['books://install', 'books://nope/x',
+            'https://e.com/sanguo/', 'books://install?url='])
+          if (rt17.parseDeepLink(bad) !== null) {
+            console.log('FAIL parseDeepLink accepts', bad); fail++; }
+        const loopCases = [
+          ['http://127.0.0.1:8123/sanguo/', true],
+          ['http://127.5.0.9/sanguo/', true],
+          ['http://localhost:8123/sanguo/', true],
+          ['http://ci.localhost/sanguo/', true],
+          ['http://[::1]:8123/sanguo/', true],
+          ['http://192.168.1.5/sanguo/', false],
+          ['http://10.0.0.5/sanguo/', false],
+          ['http://0.0.0.0/sanguo/', false],
+          ['https://e.com/sanguo/', false],
+          ['file:///etc/passwd', false],
+        ];
+        for (const [u, want] of loopCases)
+          if (rt17.isLoopbackUrl(u) !== want) {
+            console.log('FAIL isLoopbackUrl', u); fail++; }
+        const installed17 = {meta: {slug: 'sanguo', title: 'S',
+            version: 6}, passages: [], spans: [],
+          source: 'https://e.com/sanguo/'};
+        if (rt17.deepLinkNeedsConsent(
+              'http://127.0.0.1:8123/sanguo/', undefined) !== false ||
+            rt17.deepLinkNeedsConsent(
+              'http://127.0.0.1:8123/sanguo/', installed17) !== true ||
+            rt17.deepLinkNeedsConsent(
+              'https://e.com/sanguo/', undefined) !== true ||
+            rt17.deepLinkNeedsConsent(
+              'http://192.168.1.5/sanguo/', undefined) !== true) {
+          console.log('FAIL deepLinkNeedsConsent'); fail++; }
+        if (rt17.installRelation(undefined, 1) !== 'new' ||
+            rt17.installRelation(installed17, 7) !== 'overwrite' ||
+            rt17.installRelation(installed17, 6) !== 'same-version' ||
+            rt17.installRelation(installed17, 5) !== 'downgrade') {
+          console.log('FAIL installRelation'); fail++; }
+        if (!rt17.isPackageUrl('https://e.com/sanguo/') ||
+            !rt17.isPackageUrl('https://e.com/sanguo/meta.json') ||
+            rt17.isPackageUrl('https://e.com/book.epub') ||
+            rt17.isPackageUrl('https://e.com/acquire/123')) {
+          console.log('FAIL isPackageUrl'); fail++; }
+        // Re-validation NO-GO 3: redirect final-URL policy.
+        // Loopback exemption requires a loopback final URL;
+        // consent requires the consented host; https may not
+        // downgrade to http.
+        const loopCheck = rt17.deepLinkFinalUrlCheck(
+          'http://127.0.0.1:8123/sanguo/');
+        const consentCheck = rt17.deepLinkFinalUrlCheck(
+          'https://e.com/sanguo/');
+        const finalCases = [
+          [loopCheck, 'http://127.0.0.1:8123/sanguo/meta.json',
+            true],
+          [loopCheck, 'http://localhost:9999/sanguo/meta.json',
+            true],
+          [loopCheck, 'http://[::1]:8123/sanguo/meta.json',
+            true],
+          [loopCheck, 'https://evil.example/sanguo/meta.json',
+            false],
+          [loopCheck, 'http://192.168.1.5/sanguo/meta.json',
+            false],
+          [loopCheck, 'file:///etc/passwd', false],
+          [consentCheck, 'https://e.com/sanguo/meta.json',
+            true],
+          [consentCheck, 'https://e.com/other/meta.json',
+            true],
+          [consentCheck, 'https://cdn.e.com/sanguo/meta.json',
+            false],
+          [consentCheck, 'https://evil.example/sanguo/',
+            false],
+          [consentCheck, 'https://e.com:8443/sanguo/', false],
+          [consentCheck, 'http://e.com/sanguo/meta.json',
+            false],
+          [rt17.deepLinkFinalUrlCheck('http://e.com/sanguo/'),
+            'https://e.com/sanguo/meta.json', true],
+          [consentCheck, 'not a url', false],
+        ];
+        for (const [checkFn, finalUrl, want] of finalCases)
+          if ((checkFn(finalUrl) === null) !== want) {
+            console.log('FAIL deepLinkFinalUrlCheck', finalUrl,
+              checkFn(finalUrl)); fail++; }
+      }
+      // NO-GO 2: merge guard compares version+hash+source+
+      // generation. Same version, any other field changed
+      // mid-probe: the stale update must not land.
+      {
+        const base = {meta: {slug: 'a', title: 'A', version: 2,
+            contentHash: 'h1'}, passages: [], spans: [],
+          source: 'https://e.com/a/', installGeneration: 'g1'};
+        const fresh = {...base, meta: {...base.meta, version: 3,
+          contentHash: 'h2'}};
+        const upd = {pkg: fresh, baseVersion: 2, baseHash: 'h1',
+          baseSource: 'https://e.com/a/', baseGeneration: 'g1',
+          nextGeneration: 'g2'};
+        const okMerge = rt17.applyPackageUpdates([base], [upd]);
+        if (!(okMerge.applied === 1 &&
+              okMerge.appliedSlugs.join() === 'a' &&
+              okMerge.list[0].meta.version === 3 &&
+              okMerge.list[0].installGeneration === 'g2')) {
+          console.log('FAIL merge guard exact base'); fail++; }
+        const variants = [
+          {...base, meta: {...base.meta, contentHash: 'hX'}},
+          {...base, source: 'https://other.example/a/'},
+          {...base, installGeneration: 'gX'},
+          {...base, meta: {...base.meta, version: 9}},
+        ];
+        for (const v of variants) {
+          const m = rt17.applyPackageUpdates([v], [upd]);
+          if (m.applied !== 0 || m.list[0] !== v) {
+            console.log('FAIL merge guard variant',
+              JSON.stringify(v.meta), v.source,
+              v.installGeneration); fail++; }
+        }
+        // Remove+reinstall identical version/hash/source still
+        // mints a new generation, so the old probe cannot land.
+        let lib17 = rt17.upsertPackage([], base);
+        const genBefore = lib17[0].installGeneration;
+        lib17 = rt17.removePackage(lib17, 'a');
+        lib17 = rt17.upsertPackage(lib17,
+          {...base, installGeneration: undefined});
+        if (!genBefore ||
+            lib17[0].installGeneration === genBefore ||
+            rt17.applyPackageUpdates(lib17, [{...upd,
+              baseGeneration: genBefore}]).applied !== 0) {
+          console.log('FAIL reinstall generation'); fail++; }
+      }
+      // NO-GO 3: fresh package must match the meta promise
+      // (slug+version+hash); mismatch records an attempt and
+      // the same promise is not re-downloaded for the same base.
+      {
+        const installed = {meta: {slug: 'a', title: 'A',
+            version: 3, contentHash: 'h3'}, passages: [],
+          spans: [], source: 'https://e.com/a/',
+          installGeneration: 'g1'};
+        let downloads = 0;
+        const attempts = [];
+        const onAttempt = a => attempts.push(a);
+        // Meta promises v5/h5, package serves v4: dropped.
+        let r = await rt17.probePackageUpdate(installed,
+          async () => ({slug: 'a', version: 5, contentHash: 'h5'}),
+          async () => { downloads++;
+            return {...installed, meta: {...installed.meta,
+              version: 4, contentHash: 'h4'}}; },
+          {onAttempt});
+        if (r !== null || downloads !== 1 ||
+            attempts.length !== 1 || attempts[0].version !== 5 ||
+            attempts[0].contentHash !== 'h5' ||
+            attempts[0].baseGeneration !== 'g1') {
+          console.log('FAIL probe version promise mismatch');
+          fail++; }
+        // Same promise + same base + persisted attempt: no
+        // second download (the loop is broken).
+        r = await rt17.probePackageUpdate(installed,
+          async () => ({slug: 'a', version: 5, contentHash: 'h5'}),
+          async () => { downloads++;
+            return {...installed, meta: {...installed.meta,
+              version: 5, contentHash: 'h5'}}; },
+          {lastAttempt: attempts[0], onAttempt});
+        if (r !== null || downloads !== 1) {
+          console.log('FAIL probe attempt suppression'); fail++; }
+        // Changed base (reinstall): retry allowed.
+        r = await rt17.probePackageUpdate(
+          {...installed, installGeneration: 'g2'},
+          async () => ({slug: 'a', version: 5, contentHash: 'h5'}),
+          async () => { downloads++;
+            return {...installed, meta: {...installed.meta,
+              version: 5, contentHash: 'h5'}}; },
+          {lastAttempt: attempts[0], onAttempt});
+        if (!(r && r.baseGeneration === 'g2' &&
+              downloads === 2)) {
+          console.log('FAIL probe attempt base-change retry');
+          fail++; }
+        // Meta promises hash xyz, package carries a third hash
+        // (neither installed nor promised): dropped + recorded.
+        r = await rt17.probePackageUpdate(installed,
+          async () => ({slug: 'a', version: 3, contentHash: 'xyz'}),
+          async () => { downloads++;
+            return {...installed, meta: {...installed.meta,
+              contentHash: 'def'}}; },
+          {onAttempt});
+        if (r !== null || attempts.length !== 2 ||
+            attempts[1].contentHash !== 'xyz') {
+          console.log('FAIL probe third-hash mismatch'); fail++; }
+        // fetchPackage hash-mismatch throw (recomputed over the
+        // download) also records the attempt; a typed transient
+        // network error does not and propagates. (A plain
+        // Error('network error') is deterministic now — final
+        // NO-GO matrix below.)
+        r = await rt17.probePackageUpdate(installed,
+          async () => ({slug: 'a', version: 4, contentHash: 'h4'}),
+          async () => { throw new Error(
+            'Package contentHash mismatch: meta promises h4…'); },
+          {onAttempt});
+        if (r !== null || attempts.length !== 3) {
+          console.log('FAIL probe hash-throw attempt'); fail++; }
+        let propagated = false;
+        try {
+          await rt17.probePackageUpdate(installed,
+            async () => ({slug: 'a', version: 4,
+              contentHash: 'h4'}),
+            async () => { const e = new Error('network error');
+              e.kind = 'network'; throw e; },
+            {onAttempt});
+        } catch { propagated = true; }
+        if (!propagated || attempts.length !== 3) {
+          console.log('FAIL probe transient error'); fail++; }
+        // Attempt store guard: malformed entries drop, cap holds.
+        const guarded = rt17.guardUpdateAttempts({
+          a: attempts[0], bad: {version: 'x'}, nope: null,
+          '': attempts[0]});
+        if (!(guarded.a && guarded.a.version === 5 &&
+              !guarded.bad && !guarded.nope)) {
+          console.log('FAIL guardUpdateAttempts'); fail++; }
+        const many = {};
+        for (let i = 0; i < 500; i++)
+          many['s' + i] = {...attempts[0], slug: 's' + i};
+        if (Object.keys(rt17.guardUpdateAttempts(many)).length !==
+            rt17.MAX_UPDATE_ATTEMPTS) {
+          console.log('FAIL guardUpdateAttempts cap'); fail++; }
+        // Re-validation NO-GO 2 + final NO-GO defect 2:
+        // deterministic content errors record the attempt
+        // (invalid JSON, caps, missing passages, HTTP 4xx,
+        // guard refusals, redirect refusal); only TYPED
+        // transient network/timeout/HTTP 5xx (and cancellation)
+        // propagate unrecorded. Classification is kind/status
+        // only — message text never classifies, because guard
+        // errors embed untrusted package text: a listed view
+        // named "network error.json" / "HTTP 503.json" must not
+        // impersonate a transient failure and re-download on
+        // every launch. Adversarial names below are the exact
+        // shapes store.ts/package-guard.ts produce (guardView
+        // label `views/${f}`, invalid-name shortUntrusted,
+        // typed download label `views/${f}`).
+        const typed = (msg, kind, status) => {
+          const e = new Error(msg);
+          if (kind) e.kind = kind;
+          if (status !== undefined) e.status = status;
+          return e;
+        };
+        const nameOnly = new Error('download: download ' +
+          'cancelled');
+        nameOnly.name = 'DownloadAborted';
+        const statusOnly = new Error('meta.json: HTTP 503');
+        statusOnly.status = 503;
+        const deterministic = [
+          typed('passages.json: invalid JSON', 'invalid-json'),
+          typed('passages.json: download larger than 64 MB cap',
+            'cap'),
+          new Error('Package has neither passages.json nor ' +
+            'book.epub'),
+          new Error('Package contains no passages'),
+          new Error('Package contentHash cannot be verified: ' +
+            'passages.json missing'),
+          typed('meta.json: HTTP 404', 'http', 404),
+          new Error('meta.json: HTTP 403'),
+          new Error('Invalid meta.json: slug/title required'),
+          typed('Install refused: e.com redirected to ' +
+            'evil.example', 'redirect'),
+          new Error('EPUB: corrupt ZIP directory'),
+          // Adversarial untrusted text in guard messages.
+          new Error('views/network error.json: malformed view ' +
+            '(id/title required)'),
+          new Error('views/HTTP 503.json: malformed view ' +
+            '(id/title required)'),
+          new Error('views/download timed out.json: malformed ' +
+            'view augmentations'),
+          new Error('Package views: invalid view file name ' +
+            '../network error.json'),
+          new Error('Package views: invalid view file name ' +
+            '../HTTP 503.json'),
+          new Error('EPUB entry is encrypted: ' +
+            'network error.xhtml'),
+          // Adversarial text in typed deterministic errors:
+          // kind/status win over the label's substrings.
+          typed('views/network error.json: invalid JSON',
+            'invalid-json'),
+          typed('views/HTTP 503.json: download larger than ' +
+            '16 MB cap', 'cap'),
+          typed('views/HTTP 503.json: HTTP 404', 'http', 404),
+          typed('Install refused: network error.example ' +
+            'redirected to HTTP 503.example', 'redirect'),
+          // Bare message/name/status, unknown or malformed
+          // typed fields: none of these classify transient.
+          new Error('network error'),
+          new Error('meta.json: HTTP 500'),
+          new Error('Network request failed'),
+          new Error('passages.json: download timed out ' +
+            'after 30s'),
+          new Error('Book URL: HTTP unreachable'),
+          nameOnly,
+          statusOnly,
+          typed('meta.json: HTTP 503', 'network-error'),
+          typed('meta.json: HTTP 503', 'http', '503'),
+          typed('meta.json: HTTP 503', 'http', 503.5),
+          typed('meta.json: HTTP 600', 'http', 600),
+          typed('meta.json: HTTP 499', 'http', 499),
+          typed('views/network error.json: HTTP 503', 'cap',
+            503),
+        ];
+        for (const err of deterministic) {
+          const before = attempts.length;
+          const rr = await rt17.probePackageUpdate(installed,
+            async () => ({slug: 'a', version: 4,
+              contentHash: 'h4'}),
+            async () => { throw err; }, {onAttempt});
+          if (rr !== null || attempts.length !== before + 1) {
+            console.log('FAIL probe deterministic records',
+              err.message); fail++; }
+        }
+        const transient = [
+          typed('passages.json: network error', 'network'),
+          typed('passages.json: download timed out after 120s',
+            'timeout'),
+          typed('meta.json: HTTP 503', 'http', 503),
+          typed('meta.json: HTTP 500', 'http', 500),
+          typed('views/index.json: HTTP 599', 'http', 599),
+          // Genuinely transient even under an adversarial
+          // label: kind/status, not the filename, decide.
+          typed('views/network error.json: HTTP 503', 'http',
+            503),
+          typed('views/HTTP 503.json: network error',
+            'network'),
+          typed('download: download cancelled', 'aborted'),
+        ];
+        // Optional-file 5xx predicate (transient class):
+        // integer 500-599 only.
+        for (const [status, want] of [[500, true],
+            [503, true], [599, true], [404, false],
+            [499, false], [600, false], [503.5, false],
+            ['503', false], [undefined, false], [null, false]])
+          if (rt17.isTransientHttpStatus(status) !== want) {
+            console.log('FAIL isTransientHttpStatus', status);
+            fail++; }
+        // Residual: unhashed optional-file fallback is
+        // integer 400-499 ONLY. Every other non-ok status
+        // store.ts can surface — 302, 0, 600, 5xx, 1xx/2xx
+        // with ok=false, fractional/string — must throw
+        // httpDownloadError, never fall back as missing.
+        for (const [status, want] of [[400, true],
+            [404, true], [410, true], [499, true],
+            [399, false], [302, false], [301, false],
+            [0, false], [500, false], [503, false],
+            [599, false], [600, false], [199, false],
+            [200, false], [404.5, false], ['404', false],
+            [undefined, false], [null, false],
+            [NaN, false]])
+          if (rt17.isOptionalFileMissingStatus(status) !==
+              want) {
+            console.log('FAIL isOptionalFileMissingStatus',
+              status);
+            fail++; }
+        for (const err of transient) {
+          const before = attempts.length;
+          let propagated = false;
+          try {
+            await rt17.probePackageUpdate(installed,
+              async () => ({slug: 'a', version: 4,
+                contentHash: 'h4'}),
+              async () => { throw err; }, {onAttempt});
+          } catch { propagated = true; }
+          if (!propagated || attempts.length !== before) {
+            console.log('FAIL probe transient unrecorded',
+              err.message); fail++; }
+        }
+      }
+      // NO-GO 4: manual Update refuses downgrade + slug change,
+      // allows equal-version repair and newer versions.
+      {
+        const installed = {meta: {slug: 'a', title: 'A',
+            version: 6}, passages: [], spans: [], source: 'u'};
+        const at = (slug, version) => ({meta: {slug, title: 'A',
+          version}, passages: [], spans: [], source: 'u'});
+        if (!rt17.manualUpdateRefusal(installed, at('a', 5)) ||
+            !rt17.manualUpdateRefusal(installed, at('b', 9)) ||
+            rt17.manualUpdateRefusal(installed, at('a', 6)) !== null ||
+            rt17.manualUpdateRefusal(installed, at('a', 7)) !== null) {
+          console.log('FAIL manualUpdateRefusal'); fail++; }
+      }
+      // NO-GO 5: zh override drops segments even when it carries
+      // fresh py (augmentation-over-augmentation and base), and
+      // segments that do not concatenate to the zh drop.
+      {
+        const segs = [{text: '天', reading: 'tiān'},
+          {text: '下', reading: 'xià'}];
+        const m1 = rt17.mergeAugmentations(
+          [{id: 'p1', zh: '天下'}],
+          [{id: 'py', title: 'P', augmentations: [
+              {passageId: 'p1', py: 'tiān xià', segments: segs}]},
+           {id: 'agent', title: 'A', augmentations: [
+              {passageId: 'p1', zh: '地上', py: 'dì shàng'}]}]);
+        if (!(m1[0].zh === '地上' && m1[0].py === 'dì shàng' &&
+              m1[0].segments === undefined)) {
+          console.log('FAIL merge zh+py drops segments'); fail++; }
+        const m2 = rt17.mergeAugmentations(
+          [{id: 'p1', zh: '天下', py: 'tiān xià', segments: segs}],
+          [{id: 'agent', title: 'A', augmentations: [
+              {passageId: 'p1', zh: '地上', py: 'dì shàng'}]}]);
+        if (!(m2[0].py === 'dì shàng' &&
+              m2[0].segments === undefined)) {
+          console.log('FAIL merge base zh+py drops segments');
+          fail++; }
+        const m3 = rt17.mergeAugmentations(
+          [{id: 'p1', zh: '天下', segments: segs}],
+          [{id: 'agent', title: 'A', augmentations: [
+              {passageId: 'p1', zh: '地上', py: 'dì shàng',
+               segments: [{text: '地', reading: 'dì'},
+                 {text: '上', reading: 'shàng'}]}]}]);
+        if (!(m3[0].segments &&
+              m3[0].segments[0].text === '地')) {
+          console.log('FAIL merge zh+own segments kept'); fail++; }
+        const m4 = rt17.mergeAugmentations(
+          [{id: 'p1', zh: '天下'}],
+          [{id: 'bad', title: 'B', augmentations: [
+              {passageId: 'p1', py: 'x', segments: segs.slice(0, 1)}]}]);
+        if (m4[0].segments !== undefined) {
+          console.log('FAIL merge drifted segments dropped');
+          fail++; }
+      }
+      // NO-GO 6a: contentHash covers canonical meta (hash field
+      // excluded) + passages + views; TS recompute matches the
+      // publisher script on every real package.
+      {
+        const ph = require(process.argv[1] + '/package-hash.js');
+        const fsH = require('fs');
+        if (ph.sha256Hex(ph.encodeUtf8('')) !==
+              'e3b0c44298fc1c149afbf4c8996fb924' +
+              '27ae41e4649b934ca495991b7852b855' ||
+            ph.sha256Hex(ph.encodeUtf8('abc')) !==
+              'ba7816bf8f01cfea414140de5dae2223' +
+              'b00361a396177a9cb410ff61f20015ad') {
+          console.log('FAIL sha256 vectors'); fail++; }
+        // Streaming in odd chunks == one shot (block boundaries).
+        const big = new Uint8Array(100000);
+        for (let i = 0; i < big.length; i++) big[i] = i % 251;
+        const stream = new ph.Sha256();
+        for (let i = 0; i < big.length; i += 63)
+          stream.update(big.subarray(i, i + 63));
+        if (stream.digestHex() !== ph.sha256Hex(big)) {
+          console.log('FAIL sha256 streaming'); fail++; }
+        if (ph.canonicalJson({b: 1, a: [1.0, 0.1, 1e21, 1e-7,
+              '天', null, true]}) !==
+            '{"a":[1,0.1,1e+21,1e-7,"天",null,true],"b":1}') {
+          console.log('FAIL canonicalJson',
+            ph.canonicalJson({b: 1, a: [1.0, 0.1, 1e21, 1e-7,
+              '天', null, true]})); fail++; }
+        // Re-validation NO-GO 4: lone surrogates escape as
+        // \\udXXX (well-formed JSON.stringify) in value and
+        // key; the framed hash equals the Python publisher's
+        // for the identical meta (validate.py canonical
+        // lone-surrogate check above) — Python json.dumps
+        // used to emit the lone surrogate raw/CESU-8.
+        const loneMeta = {slug: 'x', title: 'a\ud800b',
+          '\udc00k': '\ud83d\ude00', pair: '\u{1F600}',
+          ctl: '\u0001\u007f\u2028"\\'};
+        if (ph.canonicalJson(loneMeta) !==
+            '{"ctl":"\\u0001\u007f\u2028\\"\\\\",' +
+            '"pair":"\u{1F600}","slug":"x",' +
+            '"title":"a\\ud800b","\\udc00k":"\u{1F600}"}') {
+          console.log('FAIL canonicalJson lone surrogate',
+            ph.canonicalJson(loneMeta)); fail++; }
+        if (ph.packageContentHash(loneMeta, [{
+              path: 'passages.json',
+              bytes: ph.encodeUtf8('{"passages":[]}')}]) !==
+            '5576f1879153c16c60b998724ddfc4214302928f9148c0e951d728c3af2f44e0') {
+          console.log('FAIL packageContentHash lone surrogate ' +
+            'Python/TS agreement'); fail++; }
+        for (const slug of ['sanguo', 'three-kingdoms', 'alice',
+            'picture-book']) {
+          const root = process.argv[2] + '/' + slug;
+          const meta = JSON.parse(
+            fsH.readFileSync(root + '/meta.json', 'utf8'));
+          const idx = JSON.parse(fsH.readFileSync(
+            root + '/views/index.json', 'utf8')).views;
+          const files = ['passages.json', 'views/index.json',
+            ...idx.map(v => 'views/' + v)].map(path => ({
+              path, bytes: new Uint8Array(
+                fsH.readFileSync(root + '/' + path))}));
+          if (ph.packageContentHash(meta, files) !==
+              meta.contentHash) {
+            console.log('FAIL packageContentHash real', slug);
+            fail++; }
+          // The hash field's own value is excluded; any other
+          // meta change (title) changes the hash.
+          if (ph.packageContentHash(
+                {...meta, contentHash: 'f'.repeat(64)}, files) !==
+              meta.contentHash ||
+              ph.packageContentHash(
+                {...meta, title: meta.title + 'x'}, files) ===
+              meta.contentHash) {
+            console.log('FAIL packageContentHash meta scope', slug);
+            fail++; }
+        }
+      }
+      // Aligned splits: chunk-boundary fractions of zh/py/en
+      // stay within 0.06 on real sanguo Ch.1, ruby and flat,
+      // text preserved per field (was 0.18 worst pre-fix).
+      const pag17 = require(process.argv[1] + '/paginate.js');
+      const fs17 = require('fs');
+      const root17 = process.argv[2];
+      let ps17 = JSON.parse(fs17.readFileSync(
+        root17 + '/sanguo/passages.json')).passages.slice(0, 31);
+      const views17 = ['pinyin-layer', 'english-layer'].map(
+        n => JSON.parse(fs17.readFileSync(
+          root17 + '/sanguo/views/' + n + '.json')));
+      ps17 = rt17.mergeAugmentations(ps17, views17);
+      if (ps17.filter(x => x.segments).length !== 31) {
+        console.log('FAIL merge sanguo segments count'); fail++; }
+      let worst17 = 0;
+      for (const flat17 of [false, true])
+        for (const [w17, h17, ts17] of
+            [[393, 852, 17], [393, 852, 24], [912, 669, 17]]) {
+          const lay17 = pag17.readerLayout(w17, h17, '',
+            {railInset: 76, headerHeight: 72, footerHeight: 24});
+          const spreads17 = pag17.paginate(
+            ps17.map(x => flat17
+              ? {...x, segments: undefined} : {...x}),
+            lay17, pag17.typeSizes(ts17),
+            () => ({showPinyin: true, showEnglish: true,
+              spanCount: 0, hasMargin: false}));
+          const chunks17 = spreads17.flatMap(
+            sp => sp.columns.flat());
+          for (const orig17 of ps17) {
+            const cs17 = chunks17.filter(
+              c => c.id.split('#')[0] === orig17.id);
+            for (const f17 of ['zh', 'py', 'en'])
+              if (cs17.map(c => c[f17] || '').join('') !==
+                  orig17[f17]) {
+                console.log('FAIL aligned split text loss',
+                  orig17.id, f17); fail++; }
+            let zh17 = 0, py17 = 0, en17 = 0;
+            for (const c of cs17.slice(0, -1)) {
+              zh17 += c.zh?.length || 0;
+              py17 += c.py?.length || 0;
+              en17 += c.en?.length || 0;
+              worst17 = Math.max(worst17,
+                Math.abs(zh17 / orig17.zh.length -
+                  en17 / orig17.en.length),
+                Math.abs(zh17 / orig17.zh.length -
+                  py17 / orig17.py.length));
+            }
+          }
+        }
+      if (worst17 > 0.06) {
+        console.log('FAIL aligned split drift', worst17);
+        fail++; }
+      console.log('INFO build17 repair/merge/alignment units',
+        'worst split drift', worst17.toFixed(3));
     }
 
   }

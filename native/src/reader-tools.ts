@@ -2,7 +2,9 @@
 // spans, reading stats / time-left, read-aloud queue, and catalog
 // URL handling. No React Native imports — validate.py compiles and
 // unit-checks this file directly.
-import type {BookPackage, Passage, Span} from './types';
+import type {
+  BookPackage, Passage, Span, ViewPackage,
+} from './types';
 
 /* ---------------- Dictionary ----------------
  * On-device only. Entries come from the book package itself (vocab /
@@ -985,11 +987,21 @@ export function createSerialQueue(): SerialQueue {
 
 /** Library mutations as pure list transforms, applied by the
  * shell inside the serial queue against the CURRENT list (never
- * a stale closure snapshot). */
+ * a stale closure snapshot). Every install/replace mints a
+ * fresh installGeneration token: version+hash+source can all
+ * repeat across a remove+reinstall, the token cannot. */
+let generationCounter = 0;
+export function newInstallGeneration(): string {
+  generationCounter++;
+  return `${Date.now().toString(36)}-` +
+    `${generationCounter.toString(36)}-` +
+    Math.floor(Math.random() * 0xffffffff).toString(36);
+}
 export function upsertPackage(
   list: BookPackage[], pkg: BookPackage,
 ): BookPackage[] {
-  return [...list.filter(b => b.meta.slug !== pkg.meta.slug), pkg];
+  return [...list.filter(b => b.meta.slug !== pkg.meta.slug),
+    {...pkg, installGeneration: newInstallGeneration()}];
 }
 export function removePackage(
   list: BookPackage[], slug: string,
@@ -998,30 +1010,174 @@ export function removePackage(
 }
 export interface PackageUpdate {
   pkg: BookPackage;
-  /** Version of the installed copy the probe started from. */
+  /** Identity of the installed copy the probe/manual update
+   * started from. The merge guard compares ALL of it (build 17
+   * NO-GO: version alone let a slow probe overwrite a same-
+   * version reinstall from a different source, or a repaired
+   * copy whose hash had already changed). */
   baseVersion: number;
+  baseHash?: string;
+  baseSource: string;
+  baseGeneration?: string;
+  /** Token the applied copy carries, so the next probe's base
+   * differs from any probe still in flight. */
+  nextGeneration: string;
+  /** The meta promise this download was made against, persisted
+   * by the shell when the update does not land so the same
+   * promise is not re-downloaded on every launch. */
+  attempt?: UpdateAttempt;
 }
 /** Merge probed updates into the current library (generation
  * guard): an update lands only if that slug is still installed
- * at the version the probe read. A book removed mid-probe is not
- * resurrected, a book reinstalled/updated mid-probe is not
- * overwritten by the older probe, and books installed mid-probe
- * are untouched. */
+ * with the exact version, contentHash, source, and install
+ * generation the probe read. A book removed mid-probe is not
+ * resurrected, a book reinstalled/repaired/re-sourced mid-probe
+ * is not overwritten by the older probe, and books installed
+ * mid-probe are untouched. */
 export function applyPackageUpdates(
   list: BookPackage[], updates: PackageUpdate[],
-): {list: BookPackage[]; applied: number} {
-  if (!updates.length) return {list, applied: 0};
+): {list: BookPackage[]; applied: number; appliedSlugs: string[]} {
+  if (!updates.length)
+    return {list, applied: 0, appliedSlugs: []};
   const bySlug = new Map(updates.map(u => [u.pkg.meta.slug, u]));
-  let applied = 0;
+  const appliedSlugs: string[] = [];
   const next = list.map(b => {
     const u = bySlug.get(b.meta.slug);
-    if (u && (b.meta.version ?? 1) === u.baseVersion) {
-      applied++;
-      return u.pkg;
+    if (u && (b.meta.version ?? 1) === u.baseVersion &&
+        b.meta.contentHash === u.baseHash &&
+        b.source === u.baseSource &&
+        b.installGeneration === u.baseGeneration) {
+      appliedSlugs.push(b.meta.slug);
+      return {...u.pkg, installGeneration: u.nextGeneration};
     }
     return b;
   });
-  return {list: applied ? next : list, applied};
+  return {list: appliedSlugs.length ? next : list,
+    applied: appliedSlugs.length, appliedSlugs};
+}
+
+/** A persisted record of one update download attempt: the meta
+ * promise (version+hash) and the installed base it was tried
+ * against. When a source's meta keeps promising content its
+ * package does not carry, the probe records the attempt and
+ * does not download that same promise again for that same base
+ * — the hash-repair loop (re-download on every launch forever)
+ * the first build-17 probe still allowed when the served hash
+ * differed from both installed and promised. A changed promise,
+ * a changed base (reinstall/manual update), or the manual
+ * Update button all retry. */
+export interface UpdateAttempt {
+  slug: string;
+  /** Promised meta version/hash the download was made against. */
+  version: number;
+  contentHash?: string;
+  baseVersion: number;
+  baseHash?: string;
+  baseSource: string;
+  baseGeneration?: string;
+  at?: number;
+}
+export const MAX_UPDATE_ATTEMPTS = 200;
+export function guardUpdateAttempts(
+  raw: unknown,
+): Record<string, UpdateAttempt> {
+  const out: Record<string, UpdateAttempt> = Object.create(null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return out;
+  let kept = 0;
+  for (const [slug, v] of Object.entries(
+      raw as Record<string, unknown>)) {
+    if (kept >= MAX_UPDATE_ATTEMPTS) break;
+    if (!slug || slug.length > 200 || !v ||
+        typeof v !== 'object' || Array.isArray(v)) continue;
+    const a = v as Record<string, unknown>;
+    const num = (x: unknown) =>
+      typeof x === 'number' && Number.isFinite(x) ? x : undefined;
+    const str = (x: unknown, max: number) =>
+      typeof x === 'string' && x.length <= max ? x : undefined;
+    const version = num(a.version);
+    const baseVersion = num(a.baseVersion);
+    const baseSource = str(a.baseSource, 4096);
+    if (version === undefined || baseVersion === undefined ||
+        baseSource === undefined) continue;
+    const contentHash = str(a.contentHash, 128);
+    const baseHash = str(a.baseHash, 128);
+    const baseGeneration = str(a.baseGeneration, 128);
+    const at = num(a.at);
+    out[slug] = {slug, version, baseVersion, baseSource,
+      ...(contentHash ? {contentHash} : {}),
+      ...(baseHash ? {baseHash} : {}),
+      ...(baseGeneration ? {baseGeneration} : {}),
+      ...(at !== undefined ? {at} : {})};
+    kept++;
+  }
+  return out;
+}
+/** HTTP 5xx is the transient status class (integer only: a
+ * string/fractional/out-of-range status is not a status the
+ * download layer produced). */
+export function isTransientHttpStatus(status: unknown): boolean {
+  return typeof status === 'number' &&
+    Number.isInteger(status) && status >= 500 && status <= 599;
+}
+/** The ONLY status class that may fall back as a missing
+ * optional package file (unhashed): integer HTTP 4xx. Every
+ * other non-ok status — 3xx the runtime surfaced instead of
+ * following, 0 (no status), 5xx, out-of-range 600+, a
+ * fractional/string status — is a download failure, not
+ * evidence the file is absent, and throws httpDownloadError
+ * in store.ts (residual: the old transient-only gate let
+ * 302/0/600 silently strip passages/views/viewer). */
+export function isOptionalFileMissingStatus(
+    status: unknown): boolean {
+  return typeof status === 'number' &&
+    Number.isInteger(status) && status >= 400 && status <= 499;
+}
+/** Transient vs deterministic update-download failure
+ * (re-validation NO-GO, final round): only a transient
+ * failure — network, timeout, HTTP 5xx, caller cancellation
+ * — may retry on the next launch unrecorded. Every
+ * deterministic content error (invalid JSON, download/guard
+ * caps, missing passages/views, HTTP 4xx, hash mismatch,
+ * redirect refusal, malformed EPUB…) records the attempt,
+ * because the same meta promise served the same broken
+ * package will fail identically on every launch — the
+ * hash-repair loop.
+ *
+ * Classification is by the download layer's TYPED kind/status
+ * ONLY (download.ts DownloadError, duck-typed to keep this
+ * module dependency-free): kind network/timeout/aborted, or
+ * kind http with a 5xx status. Message text, error name, and
+ * a bare status never classify — error messages embed
+ * untrusted package text (a listed view file literally named
+ * "network error.json" or "HTTP 503.json" puts that substring
+ * into its guard/cap/invalid-JSON error), and substring
+ * matching let such a deterministic failure impersonate a
+ * transient one and re-download on every launch. Guard and
+ * other plain Errors carry no kind, so they are always
+ * deterministic; every genuinely transient path in
+ * download.ts/store.ts throws a typed DownloadError. */
+export function isTransientUpdateError(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const err = e as {kind?: unknown; status?: unknown};
+  if (err.kind === 'network' || err.kind === 'timeout' ||
+      err.kind === 'aborted')
+    return true;
+  if (err.kind === 'http')
+    return isTransientHttpStatus(err.status);
+  return false;
+}
+function attemptMatchesBase(
+  a: UpdateAttempt, pkg: BookPackage,
+  promise: {version: number; contentHash?: string},
+): boolean {
+  return a.slug === pkg.meta.slug &&
+    a.version === promise.version &&
+    a.contentHash === promise.contentHash &&
+    a.baseVersion === (pkg.meta.version ?? 1) &&
+    a.baseHash === pkg.meta.contentHash &&
+    a.baseSource === pkg.source &&
+    a.baseGeneration === pkg.installGeneration;
 }
 
 /** meta.json URL for a folder-package source (the source fetch
@@ -1038,20 +1194,281 @@ export function packageMetaUrl(source: string): string {
  * every installed package in full on every launch/refresh and
  * discarded it when unchanged. A slug change at the source is
  * not an update of this book. Fetchers are injected so the
- * probe is fixture-checkable without the network. */
+ * probe is fixture-checkable without the network.
+ *
+ * Build 17 repair: equal version + different contentHash also
+ * downloads. Build 16 added ruby segments to sanguo at the same
+ * meta.version 4 devices already held, so this probe returned
+ * null forever and ruby never reached the device — a content
+ * change without a version bump must still repair. The hash is
+ * over canonical meta + passages + views (package-hash.ts); an
+ * installed copy predating hashes has none, so a hashed source
+ * repairs it once. A downgrade (lower version) never repairs.
+ *
+ * Build 17 NO-GO round: the downloaded package must match the
+ * meta promise exactly — same slug, same version, and when
+ * meta carries a hash, that hash (fetchPackage also recomputes
+ * the hash over the downloaded bytes). Any mismatch — and any
+ * deterministic content error from the full download (invalid
+ * JSON, caps, missing passages, HTTP 4xx; re-validation
+ * NO-GO) — records a persisted attempt (opts.onAttempt) and
+ * the same promise is not downloaded again for the same
+ * installed base, so an inconsistent source cannot loop the
+ * repair on every launch. Only transient network/timeout/
+ * HTTP 5xx failures retry unrecorded. */
 export async function probePackageUpdate(
   pkg: BookPackage,
-  fetchMeta: (metaUrl: string) =>
-    Promise<{slug: string; version?: number} | null>,
+  fetchMeta: (metaUrl: string) => Promise<{
+    slug: string; version?: number; contentHash?: string;
+  } | null>,
   fetchFull: (source: string) => Promise<BookPackage>,
+  opts?: {
+    lastAttempt?: UpdateAttempt | null;
+    onAttempt?: (a: UpdateAttempt) => void | Promise<void>;
+  },
 ): Promise<PackageUpdate | null> {
   const meta = await fetchMeta(packageMetaUrl(pkg.source));
   if (!meta || meta.slug !== pkg.meta.slug) return null;
   const baseVersion = pkg.meta.version ?? 1;
-  if ((meta.version ?? 1) <= baseVersion) return null;
-  const fresh = await fetchFull(pkg.source);
-  if (fresh.meta.slug !== pkg.meta.slug) return null;
-  return {pkg: fresh, baseVersion};
+  const sourceVersion = meta.version ?? 1;
+  if (sourceVersion < baseVersion) return null;
+  const hashRepair = sourceVersion === baseVersion &&
+    !!meta.contentHash &&
+    meta.contentHash !== pkg.meta.contentHash;
+  if (sourceVersion === baseVersion && !hashRepair) return null;
+  const promise = {version: sourceVersion,
+    ...(meta.contentHash ? {contentHash: meta.contentHash} : {})};
+  if (opts?.lastAttempt &&
+      attemptMatchesBase(opts.lastAttempt, pkg, promise))
+    return null; // already tried this promise against this base
+  const attempt: UpdateAttempt = {
+    slug: pkg.meta.slug, ...promise, baseVersion,
+    ...(pkg.meta.contentHash
+      ? {baseHash: pkg.meta.contentHash} : {}),
+    baseSource: pkg.source,
+    ...(pkg.installGeneration
+      ? {baseGeneration: pkg.installGeneration} : {}),
+    at: Date.now(),
+  };
+  let fresh: BookPackage;
+  try {
+    fresh = await fetchFull(pkg.source);
+  } catch (e) {
+    // Deterministic content errors record the attempt so
+    // launch does not re-download the same broken promise
+    // forever: hash mismatch/unverifiable, invalid JSON,
+    // caps, missing passages/views, HTTP 4xx, guard refusals
+    // (isTransientUpdateError). Only transient network/
+    // timeout/HTTP 5xx (and caller cancellation) propagate
+    // unrecorded — checkUpdate treats them as no update this
+    // launch and the next launch retries.
+    if (!isTransientUpdateError(e)) {
+      await opts?.onAttempt?.(attempt);
+      return null;
+    }
+    throw e;
+  }
+  if (fresh.meta.slug !== pkg.meta.slug ||
+      (fresh.meta.version ?? 1) !== sourceVersion ||
+      (meta.contentHash &&
+        fresh.meta.contentHash !== meta.contentHash)) {
+    // Source meta promised one package, served another: drop
+    // the update and remember the attempt so launch does not
+    // re-download it in a loop.
+    await opts?.onAttempt?.(attempt);
+    return null;
+  }
+  return {pkg: fresh, baseVersion,
+    baseHash: pkg.meta.contentHash, baseSource: pkg.source,
+    baseGeneration: pkg.installGeneration,
+    nextGeneration: newInstallGeneration(), attempt};
+}
+
+/** Manual Update refusal (build 17 NO-GO): the detail-sheet
+ * Update re-downloads unconditionally to repair a stale copy,
+ * but it must never silently downgrade — a source that rolled
+ * back (or was replaced by an older edition) is refused by
+ * name, installed copy untouched. Equal version (hash repair)
+ * and newer versions pass; a slug change is a different book. */
+export function manualUpdateRefusal(
+  installed: BookPackage, fresh: BookPackage,
+): string | null {
+  if (fresh.meta.slug !== installed.meta.slug)
+    return `Source now serves a different book ` +
+      `(${fresh.meta.slug})`;
+  const from = installed.meta.version ?? 1;
+  const to = fresh.meta.version ?? 1;
+  if (to < from)
+    return `Source serves version ${to}, older than the ` +
+      `installed version ${from} — downgrade refused`;
+  return null;
+}
+
+/** Deep links (build 17 NO-GO): books://install?url=… must
+ * never install or overwrite silently — any app or web page
+ * can open the link. The shell shows a confirmation sheet
+ * (host, slug, version, overwrite/downgrade relation) and only
+ * the reader's tap installs. The one exemption is a loopback
+ * target with no same-slug book installed: that is the CI
+ * simulator seed (and a developer's own local server), which
+ * cannot be reached by a remote page; a loopback overwrite or
+ * downgrade still needs consent. */
+export type DeepLink =
+  | {kind: 'install'; target: string; open: boolean}
+  | {kind: 'open'; slug: string};
+export function parseDeepLink(url: string): DeepLink | null {
+  if (!url.startsWith('books://')) return null;
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'install') {
+      const target = u.searchParams.get('url');
+      if (!target) return null;
+      return {kind: 'install', target,
+        open: u.searchParams.get('open') === '1'};
+    }
+    if (u.hostname === 'open') {
+      const slug = decodeURIComponent(u.pathname.replace(/^\//, ''));
+      return slug ? {kind: 'open', slug} : null;
+    }
+  } catch { /* malformed link: ignore */ }
+  return null;
+}
+/** Loopback only — localhost, *.localhost, 127.0.0.0/8, ::1.
+ * LAN/private addresses (192.168…, 10…) are NOT exempt: another
+ * device on the network is not the reader's own CI seed. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:')
+      return false;
+    const host = u.hostname.toLowerCase()
+      .replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host.endsWith('.localhost') ||
+      host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  } catch { return false; }
+}
+export type InstallRelation =
+  'new' | 'overwrite' | 'downgrade' | 'same-version';
+export function installRelation(
+  existing: BookPackage | undefined, incomingVersion: number,
+): InstallRelation {
+  if (!existing) return 'new';
+  const from = existing.meta.version ?? 1;
+  if (incomingVersion < from) return 'downgrade';
+  if (incomingVersion === from) return 'same-version';
+  return 'overwrite';
+}
+/** Consent is required for every deep-link install except a
+ * loopback target installing a slug that is not already
+ * present. Overwrite/downgrade/same-version replacement always
+ * needs the sheet, loopback included. */
+export function deepLinkNeedsConsent(
+  target: string, existing: BookPackage | undefined,
+): boolean {
+  return !(isLoopbackUrl(target) && !existing);
+}
+/** Redirect final-URL policy for a deep-link install
+ * (re-validation NO-GO): consent/exemption is decided from
+ * the link target, but downloads follow redirects — a
+ * loopback server redirecting to a remote host would install
+ * remote content under the loopback exemption, and a
+ * consented host redirecting elsewhere would install from a
+ * host the sheet never named. So every file of a deep-link
+ * install is checked at the download layer
+ * (DownloadOpts.finalUrlCheck) against where it actually
+ * landed: loopback targets must land on loopback; consented
+ * targets must land on the same host (hostname+port, as the
+ * sheet displays it). An https target may not downgrade to
+ * http. Returns a refusal message, or null to accept. */
+export function deepLinkFinalUrlCheck(
+  target: string,
+): (finalUrl: string) => string | null {
+  let targetUrl: URL | null = null;
+  try { targetUrl = new URL(target); } catch { /* refused below */ }
+  const loopback = isLoopbackUrl(target);
+  return (finalUrl: string) => {
+    let fin: URL;
+    try { fin = new URL(finalUrl); } catch {
+      return 'Install refused: download landed on an ' +
+        'unparseable final URL.';
+    }
+    if (fin.protocol !== 'http:' && fin.protocol !== 'https:')
+      return `Install refused: download redirected to ` +
+        `${fin.protocol}//${fin.host.slice(0, 100)} — ` +
+        'not an http(s) URL.';
+    if (targetUrl?.protocol === 'https:' &&
+        fin.protocol === 'http:')
+      return `Install refused: ${targetUrl.host} redirected ` +
+        `down to http://${fin.host.slice(0, 100)}.`;
+    if (loopback)
+      return isLoopbackUrl(finalUrl) ? null
+        : `Install refused: loopback link redirected to ` +
+          `${fin.host.slice(0, 100)} — the loopback ` +
+          'exemption covers loopback content only.';
+    if (!targetUrl || fin.host !== targetUrl.host)
+      return `Install refused: ${targetUrl?.host ?? target} ` +
+        `redirected to ${fin.host.slice(0, 100)} — consent ` +
+        'covers the named host only.';
+    return null;
+  };
+}
+/** A folder-package URL (…/slug/ or …/meta.json) can be
+ * identified from meta.json alone, so consent precedes the
+ * full download; an .epub/extensionless target carries its
+ * slug/version inside the file, so it is downloaded+parsed
+ * (capped, guarded) first and consent precedes the install. */
+export function isPackageUrl(url: string): boolean {
+  try {
+    const path = new URL(url).pathname;
+    return path.endsWith('/') || /\.json$/i.test(path);
+  } catch { return false; }
+}
+
+/** Merge view augmentations over base passages (build 17,
+ * extracted from App.tsx so it is fixture-checkable). Views
+ * apply in order — book views first, agent views last, so a
+ * user-built layer overrides book-provided fields (SPEC
+ * precedence) — field by field: an english layer carrying only
+ * `en` never disturbs an earlier pinyin layer's py/segments.
+ * The cross-field rule: an augmentation that replaces `zh`
+ * without supplying its own segments invalidates earlier
+ * segments — and earlier py when it supplies none — because
+ * they annotated the OLD zh. Supplying a fresh `py` does not
+ * rescue stale segments (build 17 NO-GO: zh+py without
+ * segments kept ruby for the previous characters). Segments
+ * whose text does not concatenate to the merged zh drop too;
+ * flat py remains the fallback. */
+export function mergeAugmentations(
+  passages: Passage[], views: ViewPackage[],
+): Passage[] {
+  const aug: Record<string, Partial<Passage>> = Object.create(null);
+  for (const v of views)
+    for (const a of v.augmentations ?? []) {
+      const {passageId, ...fields} = a;
+      const prev = aug[passageId] ?? {};
+      const next: Partial<Passage> = {...prev, ...fields};
+      if (fields.zh !== undefined && fields.zh !== prev.zh) {
+        if (fields.segments === undefined) delete next.segments;
+        if (fields.py === undefined) delete next.py;
+      }
+      aug[passageId] = next;
+    }
+  return passages.map(p => {
+    const a = aug[p.id];
+    if (!a) return {...p};
+    const merged: Passage = {...p, ...a};
+    // Same rule against the base passage's own py/segments:
+    // a zh override drops base segments unless the augmentation
+    // supplies its own, regardless of any py it carries.
+    if (a.zh !== undefined && a.zh !== p.zh) {
+      if (a.segments === undefined) delete merged.segments;
+      if (a.py === undefined) delete merged.py;
+    }
+    if (merged.segments && merged.zh !== undefined &&
+        merged.segments.map(s => s.text).join('') !== merged.zh)
+      delete merged.segments;
+    return merged;
+  });
 }
 
 /** Phrase-highlight range inside one pagination chunk, by exact

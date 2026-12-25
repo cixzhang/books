@@ -205,6 +205,12 @@ export function guardMeta(raw: unknown): BookMeta {
       ? {demoText: stringOf(raw.demoText, 500)} : {}),
     ...(finiteOf(raw.version) !== undefined
       ? {version: finiteOf(raw.version)} : {}),
+    // contentHash is a sha256 hex digest or it is not a hash:
+    // a malformed value drops (probe treats the package as
+    // unhashed) instead of driving repair downloads.
+    ...(typeof raw.contentHash === 'string' &&
+        /^[0-9a-f]{64}$/.test(raw.contentHash)
+      ? {contentHash: raw.contentHash} : {}),
     ...(chapters ? {chapters} : {}),
     ...(metaSettings ? {settings: metaSettings} : {}),
     ...(isRecord(raw.viewer) ? {viewer: {

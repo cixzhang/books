@@ -168,3 +168,33 @@ checklist; record pass/fail + evidence per item, don't wave through.
       re-paginates without cutoff, daily goal progress/streak
       accumulate across books (validate.py automated for
       library-tools units)
+
+- [ ] Build-14 candidate: OPDS catalog with search link shows
+      Search box, results browse/install; EPUB with illustrations
+      renders images contain-fit with captions, no cutoff;
+      practice stroke-order animates + Replay (validate.py
+      automated for opds/epub/guard units)
+
+- [ ] Build-15 candidate: sync export (share completes before the
+      sync timestamp records; dismissed share leaves it unchanged;
+      removed book's retained notes/progress are in the bundle),
+      paste-import confirm discloses catalog fetch + settings
+      overwrite, merge keeps furthest progress/union marks, a
+      future-dated or over-cap bundle rejects by name with nothing
+      imported; agent packet export, paste-install a valid view
+      (augmentations/settings/entities/strokes apply, defaults
+      show), half-valid/unknown-passageId/`__proto__` views reject
+      by name, install immediately on reader open (before load)
+      keeps previously installed views, disable + rollback stays
+      disabled, aggregate-cap install rejects by name; picture
+      book opens full-screen, hotspots navigate + sync progress,
+      escape/Standard reader always present, invalid viewer
+      package falls back to the standard frame (validate.py
+      automated for sync/agent/viewer units + NO-GO fixtures;
+      NO-GO round 2: viewer stored roundtrip guard->JSON->
+      re-guard on the demo package, collect path omits unchosen
+      default sort/goal while chosen defaults sync, first
+      import fills missing only, over-cap export fails by name
+      before share — verify on Duo: install picture-book,
+      relaunch, viewer still opens; export from a fresh install
+      and first-import it on a device with settings set)

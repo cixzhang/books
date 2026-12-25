@@ -494,11 +494,25 @@ export function humanRef(id: string): string {
 
 const SPLIT_CLOSING = '，。、；：？！」』）】〉》·…—─﹔”’〕〗％｡､.,;:?!)]}%';
 const SPLIT_OPENING = '「『（【〈《([{“‘';
-function splitText(text: string, frac: number): [string, string] {
+function splitText(text: string, frac: number,
+    tight = false): [string, string] {
   const target = Math.max(1, Math.floor(text.length * frac));
   const stops = '。！？；.!?;，,、 ';
   let cut = target;
-  for (let i = target; i > Math.max(target * 0.5, target - 200); i--) if (stops.includes(text[i])) { cut = i + 1; break; }
+  // Tight (build 17, secondary fields in an aligned split):
+  // snap only to a nearby word break. The wide window let en
+  // snap back to an earlier sentence end, reintroducing the
+  // zh/en drift the aligned fraction just removed.
+  // Primary snap is bounded too (build 17): the old half-text
+  // window could snap zh far back to a sentence end, and with
+  // aligned fields the whole head shrank with it, underfilling
+  // columns (three-kingdoms actual-fill median fell under the
+  // 0.84 gate). A sentence/comma break within 15% / 60 chars
+  // is still preferred; past that the cut stays at target.
+  const floor = tight
+    ? Math.max(target - 24, Math.floor(target * 0.92))
+    : Math.max(Math.floor(target * 0.85), target - 60);
+  for (let i = target; i > floor; i--) if (stops.includes(text[i])) { cut = i + 1; break; }
   // Kinsoku chunk boundary (validator NO-GO round 2): never cut
   // before closing punctuation or after opening punctuation —
   // walk the cut back (bounded) until the boundary is clean.
@@ -506,6 +520,42 @@ function splitText(text: string, frac: number): [string, string] {
       (SPLIT_CLOSING.includes(text[cut]) ||
        SPLIT_OPENING.includes(text[cut - 1])); guard++) cut--;
   return [text.slice(0, cut), text.slice(cut)];
+}
+
+/** Split every field of a passage at ONE aligned boundary
+ * (build 17). The old code cut zh/py/en independently at the
+ * same nominal fraction, but splitText snaps each field back
+ * to its own punctuation/space: zh snapped to an earlier
+ * sentence end while py/en (spaces everywhere) cut at the
+ * target, so a chunk routinely held one zh sentence beside
+ * py/en running half a sentence ahead — "zh/py don't match
+ * en" on device. Now the primary field (zh, else en, else py)
+ * chooses the boundary and the other fields cut at that
+ * boundary's actual fraction of the primary, snapped only to
+ * their nearest word break. Ruby segments already slice by
+ * the zh cut, so readings stay with their characters.
+ * Returns null when any field would cut empty (caller falls
+ * back / gives up); text is preserved exactly per field. */
+function splitFieldsAligned<T extends Passage>(
+    p: T, frac: number):
+    Partial<Record<'zh' | 'py' | 'en', [string, string]>> | null {
+  const fields = (['zh', 'py', 'en'] as const)
+    .filter(f => p[f]);
+  if (!fields.length) return null;
+  const primary = p.zh ? 'zh' : p.en ? 'en' : 'py';
+  const primaryText = p[primary]!;
+  const [pHead, pTail] = splitText(primaryText, frac);
+  if (!pHead || !pTail) return null;
+  const actual = pHead.length / primaryText.length;
+  const out: Partial<Record<'zh' | 'py' | 'en',
+    [string, string]>> = {[primary]: [pHead, pTail]};
+  for (const f of fields) {
+    if (f === primary) continue;
+    const [a, b] = splitText(p[f]!, actual, true);
+    if (!a || !b) return null;
+    out[f] = [a, b];
+  }
+  return out;
 }
 
 /** Split a passage so its head fits `remaining` dp (estimated).
@@ -526,15 +576,13 @@ function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
     // highlights intersect their stored range with these.
     head.offsets = {...(p.offsets ?? {})};
     tail.offsets = {...(p.offsets ?? {})};
-    let any = false; let ok = true;
+    const parts = splitFieldsAligned(p, frac);
+    if (!parts) return null;
     for (const f of ['zh', 'py', 'en'] as const) {
-      const v = p[f]; if (!v) continue;
-      const [a, b] = splitText(v, frac);
-      if (!a || !b) { ok = false; break; }
-      head[f] = a; tail[f] = b; any = true;
-      tail.offsets[f] = (p.offsets?.[f] ?? 0) + a.length;
+      const part = parts[f]; if (!part) continue;
+      head[f] = part[0]; tail[f] = part[1];
+      tail.offsets[f] = (p.offsets?.[f] ?? 0) + part[0].length;
     }
-    if (!ok || !any) return null;
     // Ruby segments slice with zh (build 16): head/tail keep the
     // readings for exactly their characters.
     if (p.segments && p.zh) {
@@ -667,10 +715,12 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
     const head: T = {...cur}; const tail: T = {...cur};
     head.offsets = {...(cur.offsets ?? {})};
     tail.offsets = {...(cur.offsets ?? {})};
+    const parts = splitFieldsAligned(cur, frac);
+    if (!parts) { out.push(cur); continue; }
     for (const f of ['zh', 'py', 'en'] as const) {
-      const v = cur[f]; if (!v) continue;
-      const [a, b] = splitText(v, frac); head[f] = a; tail[f] = b;
-      tail.offsets[f] = (cur.offsets?.[f] ?? 0) + a.length;
+      const part = parts[f]; if (!part) continue;
+      head[f] = part[0]; tail[f] = part[1];
+      tail.offsets[f] = (cur.offsets?.[f] ?? 0) + part[0].length;
     }
     if (cur.segments && cur.zh) {
       const cutAt = head.zh?.length ?? 0;

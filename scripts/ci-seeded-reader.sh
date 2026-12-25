@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Seeded reader simulator gate (build 17, re-validation NO-GO).
+#
+# Run from native/ with the simulator .app as $1. Both CI jobs
+# run this exact script — the push/PR build job and the
+# TestFlight job (before archive/upload) — so a shipped build
+# has passed the same gate as a PR build.
+#
+# Phases, all on the real iPhone Duo simulator, both displays:
+#   1. fresh install -> empty-library shots
+#   2. books://install loopback seed of the real sanguo
+#      package (served from this repo on 127.0.0.1; the same
+#      guarded install path as QR/catalog, no bundled data)
+#      -> seeded reader shots; the pinyin layer must appear
+#      in the HTTP log (ruby evidence chain)
+#   3. terminate + relaunch + books://open/sanguo -> reopen
+#      shots. This is what distinguishes a reader from a
+#      consent sheet: a sheet differs from the library just
+#      as a reader does, but installs nothing, so after
+#      relaunch the open link lands on the library and
+#      check-sim-shots.py fails the match.
+#
+# Simulator evidence only, never a device verdict (AGENTS
+# #9/#23); no OCR proof of ruby glyphs.
+set -euo pipefail
+
+APP=${1:?usage: ci-seeded-reader.sh <path-to-simulator-.app>}
+test -d "$APP"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BUNDLE=com.cixzhang.books
+mkdir -p sim-shots
+
+UDID=$(xcrun simctl list devices available | grep -F "iPhone Duo" \
+  | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}' | tail -1)
+if [ -z "$UDID" ]; then
+  echo "::error::No iPhone Duo simulator for seeded reader shots"
+  exit 1
+fi
+echo "iPhone Duo simulator $UDID, app $APP"
+
+cleanup() {
+  kill "$(cat /tmp/tb-http.pid 2>/dev/null)" 2>/dev/null || true
+  xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+(cd "$ROOT" && python3 -m http.server 8123 \
+  >/tmp/tb-http.log 2>&1 & echo $! > /tmp/tb-http.pid)
+sleep 2
+curl -sf http://127.0.0.1:8123/sanguo/meta.json | head -c 200
+echo
+
+shot() { # $1 = file stem; both Duo displays, gated (no || true)
+  for D in 1 3; do
+    xcrun simctl io "$UDID" screenshot --display=$D \
+      "sim-shots/$1-display$D.png"
+    test -s "sim-shots/$1-display$D.png"
+  done
+}
+running() {
+  xcrun simctl spawn "$UDID" launchctl list \
+    | grep -q "$BUNDLE" || {
+      echo "::error::app not running ($1; crash?)"
+      cat /tmp/tb-http.log
+      exit 1
+    }
+}
+
+xcrun simctl boot "$UDID" || true
+xcrun simctl bootstatus "$UDID" -b
+# Fresh install: the loopback deep-link exemption covers a
+# new slug only; an overwrite would (correctly) stop at the
+# consent sheet and the reopen phase below would fail.
+xcrun simctl uninstall "$UDID" "$BUNDLE" || true
+xcrun simctl install "$UDID" "$APP"
+xcrun simctl launch "$UDID" "$BUNDLE"
+sleep 5
+running "after fresh launch"
+shot iPhone-Duo
+
+xcrun simctl openurl "$UDID" \
+  "books://install?url=http%3A%2F%2F127.0.0.1%3A8123%2Fsanguo%2F&open=1"
+sleep 20
+running "after seeded install"
+for F in sanguo/meta.json sanguo/passages.json \
+    sanguo/views/index.json sanguo/views/pinyin-layer.json \
+    sanguo/views/english-layer.json; do
+  grep -q "$F" /tmp/tb-http.log || {
+    echo "::error::seeded install never fetched $F"
+    cat /tmp/tb-http.log
+    exit 1
+  }
+done
+shot sanguo-reader
+
+# Second phase: relaunch and open the installed book by slug.
+# A consent sheet (nothing installed) cannot reproduce the
+# reader here; check-sim-shots.py compares the phases.
+xcrun simctl terminate "$UDID" "$BUNDLE" || true
+sleep 2
+xcrun simctl launch "$UDID" "$BUNDLE"
+sleep 5
+xcrun simctl openurl "$UDID" "books://open/sanguo"
+sleep 8
+running "after relaunch + books://open/sanguo"
+shot sanguo-reopen
+
+for STEM in iPhone-Duo sanguo-reader sanguo-reopen; do
+  for D in 1 3; do
+    sips -s format bmp "sim-shots/$STEM-display$D.png" \
+      --out "sim-shots/$STEM-display$D.bmp" >/dev/null
+  done
+done
+python3 "$ROOT/scripts/check-sim-shots.py" sim-shots
+ls -la sim-shots

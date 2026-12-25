@@ -7,15 +7,20 @@ import {
 } from './library-tools';
 import {
   MAX_CATALOG_CONCURRENCY, MAX_META_CONCURRENCY, clampFutureMs,
-  createSerialQueue, dedupeCatalogUrls,
+  createSerialQueue, dedupeCatalogUrls, guardUpdateAttempts,
+  isOptionalFileMissingStatus, manualUpdateRefusal,
+  newInstallGeneration, packageMetaUrl,
   mapWithConcurrency, probePackageUpdate, type PackageUpdate,
+  type UpdateAttempt,
 } from './reader-tools';
+import {packageContentHash} from './package-hash';
 import {MAX_EPUB_BYTES, isEpubBytes, parseEpub} from './epub';
 import {
   MAX_CATALOG_BYTES, MAX_CATALOG_ENTRIES, MAX_META_BYTES,
   MAX_PACKAGE_VIEWS, MAX_PASSAGES_BYTES, MAX_VIEW_BYTES,
-  MAX_VIEWS_TOTAL_BYTES,
+  MAX_VIEWS_TOTAL_BYTES, DownloadError, httpDownloadError,
   fetchCapped, fetchCappedJson, fetchCappedText,
+  type DownloadOpts,
 } from './download';
 import {
   isSearchTemplate, parseOpenSearch, parseOpds, type OpdsFeed,
@@ -54,6 +59,7 @@ export const key = {
   libraryPrefs: 'books.libraryPrefs.v1',
   dailyReading: 'books.dailyReading.v1',
   agentViews: (slug: string) => `books.agentViews.${slug}`,
+  updateAttempts: 'books.updateAttempts.v1',
   syncSyncedAt: 'books.syncSyncedAt.v1',
   syncSlugIndex: 'books.syncSlugIndex.v1',
 };
@@ -124,6 +130,9 @@ export async function loadInstalled(): Promise<BookPackage[]> {
         out.push({meta, passages, spans, views,
           ...(viewer ? {viewer} : {}),
           source: typeof pkg.source === 'string' ? pkg.source : '',
+          ...(typeof pkg.installGeneration === 'string' &&
+              pkg.installGeneration.length <= 128
+            ? {installGeneration: pkg.installGeneration} : {}),
           ...(pkg.sourceKind === 'epub' || pkg.sourceKind === 'package'
             ? {sourceKind: pkg.sourceKind} : {}),
           ...(typeof pkg.coverUrl === 'string' &&
@@ -137,7 +146,9 @@ export async function loadInstalled(): Promise<BookPackage[]> {
   } catch { return []; }
 }
 export async function saveInstalled(pkgs: BookPackage[]) {
-  await AsyncStorage.setItem(INSTALLED, JSON.stringify(pkgs));
+  // finalUrl is transient download evidence, never persisted.
+  await AsyncStorage.setItem(INSTALLED, JSON.stringify(
+    pkgs.map(({finalUrl: _finalUrl, ...rest}) => rest)));
 }
 export async function getJSON<T>(k: string, fallback: T): Promise<T> {
   try { const v = await AsyncStorage.getItem(k); return v ? JSON.parse(v) : fallback; }
@@ -147,18 +158,51 @@ export async function setJSON(k: string, v: unknown) {
   await AsyncStorage.setItem(k, JSON.stringify(v));
 }
 
+/** Deep-link installs pass a redirect final-URL policy
+ * (reader-tools deepLinkFinalUrlCheck) that every file of the
+ * package must satisfy at the download layer: loopback
+ * exemption requires a loopback final URL, consent requires
+ * the consented host. Catalog/manual/update fetches pass
+ * none — their redirects are the source's own business,
+ * guarded by slug/version/hash. */
+export interface FetchPackageOpts {
+  finalUrlCheck?: DownloadOpts['finalUrlCheck'];
+}
+/** Deterministic download verdicts (cap, invalid JSON,
+ * redirect refusal) are never swallowed into an optional-file
+ * fallback. Transient failures (network/timeout/5xx) of an
+ * optional package file are not swallowed either (final
+ * NO-GO): they throw regardless of whether meta carries a
+ * contentHash, because falling back would silently strip
+ * that file (views, a listed view, passages) from the
+ * installed copy and — same version, no hash drift — the
+ * probe would never repair it. Only a deterministic missing
+ * file (integer HTTP 400-499, e.g. 404) is the optional-file
+ * fallback signal, and only for an unhashed package; every
+ * other non-ok status (302/0/600/5xx/…) throws
+ * httpDownloadError. */
+function isDeterministicDownloadError(e: Error): boolean {
+  return e instanceof DownloadError &&
+    (e.kind === 'cap' || e.kind === 'invalid-json' ||
+     e.kind === 'redirect');
+}
+
 /** Fetch + parse a single .epub (URL, QR target, OPDS acquisition,
  * or a picked file's uri). Bytes are sniffed (PK zip magic), so an
  * extensionless acquisition URL works the same as a .epub one. */
-export async function fetchEpub(url: string): Promise<BookPackage> {
+export async function fetchEpub(
+  url: string, opts?: FetchPackageOpts,
+): Promise<BookPackage> {
   // Scheme allowlist (round 5): install URLs come from catalogs,
   // QR codes, and typed input — http/https only, never file:/data:.
   const clean = httpUrlOf(url);
   if (!clean) throw new Error('Book URL must be an http(s) URL');
-  const {ok, status, bytes} = await fetchCapped(clean, MAX_EPUB_BYTES, 'EPUB');
-  if (!ok) throw new Error(`EPUB: HTTP ${status}`);
+  const {ok, status, bytes, finalUrl} = await fetchCapped(
+    clean, MAX_EPUB_BYTES, 'EPUB',
+    {finalUrlCheck: opts?.finalUrlCheck});
+  if (!ok) throw httpDownloadError('EPUB', status, finalUrl);
   if (!isEpubBytes(bytes)) throw new Error('That URL is not an EPUB file');
-  return parseEpub(bytes, clean);
+  return {...parseEpub(bytes, clean), finalUrl};
 }
 export function importEpubBytes(bytes: Uint8Array, name: string): BookPackage {
   if (!isEpubBytes(bytes)) throw new Error('That file is not an EPUB');
@@ -176,57 +220,99 @@ export function importEpubBytes(bytes: Uint8Array, name: string): BookPackage {
  * package in place preserves them (passage IDs are stable). */
 export async function fetchPackage(
   url: string, hint?: 'epub' | 'package',
+  opts?: FetchPackageOpts,
 ): Promise<BookPackage> {
   const clean = httpUrlOf(url);
   if (!clean) throw new Error('Book URL must be an http(s) URL');
+  const finalUrlCheck = opts?.finalUrlCheck;
   if (hint === 'epub' || /\.epub($|[?#])/i.test(clean))
-    return fetchEpub(clean);
+    return fetchEpub(clean, opts);
   // Extensionless non-folder URL: could be an OPDS acquisition or a
   // bare file. Sniff it instead of guessing meta.json beside it.
   if (hint !== 'package' && !clean.endsWith('/') &&
       !/\.json($|[?#])/i.test(clean)) {
-    const res = await fetchCapped(clean, MAX_EPUB_BYTES, 'Book URL')
+    const res = await fetchCapped(clean, MAX_EPUB_BYTES, 'Book URL',
+      {finalUrlCheck})
       .catch((e: Error) => {
-        // A cap abort is a named verdict, not "unreachable".
-        if (/cap$|timed out/.test(e.message)) throw e;
+        // Cap/timeout/aborted/redirect verdicts are named, not
+        // "unreachable"; a network failure is unreachable
+        // (transient for the update probe, typed as such).
+        if (isDeterministicDownloadError(e) ||
+            (e instanceof DownloadError &&
+              (e.kind === 'timeout' || e.kind === 'aborted')))
+          throw e;
         return null;
       });
     if (res?.ok) {
-      if (isEpubBytes(res.bytes)) return parseEpub(res.bytes, clean);
+      if (isEpubBytes(res.bytes))
+        return {...parseEpub(res.bytes, clean),
+          finalUrl: res.finalUrl};
       throw new Error('That URL is neither a book package nor an EPUB');
     }
-    throw new Error(`Book URL: HTTP ${res?.status ?? 'unreachable'}`);
+    if (res) throw httpDownloadError('Book URL', res.status,
+      res.finalUrl);
+    throw new DownloadError('Book URL: HTTP unreachable',
+      'network');
   }
   const base = clean.endsWith('.json')
     ? clean.replace(/[^/]+$/, '') : clean.replace(/\/?$/, '/');
   const metaRes = await fetchCappedJson<unknown>(
-    base + 'meta.json', MAX_META_BYTES, 'meta.json');
-  if (!metaRes.ok) throw new Error(`meta.json: HTTP ${metaRes.status}`);
+    base + 'meta.json', MAX_META_BYTES, 'meta.json',
+    {cacheBust: true, finalUrlCheck});
+  if (!metaRes.ok)
+    throw httpDownloadError('meta.json', metaRes.status,
+      metaRes.finalUrl);
   // Shape-guarded (round 5): malformed optional fields are
   // dropped/defaulted, slug/title core fails by name.
   const meta = guardMeta(metaRes.json);
+  // Raw bytes for contentHash recompute (build 17 NO-GO): when
+  // meta promises a hash, the downloaded files must hash to it
+  // (canonical meta + passages + views, package-hash.ts) or the
+  // install/update is refused by name. A hashed package must
+  // ship passages.json + views/index.json + every listed view;
+  // a missing piece is unverifiable, not silently skipped.
+  const hashFiles: {path: string; bytes: Uint8Array}[] = [];
   let passages: BookPackage['passages'] = [];
   let spans: BookPackage['spans'] = [];
   let epubCover: string | undefined;
+  // Optional-file failures (final NO-GO + residual): a thrown
+  // download error — transient network/timeout/aborted or
+  // deterministic cap/invalid-JSON/redirect — propagates
+  // as-is, and every non-ok status outside integer 400-499
+  // (302/0/600/5xx/…) throws httpDownloadError, regardless
+  // of contentHash. Only a 4xx (deterministically missing)
+  // passages.json falls back to book.epub, and only
+  // unhashed; a transient passages failure must not silently
+  // install the EPUB-derived copy in its place.
   const pRes = await fetchCappedJson<unknown>(
-    base + 'passages.json', MAX_PASSAGES_BYTES, 'passages.json')
-    .catch((e: Error) => {
-      if (/cap$|invalid JSON|timed out/.test(e.message)) throw e;
-      return null;
-    });
+    base + 'passages.json', MAX_PASSAGES_BYTES, 'passages.json',
+    {cacheBust: true, finalUrlCheck});
+  if (!pRes.ok && !isOptionalFileMissingStatus(pRes.status))
+    throw httpDownloadError('passages.json',
+      pRes.status, pRes.finalUrl);
   // Shape + passage caps (round 5): the folder-package path gets
   // the same count/character bounds EPUB import already had.
-  if (pRes?.ok) ({passages, spans} = guardPassages(pRes.json));
+  if (pRes.ok) {
+    ({passages, spans} = guardPassages(pRes.json));
+    hashFiles.push({path: 'passages.json', bytes: pRes.bytes});
+  } else if (meta.contentHash) {
+    throw new Error(
+      'Package contentHash cannot be verified: ' +
+      'passages.json missing');
+  }
   if (!passages.length) {
     // EPUB-only package: parse book.epub in-app; the package meta
     // (slug/theme/settings/plugins) wins over the EPUB's own, and
     // chapter declarations come from the EPUB spine/TOC.
-    const eRes = await fetchCapped(base + 'book.epub', MAX_EPUB_BYTES, 'book.epub')
-      .catch((e: Error) => {
-        if (/cap$|timed out/.test(e.message)) throw e;
-        return null;
-      });
-    if (!eRes?.ok)
+    const eRes = await fetchCapped(base + 'book.epub',
+      MAX_EPUB_BYTES, 'book.epub', {finalUrlCheck});
+    // Same residual rule: only integer 4xx is "no book.epub"
+    // (the neither-file error below); 302/0/600/5xx is a
+    // typed HTTP download failure.
+    if (!eRes.ok && !isOptionalFileMissingStatus(eRes.status))
+      throw httpDownloadError('book.epub',
+        eRes.status, eRes.finalUrl);
+    if (!eRes.ok)
       throw new Error('Package has neither passages.json nor book.epub');
     const parsed = parseEpub(eRes.bytes, base);
     passages = parsed.passages;
@@ -261,13 +347,25 @@ export async function fetchPackage(
         !declaredEntry.includes('..')
       ? declaredEntry.slice('views/'.length) : null;
   let viewsBytesTotal = 0;
+  let viewerListed = false;
+  // A views-index failure (network/timeout thrown typed, or
+  // any non-ok status outside integer 400-499 — 302/0/600/
+  // 5xx) throws regardless of contentHash: proceeding would
+  // install the package with every view silently stripped.
+  // Only a 4xx index is "no views", and only unhashed.
   const idxRes = await fetchCappedJson<unknown>(
-    base + 'views/index.json', MAX_META_BYTES, 'views/index.json')
-    .catch((e: Error) => {
-      if (/cap$|invalid JSON|timed out/.test(e.message)) throw e;
-      return null;
-    });
-  if (idxRes?.ok) {
+    base + 'views/index.json', MAX_META_BYTES, 'views/index.json',
+    {cacheBust: true, finalUrlCheck});
+  if (!idxRes.ok && !isOptionalFileMissingStatus(idxRes.status))
+    throw httpDownloadError('views/index.json',
+      idxRes.status, idxRes.finalUrl);
+  if (!idxRes.ok && meta.contentHash)
+    throw new Error(
+      'Package contentHash cannot be verified: ' +
+      'views/index.json missing');
+  if (idxRes.ok) {
+    hashFiles.push({path: 'views/index.json',
+      bytes: idxRes.bytes});
     const files = guardViewsIndex(idxRes.json);
     if (files.length > MAX_PACKAGE_VIEWS)
       throw new Error(
@@ -286,22 +384,34 @@ export async function fetchPackage(
           f.includes('..') || f.startsWith('/'))
         throw new Error(
           `Package views: invalid view file name ${shortUntrusted(f)}`);
-      if (f === 'viewer.json' && declaredViewerFile !== 'viewer.json')
-        continue; // undeclared/rejected viewer: standard fallback
+      // Same rule per listed view: network/timeout (thrown
+      // typed) or any non-ok status outside integer 400-499
+      // throws regardless of contentHash — a listed view is
+      // never silently stripped from the installed copy. A
+      // 4xx listed view is skipped only unhashed, as before.
       const vRes = await fetchCappedJson<unknown>(
-        base + 'views/' + f, MAX_VIEW_BYTES, `views/${f}`)
-        .catch((e: Error) => {
-          if (/cap$|invalid JSON|timed out/.test(e.message)) throw e;
-          return null;
-        });
-      if (vRes?.ok) {
+        base + 'views/' + f, MAX_VIEW_BYTES, `views/${f}`,
+        {cacheBust: true, finalUrlCheck});
+      if (!vRes.ok && !isOptionalFileMissingStatus(vRes.status))
+        throw httpDownloadError(`views/${f}`,
+          vRes.status, vRes.finalUrl);
+      if (!vRes.ok && meta.contentHash)
+        throw new Error(
+          `Package contentHash cannot be verified: ` +
+          `views/${f} missing`);
+      if (vRes.ok) {
+        hashFiles.push({path: 'views/' + f, bytes: vRes.bytes});
         viewsBytes += vRes.bytes.length;
         viewsBytesTotal = viewsBytes;
         if (viewsBytes > MAX_VIEWS_TOTAL_BYTES)
           throw new Error(
             `Package views: total size past aggregate cap ` +
             `(${MAX_VIEWS_TOTAL_BYTES / 1048576} MB across all view files)`);
+        if (f === 'viewer.json' &&
+            declaredViewerFile !== 'viewer.json')
+          continue; // undeclared/rejected viewer: standard fallback
         if (f === declaredViewerFile) {
+          viewerListed = true;
           // Declarative picture-book viewer (build 15): guarded
           // against this edition's passage IDs; invalid = no
           // viewer (standard-frame fallback), never a failed
@@ -351,46 +461,151 @@ export async function fetchPackage(
       }
     }
   }
-  if (!viewer && declaredViewerFile) {
-    const vRes = await fetchCappedJson<unknown>(
+  if (!viewer && declaredViewerFile && !viewerListed) {
+    // Unlisted declared viewer: probe it directly. A failure
+    // (network/timeout thrown typed, or any non-ok status
+    // outside integer 400-499 — 302/0/600/5xx) throws
+    // regardless of contentHash rather than silently
+    // stripping the viewer to the standard frame; a 4xx is
+    // "no viewer" (standard-frame fallback), and a
+    // redirect/cap verdict is a package verdict under a
+    // deep-link policy. A listed viewer was already fetched
+    // above — its guard verdict stands, no refetch whose
+    // transient failure could mask it.
+    const viewerRes = await fetchCappedJson<unknown>(
       base + 'views/' + declaredViewerFile, MAX_VIEW_BYTES,
-      `views/${declaredViewerFile}`)
-      .catch(() => null);
-    if (vRes?.ok &&
-        viewsBytesTotal + vRes.bytes.length <=
+      `views/${declaredViewerFile}`,
+      {cacheBust: true, finalUrlCheck});
+    if (!viewerRes.ok &&
+        !isOptionalFileMissingStatus(viewerRes.status))
+      throw httpDownloadError(`views/${declaredViewerFile}`,
+        viewerRes.status, viewerRes.finalUrl);
+    if (viewerRes.ok &&
+        viewsBytesTotal + viewerRes.bytes.length <=
           MAX_VIEWS_TOTAL_BYTES) {
       try {
-        viewer = guardViewer(vRes.json,
+        viewer = guardViewer(viewerRes.json,
           new Set(passages.map(p => p.id)));
       } catch { viewer = undefined; }
     }
   }
+  if (meta.contentHash) {
+    const computed = packageContentHash(metaRes.json, hashFiles);
+    if (computed !== meta.contentHash)
+      throw new Error(
+        `Package contentHash mismatch: meta promises ` +
+        `${meta.contentHash.slice(0, 12)}…, downloaded files ` +
+        `hash to ${computed.slice(0, 12)}… — refused`);
+  }
   return {meta, passages, spans, views,
     ...(viewer ? {viewer} : {}), source: base,
     sourceKind: 'package', coverUrl: base + 'cover.jpg',
+    finalUrl: metaRes.finalUrl,
     ...(epubCover ? {coverUrl: epubCover} : {})};
 }
 
+/** Meta-only preflight for a folder-package URL (deep-link
+ * confirmation sheet): slug/title/version/hash without
+ * downloading the book. Cache-busted like the probe. */
+export async function fetchPackageMeta(
+  url: string, opts?: FetchPackageOpts,
+) {
+  const clean = httpUrlOf(url);
+  if (!clean) throw new Error('Book URL must be an http(s) URL');
+  const res = await fetchCappedJson<unknown>(
+    packageMetaUrl(clean), MAX_META_BYTES, 'meta.json',
+    {cacheBust: true, finalUrlCheck: opts?.finalUrlCheck});
+  if (!res.ok)
+    throw httpDownloadError('meta.json', res.status,
+      res.finalUrl);
+  return guardMeta(res.json);
+}
+
+/** Persisted update attempts (build 17 NO-GO): one record per
+ * slug of the last meta promise downloaded against a given
+ * installed base. Serialized read-modify-write so concurrent
+ * probes for different books cannot drop each other's record. */
+const attemptQueue = createSerialQueue();
+export async function loadUpdateAttempts():
+    Promise<Record<string, UpdateAttempt>> {
+  return guardUpdateAttempts(
+    await getJSON<unknown>(key.updateAttempts, null));
+}
+export function recordUpdateAttempt(
+  attempt: UpdateAttempt,
+): Promise<void> {
+  return attemptQueue.enqueue(async () => {
+    const all = await loadUpdateAttempts();
+    all[attempt.slug] = attempt;
+    await setJSON(key.updateAttempts, all);
+  }).catch(() => { /* attempt memory is best-effort */ });
+}
+
 /** Check a package's source for a newer meta.version; returns the
- * update (with the probed base version, for the shell's generation
+ * update (with the probed base identity, for the shell's merge
  * guard) or null. Meta-only probe (NO-GO round 6): meta.json is
  * fetched first and the full package downloads only when the
- * version is actually newer — launch/refresh no longer re-download
- * every installed book to learn nothing changed. Imported EPUBs
- * have no meta.json to poll: skipped. User data is untouched
- * (keyed by slug+passageId). */
-export async function checkUpdate(
+ * version is actually newer (or, build 17, the contentHash
+ * differs at equal version — same-version content repair) —
+ * launch/refresh no longer re-download every installed book to
+ * learn nothing changed. Meta/package JSON fetches are
+ * cache-busted so a CDN cannot serve the pre-repair package.
+ * A promise already downloaded against this exact installed
+ * base (persisted attempt) is not downloaded again. Imported
+ * EPUBs have no meta.json to poll: skipped. User data is
+ * untouched (keyed by slug+passageId). */
+const checksInFlight = new Map<string,
+  Promise<PackageUpdate | null>>();
+export function checkUpdate(
   pkg: BookPackage,
 ): Promise<PackageUpdate | null> {
   if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub')
-    return null;
-  try {
-    return await probePackageUpdate(pkg, async metaUrl => {
-      const res = await fetchCappedJson<unknown>(
-        metaUrl, MAX_META_BYTES, 'meta.json');
-      return res.ok ? guardMeta(res.json) : null;
-    }, source => fetchPackage(source, 'package'));
-  } catch { return null; }
+    return Promise.resolve(null);
+  const flightKey = `${pkg.meta.slug}|${pkg.source}|` +
+    `${pkg.installGeneration ?? ''}`;
+  const existing = checksInFlight.get(flightKey);
+  if (existing) return existing;
+  const run = (async (): Promise<PackageUpdate | null> => {
+    try {
+      const attempts = await loadUpdateAttempts();
+      return await probePackageUpdate(pkg, async metaUrl => {
+        const res = await fetchCappedJson<unknown>(
+          metaUrl, MAX_META_BYTES, 'meta.json', {cacheBust: true});
+        return res.ok ? guardMeta(res.json) : null;
+      }, source => fetchPackage(source, 'package'), {
+        lastAttempt: attempts[pkg.meta.slug] ?? null,
+        onAttempt: recordUpdateAttempt,
+      });
+    } catch { return null; }
+    finally { checksInFlight.delete(flightKey); }
+  })();
+  checksInFlight.set(flightKey, run);
+  return run;
+}
+
+/** Manual Update (build 17, book detail sheet): re-download the
+ * package from its source unconditionally — no version/hash
+ * gate and no attempt suppression, so a reader can repair a
+ * stale or damaged installed copy herself — but never a
+ * downgrade or a different book (manualUpdateRefusal): a source
+ * that rolled back is refused by name, copy untouched.
+ * Cache-busted like the probe; contentHash recomputed over the
+ * download in fetchPackage. The result merges through
+ * applyPackageUpdates with the base identity read at tap time,
+ * so a book removed/replaced mid-download is not overwritten.
+ * Imported EPUBs have no source to refresh. */
+export async function forceUpdatePackage(
+  pkg: BookPackage,
+): Promise<PackageUpdate> {
+  if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub')
+    throw new Error('This book has no package source to update from');
+  const fresh = await fetchPackage(pkg.source, 'package');
+  const refusal = manualUpdateRefusal(pkg, fresh);
+  if (refusal) throw new Error(refusal);
+  return {pkg: fresh, baseVersion: pkg.meta.version ?? 1,
+    baseHash: pkg.meta.contentHash, baseSource: pkg.source,
+    baseGeneration: pkg.installGeneration,
+    nextGeneration: newInstallGeneration()};
 }
 
 export interface CatalogEntry {
@@ -418,7 +633,8 @@ export async function fetchCatalog(
   const catalogUrl = httpUrlOf(rawCatalogUrl);
   if (!catalogUrl) throw new Error('catalog: URL must be an http(s) URL');
   const res = await fetchCappedText(catalogUrl, MAX_CATALOG_BYTES, 'catalog', {signal});
-  if (!res.ok) throw new Error(`catalog: HTTP ${res.status}`);
+  if (!res.ok) throw httpDownloadError('catalog', res.status,
+    res.finalUrl);
   const body = res.text;
   const opds = parseOpds(body, catalogUrl);
   if (opds && opds.entries.length > MAX_CATALOG_ENTRIES)
@@ -468,8 +684,10 @@ export async function fetchCatalog(
       const url = base + b.slug + '/';
       try {
         const mRes = await fetchCappedJson<unknown>(
-          url + 'meta.json', MAX_META_BYTES, 'meta.json', {signal});
-        if (!mRes.ok) throw new Error(`meta.json: HTTP ${mRes.status}`);
+          url + 'meta.json', MAX_META_BYTES, 'meta.json',
+          {signal, cacheBust: true});
+        if (!mRes.ok) throw httpDownloadError('meta.json',
+          mRes.status, mRes.finalUrl);
         const m = guardMeta(mRes.json);
         return {slug: b.slug, title: m.title,
           subtitle: m.subtitle ?? m.author, url,

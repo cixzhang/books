@@ -63,5 +63,6 @@
   }
  ],
  "note": "English-only demo: no pinyin/Chinese controls — settings and plugins are declared by the book.",
- "version": 2
+ "version": 3,
+ "contentHash": "66cf1797518a21c76c9a6d5d7dac89f0a2044a6b3cb4c7ef7f8aa789ed158e53"
 }
