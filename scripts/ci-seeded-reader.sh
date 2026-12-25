@@ -78,10 +78,34 @@ sleep 5
 running "after fresh launch"
 shot iPhone-Duo
 
-xcrun simctl openurl "$UDID" \
-  "books://install?url=http%3A%2F%2F127.0.0.1%3A8123%2Fsanguo%2F&open=1"
-sleep 20
+SEED_URL="books://install?url=http%3A%2F%2F127.0.0.1%3A8123%2Fsanguo%2F&open=1"
+xcrun simctl openurl "$UDID" "$SEED_URL"
+# The Duo simulator on this runner is slow (install/launch
+# took ~5 min, screenshots ~12 s each on run 51700356709, and
+# a fixed sleep 20 saw zero fetches). Poll the HTTP log for
+# the full fetch chain instead of sleeping a fixed interval;
+# if nothing at all was fetched after 60 s, re-issue the
+# deep link once (delivery can lag on a cold simulator).
+# Screenshot before failing so the artifact shows the state
+# the gate actually reached (prompt sheet vs library).
+fetched_all() {
+  for F in sanguo/passages.json sanguo/views/index.json \
+      sanguo/views/pinyin-layer.json \
+      sanguo/views/english-layer.json; do
+    grep -q "$F" /tmp/tb-http.log || return 1
+  done
+}
+for i in $(seq 1 48); do
+  fetched_all && break
+  if [ "$i" = 12 ] && \
+     ! grep -q "sanguo/passages.json" /tmp/tb-http.log; then
+    echo "no seed fetch after 60s; re-issuing deep link"
+    xcrun simctl openurl "$UDID" "$SEED_URL" || true
+  fi
+  sleep 5
+done
 running "after seeded install"
+shot sanguo-reader
 for F in sanguo/meta.json sanguo/passages.json \
     sanguo/views/index.json sanguo/views/pinyin-layer.json \
     sanguo/views/english-layer.json; do
@@ -91,7 +115,6 @@ for F in sanguo/meta.json sanguo/passages.json \
     exit 1
   }
 done
-shot sanguo-reader
 
 # Second phase: relaunch and open the installed book by slug.
 # A consent sheet (nothing installed) cannot reproduce the
@@ -99,9 +122,9 @@ shot sanguo-reader
 xcrun simctl terminate "$UDID" "$BUNDLE" || true
 sleep 2
 xcrun simctl launch "$UDID" "$BUNDLE"
-sleep 5
+sleep 15
 xcrun simctl openurl "$UDID" "books://open/sanguo"
-sleep 8
+sleep 25
 running "after relaunch + books://open/sanguo"
 shot sanguo-reopen
 
