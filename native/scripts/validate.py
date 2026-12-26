@@ -39,6 +39,96 @@ for slug, view in [('alice', 'entity-index'), ('sanguo', 'pinyin-layer'),
 alice = json.load(open(os.path.join(ROOT, 'alice/views/entity-index.json')))
 text = ' '.join(p.get('en', '') for p in json.load(open(os.path.join(ROOT, 'alice/passages.json')))['passages'])
 check('alice entities occur in text', all(e['name'] in text for e in alice['entities']))
+# Build 19 character lookup: sanguo (traditional, 120 ch) +
+# three-kingdoms (simplified, Ch.1) entity indexes. Data is
+# package data, computed first appearances, relations resolving
+# inside the index, no alias claimed by two characters, no
+# single-character mark forms (備 alone would underline the page).
+for _slug in ('sanguo', 'three-kingdoms'):
+    _meta = json.load(open(os.path.join(ROOT, _slug, 'meta.json')))
+    _idx = json.load(open(os.path.join(ROOT, _slug, 'views/index.json')))
+    _view = json.load(open(os.path.join(
+        ROOT, _slug, 'views/entity-index.json')))
+    _ents = _view['entities']
+    _passages = json.load(open(os.path.join(
+        ROOT, _slug, 'passages.json')))['passages']
+    _by_id = {p['id']: (i, p) for i, p in enumerate(_passages)}
+    _starts, _at = [], 0
+    for _ch in _meta.get('chapters', []):
+        _starts.append(_at); _at += _ch['passages']
+    def _chapter_of(i):
+        lab = None
+        for j, st in enumerate(_starts):
+            if i >= st: lab = _meta['chapters'][j]['title']
+        return lab
+    _forms = {}
+    _collision = []
+    for _e in _ents:
+        for _f in [_e['name']] + _e.get('aliases', []):
+            if _f in _forms: _collision.append(_f)
+            _forms[_f] = _e['name']
+    _fa_ok = True
+    for _e in _ents:
+        _fa = _e.get('firstAppearance')
+        if not _fa: continue
+        if _fa['passageId'] not in _by_id: _fa_ok = False; break
+        _i, _p = _by_id[_fa['passageId']]
+        _zh_forms = [_e['name']] + [a for a in _e.get('aliases', [])
+                                    if any('\u2e80' <= c <= '\uffff'
+                                           for c in a)]
+        if not (any(f in _p.get('zh', '') for f in _zh_forms) or
+                any(f in _p.get('en', '')
+                    for f in [_e.get('englishName', '')] +
+                    _e.get('aliases', []))):
+            _fa_ok = False; break
+        if _fa.get('chapterLabel') != _chapter_of(_i):
+            _fa_ok = False; break
+        # It is the FIRST such passage, not just a containing one.
+        for _q in _passages[:_i]:
+            if any(f in _q.get('zh', '') for f in _zh_forms) or \
+               any(f in _q.get('en', '')
+                   for f in [_e.get('englishName', '')] +
+                   _e.get('aliases', [])):
+                _fa_ok = False; break
+    check(f'{_slug} character index data (42, fields, rail, views)',
+          35 <= len(_ents) <= 45
+          and all(e.get('kind') == 'character' and e.get('detail')
+                  and e.get('englishName') and e.get('pinyin')
+                  and e.get('faction') and e.get('aliases')
+                  and e.get('relations') for e in _ents)
+          and 'entity-index.json' in _idx['views']
+          and any(pl.get('rail', {}).get('label') == 'Characters'
+                  and pl['rail'].get('panel') == 'entities'
+                  and pl['rail'].get('icon') == 'users'
+                  for pl in _meta.get('plugins', []))
+          and _meta.get('version', 0) >= 7,
+          f"{len(_ents)} entities")
+    check(f'{_slug} aliases unique, >=2 chars, relations resolve',
+          not _collision
+          and all(len(f) >= 2 for f in _forms)
+          and all(r['name'] in _forms
+                  for e in _ents for r in e['relations']),
+          str(_collision))
+    check(f'{_slug} first appearances exist, first, chapter-labeled',
+          _fa_ok and (_slug != 'sanguo' or
+                      all('firstAppearance' in e for e in _ents)),
+          f"{sum(1 for e in _ents if 'firstAppearance' in e)}/"
+          f"{len(_ents)} with firstAppearance")
+check('character sheet + alias marks wired (zh/ruby/en)',
+      'CharacterSheet' in app and 'buildEntityMarks' in app
+      and 'marksInText(entityMarkIndex(), p.zh!)' in app
+      and "label: entityPanelTitle" in app
+      and 'resolveEntity' in app
+      # First mention, not appearance: the computed passage is
+      # the first containing the name/alias, which may precede
+      # the character actually appearing on stage.
+      and 'First mention' in app
+      and 'First appearance' not in app)
+# Dictionary cache keyed by entities as well as book: an
+# agent-installed entity view must refresh the dictionary
+# (validator NO-GO build 19).
+check('dictionary cache keyed by book + entities',
+      'dictionaryRef.current?.entities !== entities' in app)
 
 # 4b. Design-feedback guardrails (2026-12-22 screen review)
 check('no ghost buttons', "variant=\"ghost\"" not in app and "variant='ghost'" not in app)
@@ -298,7 +388,7 @@ check('chrome subtraction reduced (footer 24, breathing 8+8)',
       'footerHeight: 24' in app and 'height - header - footer - 16' in pag
       and 'paddingTop: 8' in app)
 check('fill-split threshold 10% + shrink-retry, per-script safety',
-      'availableHeight * 0.10' in pag and 'frac *= 0.82' in pag
+      'availableHeight * 0.10' in pag and 'capFrac' in pag
       and '1.65 * ls * 1.06' in pag and '1.45 * ls * 1.06' in pag
       and '1.6 * ls * (1.08' in pag)
 # Build-11 validator NO-GO rounds: discrete CJK cells (continuous
@@ -326,7 +416,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 18', _appjson['expo']['ios']['buildNumber'] == '18')
+check('build 19', _appjson['expo']['ios']['buildNumber'] == '19')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -362,7 +452,7 @@ _pkg_metas = {slug: json.load(open(os.path.join(
     ROOT, slug, 'meta.json')))
     for slug in ('sanguo', 'three-kingdoms', 'alice',
                  'picture-book')}
-_pkg_min_version = {'sanguo': 6, 'three-kingdoms': 6,
+_pkg_min_version = {'sanguo': 7, 'three-kingdoms': 7,
                     'alice': 3, 'picture-book': 2}
 check('build17 package versions + contentHash fresh (all packages)',
       all(_pkg_metas[slug].get('version', 0) >=
@@ -930,7 +1020,7 @@ with tempfile.TemporaryDirectory() as td:
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
     if r.returncode == 0:
         script = r'''
-const {paginate, readerLayout, typeSizes, estimatePassageHeight, estimateLines, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout, splitPassage, MAX_SPLIT_CHUNKS, progressPercent, chapterProgressPercent, formatPercent} = require(process.argv[1] + '/paginate.js');
+const {paginate, readerLayout, typeSizes, estimatePassageHeight, estimateLines, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout, splitPassage, MAX_SPLIT_CHUNKS, progressPercent, chapterProgressPercent, formatPercent, chooseSplitCut, splitBoundaryAt} = require(process.argv[1] + '/paginate.js');
 const fs = require('fs');
 const books = {};
 for (const slug of ['alice','three-kingdoms','sanguo']) {
@@ -1027,8 +1117,9 @@ try {
 {
   const base = readerLayout(852, 393, '', {railInset: 76, headerHeight: 72, footerHeight: 24});
   const opts = {showPinyin: true, showEnglish: true, spanCount: 0, hasMargin: false};
-  // zh-only 24pt minChunk = 24*1.65*1.06 + 30 = 71.976
-  const minChunk = 24 * 1.65 * 1.06 + 30;
+  // zh-only 24pt minChunk = 24*1.65*1.06 + 14 (passage box;
+  // build-19 gap accounting moved the 16dp gap to packing)
+  const minChunk = 24 * 1.65 * 1.06 + 14;
   const whole = splitPassage({id: 'x-p001', zh: '字'.repeat(500)},
     {...base, availableHeight: minChunk}, typeSizes(24), opts);
   if (whole.length !== 1) {
@@ -2046,6 +2137,136 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
         counts.reduce((n, c) => n + c, 0)];
     }, r => JSON.stringify(r) === JSON.stringify(
       [10000, 10000, 0, 20000]));
+    // Build 19 character lookup: alias marks (longest-first,
+    // single-char forms never mark), counts over zh+en by alias,
+    // dictionary alias lookup, guard schema + caps.
+    fastOk('entity alias marks longest-first, no single-char', () => {
+      const ents = [
+        {name: '劉備', kind: 'character', detail: 'd',
+         aliases: ['玄德', '劉玄德', '備', 'Liu Bei', 'Xuande']},
+        {name: '關羽', kind: 'character', detail: 'd',
+         aliases: ['雲長', '玄德']}];
+      const marks = rt2.buildEntityMarks(ents);
+      const segs = rt2.buildSegments(
+        '劉玄德與玄德、劉備同行，備好酒。Liu Bei and Xuande.',
+        [], marks);
+      return {texts: marks.map(m => m.text),
+        marked: segs.filter(x => x.mark !== undefined)
+          .map(x => [x.text, marks[x.mark].entity.name])};
+    }, r => !r.texts.includes('備') &&
+      r.texts.indexOf('劉玄德') < r.texts.indexOf('玄德') &&
+      JSON.stringify(r.marked) === JSON.stringify([
+        ['劉玄德', '劉備'], ['玄德', '劉備'], ['劉備', '劉備'],
+        ['Liu Bei', '劉備'], ['Xuande', '劉備']]));
+    fastOk('entity counts by alias over zh+en', () => {
+      const ents = [{name: '劉備', aliases: ['玄德', 'Liu Bei']},
+        {name: '關羽', aliases: ['雲長']}];
+      const passages = [
+        {id: 'a', zh: '玄德與雲長', en: 'Xuande met Yunchang'},
+        {id: 'b', zh: '劉備登壇', en: 'Liu Bei ascends'},
+        {id: 'c', zh: '曹操大笑', en: 'Cao Cao laughs'}];
+      return rt2.entityPassageCounts(ents, passages);
+    }, r => JSON.stringify(r) === JSON.stringify([2, 1]));
+    fastOk('dictionary alias lookup finds character', () => {
+      const dict = rt2.buildDictionary([], [
+        {name: '劉備', kind: 'character', detail: 'founder of Shu',
+         aliases: ['玄德', 'Xuande'], englishName: 'Liu Bei'}]);
+      const byZh = rt2.lookupDictionary('玄德', dict);
+      const byEn = rt2.lookupDictionary('xuande', dict);
+      return [byZh[0]?.text, byEn[0]?.text,
+        byZh[0]?.entity?.englishName, dict.length];
+    }, r => JSON.stringify(r) ===
+      JSON.stringify(['劉備', '劉備', 'Liu Bei', 1]));
+    fastOk('resolveEntity by name and alias', () => {
+      const ents = [{name: '劉備', aliases: ['劉玄德']}];
+      return [rt2.resolveEntity(ents, '劉備')?.name,
+        rt2.resolveEntity(ents, '劉玄德')?.name,
+        rt2.resolveEntity(ents, '曹操')];
+    }, r => r[0] === '劉備' && r[1] === '劉備' && r[2] === undefined);
+    fastOk('guard entity character schema kept + counted', () =>
+      guard.guardView({id: 'v', title: 'V', entities: [
+        {name: '劉備', kind: 'character', detail: 'd',
+         aliases: ['玄德', 'Liu Bei', '劉備', 7],
+         englishName: 'Liu Bei', pinyin: 'Liú Bèi',
+         courtesyName: '玄德 Xuándé', faction: 'Shu 蜀',
+         relations: [{name: '關羽', relation: 'sworn brother'},
+           '張飛', {bogus: 1}],
+         firstAppearance: {passageId: 'p1',
+           chapterLabel: '第一回'}},
+        {name: 'Alice', kind: 'character', detail: 'plain'}]},
+        'views/v.json'),
+      r => { const e = r.view.entities[0];
+        return e.aliases.join() === '玄德,Liu Bei' &&
+          e.faction === 'Shu 蜀' && e.relations.length === 2 &&
+          e.relations[1].name === '張飛' &&
+          e.firstAppearance.passageId === 'p1' &&
+          r.view.entities[1].aliases === undefined &&
+          r.entityNameChars ===
+            '劉備玄德Liu BeiAlice'.length; });
+    fastThrow('guard entity aliases cap', () =>
+      guard.guardView({id: 'v', title: 'V', entities: [
+        {name: 'x', detail: 'd',
+         aliases: Array.from({length: 17}, (_, i) => 'a' + i)}]},
+        'views/v.json'), /too many entity aliases \(cap 16\)/);
+    fastThrow('guard entity alias oversize', () =>
+      guard.guardView({id: 'v', title: 'V', entities: [
+        {name: 'x', detail: 'd', aliases: ['a'.repeat(201)]}]},
+        'views/v.json'), /entity alias too large \(cap 200/);
+    fastThrow('guard entity relations cap', () =>
+      guard.guardView({id: 'v', title: 'V', entities: [
+        {name: 'x', detail: 'd',
+         relations: Array.from({length: 17}, () => 'y')}]},
+        'views/v.json'), /too many entity relations \(cap 16\)/);
+    // Validator NO-GO build 19: suffix/shared patterns must
+    // count even when the longer pattern's entity was already
+    // counted via a different alias in the same passage (the
+    // old chain-stop undercounted "lice" in "Xuande Alice").
+    fastOk('entity counts suffix/shared not undercounted', () => {
+      const suffix = rt2.entityPassageCounts(
+        [{name: 'Alice', aliases: ['Xuande']}, {name: 'lice'}],
+        [{id: 'a', en: 'Xuande met Alice'}]);
+      const shared = rt2.entityPassageCounts(
+        [{name: 'Liu Bei', aliases: ['Xuande']},
+         {name: 'Liu Bei'}],
+        [{id: 'a', en: 'Xuande, that is Liu Bei'}]);
+      const marks = rt2.marksInText(
+        rt2.indexMarks(rt2.buildEntityMarks(
+          [{name: 'Alice', aliases: ['Xuande']},
+           {name: 'lice'}])),
+        'Xuande met Alice').map(m => m.text).sort();
+      return {suffix, shared, marks};
+    }, r => JSON.stringify(r.suffix) === '[1,1]' &&
+      JSON.stringify(r.shared) === '[1,1]' &&
+      JSON.stringify(r.marks) === '["Alice","Xuande","lice"]');
+    // Validator NO-GO build 19: whitespace/punctuation aliases
+    // drop, duplicate/self relations drop, an oversize
+    // firstAppearance passageId drops whole (never truncated
+    // into a wrong id), oversize label drops only the label.
+    fastOk('guard alias/relation/firstAppearance hygiene', () =>
+      guard.guardView({id: 'v', title: 'V', entities: [
+        {name: ' 劉備 ', kind: 'character', detail: 'd',
+         aliases: ['  ', '，。', '·', ' 玄德 ', '玄德'],
+         relations: [{name: '關羽', relation: 'brother'},
+           {name: '關羽', relation: 'brother again'},
+           {name: '劉備', relation: 'self'},
+           {name: '玄德', relation: 'self alias'},
+           {name: '無名氏', relation: 'ghost stays'}],
+         firstAppearance: {passageId: 'p'.repeat(501),
+           chapterLabel: '第一回'}},
+        {name: '關羽', kind: 'character', detail: 'd',
+         firstAppearance: {passageId: 'p9',
+           chapterLabel: '章'.repeat(301)}},
+        {name: '。', kind: 'character', detail: 'punct only'}]},
+        'views/v.json'),
+      r => { const [a, b] = r.view.entities;
+        return r.view.entities.length === 2 &&
+          a.name === '劉備' &&
+          JSON.stringify(a.aliases) === '["玄德"]' &&
+          JSON.stringify(a.relations.map(x => x.name)) ===
+            '["關羽","無名氏"]' &&
+          a.firstAppearance === undefined &&
+          b.firstAppearance.passageId === 'p9' &&
+          b.firstAppearance.chapterLabel === undefined; });
     fastOk('reading minutes prefix sums', () => {
       const passages = Array.from({length: 50000}, (_, i) => ({
         id: 'p' + i, en: 'one two three four five six seven'}));
@@ -2439,6 +2660,159 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
         console.log('FAIL actual overflow', slug, label, ts, over, cols); fail++; }
     }
   }
+}
+// Build 19 phrase-boundary breaks (Cindy screenshot: zh/en broke
+// mid-phrase). Unit: sentence beats nearer clause beats nearer
+// word break beats mid-phrase; abbreviations/decimals are not
+// sentence ends; kinsoku never cuts before closing punctuation.
+// Measured on real books across geometries: zh/en boundary
+// quality + zh/en fraction drift at each split boundary.
+// Overflow + fill stay gated by the actual-fill simulation above.
+{
+  const zh = '話說天下大勢，分久必合，合久必分。周末七國分爭，并入於秦。及秦滅之後，楚漢分爭，又并入於漢。';
+  const cut1 = chooseSplitCut(zh, 0.34);
+  if (splitBoundaryAt(zh, cut1) !== 'sentence') {
+    console.log('FAIL split prefers sentence', cut1, zh.slice(0, cut1)); fail++; }
+  const en = 'He came, he saw, and then he conquered the whole province. Afterwards he rested.';
+  const cut2 = chooseSplitCut(en, 0.55);
+  if (splitBoundaryAt(en, cut2) === 'mid') {
+    console.log('FAIL split en mid-word', cut2, en.slice(0, cut2)); fail++; }
+  if (splitBoundaryAt('e.g. this', 4) === 'sentence' ||
+      splitBoundaryAt('3.5 men', 2) === 'sentence' ||
+      splitBoundaryAt('Mr. Smith', 3) === 'sentence' ||
+      splitBoundaryAt('Dr. Watson', 3) === 'sentence' ||
+      splitBoundaryAt('J. R. R. Tolkien', 2) === 'sentence' ||
+      splitBoundaryAt('U.S. Army', 4) === 'sentence' ||
+      splitBoundaryAt('Done. Next', 5) !== 'sentence') {
+    console.log('FAIL splitBoundaryAt abbreviation'); fail++; }
+  // Validator NO-GO build 19 (blocker): a 1-4 char secondary
+  // field must never make a long passage unsplittable. Split
+  // and fill-split both ways; the short field rides whole with
+  // one side and is omitted (not '') from the other; text is
+  // preserved exactly and no chunk/column overflows (no
+  // scrolling column).
+  {
+    const lay = readerLayout(393, 852, '',
+      {railInset: 76, headerHeight: 72, footerHeight: 24});
+    const sizes = typeSizes(20);
+    const o = {showPinyin: true, showEnglish: true,
+      spanCount: 0, hasMargin: false};
+    const zhLong = '話說天下大勢，分久必合，合久必分。'.repeat(30);
+    for (let n = 1; n <= 4; n++) {
+      const en = 'x'.repeat(n), py = 'y'.repeat(n);
+      const passage = {id: 'short-p001', zh: zhLong, en, py};
+      const chunks = splitPassage({...passage}, lay, sizes, o);
+      const join = f => chunks.map(c => c[f] ?? '').join('');
+      if (!(chunks.length > 1 && join('zh') === zhLong &&
+          join('en') === en && join('py') === py &&
+          chunks.every(c => c.zh !== '' && c.en !== '' &&
+            c.py !== '') &&
+          chunks.every(c => estimatePassageHeight(
+            c, lay, sizes, o) <= lay.availableHeight + 1))) {
+        console.log('FAIL short secondary split', n,
+          chunks.length); fail++; }
+      // Fill-split: a filler leaves a strip, the target must
+      // split into it rather than scroll the column.
+      let filler = {id: 'fill-p001', zh: '字'.repeat(10)};
+      while (estimatePassageHeight(filler, lay, sizes, o) <
+          lay.availableHeight * 0.62)
+        filler = {id: 'fill-p001',
+          zh: filler.zh + '字'.repeat(10)};
+      const spreads = paginate([filler, {...passage}], lay,
+        sizes, () => o);
+      const cols = spreads.flatMap(sp => sp.columns);
+      const target = cols.flat()
+        .filter(c => c.id.split('#')[0] === 'short-p001');
+      const tjoin = f => target.map(c => c[f] ?? '').join('');
+      const colOver = cols.some(col =>
+        col.reduce((a, c) => a + estimatePassageHeight(
+          c, lay, sizes, o), 0) +
+          16 * Math.max(0, col.length - 1) >
+          lay.availableHeight + 1);
+      if (!(target.length > 1 && tjoin('zh') === zhLong &&
+          tjoin('en') === en && tjoin('py') === py &&
+          target.every(c => c.en !== '' && c.py !== '') &&
+          !colOver)) {
+        console.log('FAIL short secondary fill-split', n,
+          target.length, colOver); fail++; }
+    }
+    // 1-char zh beside long en: en becomes the split primary.
+    const enLong = 'word '.repeat(300).trim();
+    const chunks = splitPassage(
+      {id: 'short-p002', zh: '字', en: enLong}, lay, sizes, o);
+    if (!(chunks.length > 1 &&
+        chunks.map(c => c.en ?? '').join('') === enLong &&
+        chunks.map(c => c.zh ?? '').join('') === '字' &&
+        chunks.every(c => c.zh !== '' &&
+          estimatePassageHeight(c, lay, sizes, o) <=
+            lay.availableHeight + 1))) {
+      console.log('FAIL short zh long en split',
+        chunks.length); fail++; }
+    console.log('INFO short secondary split/fill-split checked');
+  }
+  const kin = '他說：「走吧。」眾人應聲而起，紛紛離席。';
+  for (let f = 0.1; f < 0.95; f += 0.05) {
+    const c = chooseSplitCut(kin, f);
+    if ('，。、；：？！」』）'.includes(kin[c])) {
+      console.log('FAIL split kinsoku', f, c, kin.slice(0, c)); fail++; }
+  }
+  const counts = {zh: {}, en: {}};
+  const drifts = [];
+  let bounds = 0;
+  for (const slug of ['sanguo', 'three-kingdoms']) {
+    const ps = slug === 'sanguo' ? books[slug].slice(0, 31) : books[slug];
+    const orig = new Map(ps.map(p => [p.id, p]));
+    for (const [w, h] of [[393, 852], [912, 669], [852, 393]]) {
+      for (const ts of [17, 20, 24]) {
+        const layout = readerLayout(w, h, '',
+          {railInset: 76, headerHeight: 72, footerHeight: 24});
+        const spreads = paginate(ps, layout, typeSizes(ts),
+          () => ({showPinyin: true, showEnglish: true,
+            spanCount: 0, hasMargin: false}));
+        const chunks = spreads.flatMap(sp => sp.columns.flat());
+        const cum = {};
+        const refOf = id => id.split('#')[0];
+        for (let i = 0; i < chunks.length; i++) {
+          const c = chunks[i], ref = refOf(c.id);
+          cum[ref] = cum[ref] || {zh: 0, en: 0};
+          cum[ref].zh += (c.zh || '').length;
+          cum[ref].en += (c.en || '').length;
+          const next = chunks[i + 1];
+          if (!next || refOf(next.id) !== ref) continue;
+          bounds++;
+          for (const f of ['zh', 'en']) {
+            if (!c[f]) continue;
+            const k = splitBoundaryAt(
+              c[f] + (next[f] || ''), c[f].length);
+            counts[f][k] = (counts[f][k] || 0) + 1;
+          }
+          const o = orig.get(ref);
+          if (o.zh && o.en) drifts.push(Math.abs(
+            cum[ref].zh / o.zh.length - cum[ref].en / o.en.length));
+        }
+      }
+    }
+  }
+  const share = (o, ks) => {
+    const t = Object.values(o).reduce((a, b) => a + b, 0);
+    return t ? ks.reduce((n, k) => n + (o[k] || 0), 0) / t : 0;
+  };
+  drifts.sort((a, b) => a - b);
+  const dMed = drifts[Math.floor(drifts.length / 2)];
+  const dP90 = drifts[Math.floor(drifts.length * 0.9)];
+  console.log('INFO split boundaries', bounds,
+    'zh sentence+clause', share(counts.zh, ['sentence', 'clause']).toFixed(2),
+    'zh mid', share(counts.zh, ['mid']).toFixed(2),
+    'en mid', share(counts.en, ['mid']).toFixed(2),
+    'drift med', dMed.toFixed(3), 'p90', dP90.toFixed(3));
+  // Baseline (build 18): zh mid 17-72% by geometry, en mid-word
+  // up to 26%; drift med ~0.01. Gates keep the phrase quality
+  // without letting drift regress past the aligned-split budget.
+  if (!(share(counts.zh, ['sentence', 'clause']) >= 0.87 &&
+        share(counts.zh, ['mid']) <= 0.12 &&
+        share(counts.en, ['mid']) <= 0.06 &&
+        dMed <= 0.02 && dP90 <= 0.05)) {
+    console.log('FAIL split boundary quality/drift'); fail++; }
 }
 console.log(fail ? 'PAGINATION FAILURES ' + fail : 'PAGINATION OK');
 process.exit(fail ? 1 : 0);
@@ -3682,6 +4056,33 @@ const expectCap = async (label, promise) => {
       strokes: [{char: 'x', paths: ['M0 0 L1 1']}]}), ids15);
     if (strokeView.view.strokes[0].char !== 'x') {
       console.log('FAIL agent strokes contract', strokeView); fail++; }
+    // Build 19: agent entities carry character fields; unknown
+    // firstAppearance passage rejects like augmentations.
+    const charView = agent.parseAgentView(JSON.stringify({
+      id: 'chars', title: 'C', entities: [
+        {name: '劉備', kind: 'character', detail: 'd',
+         aliases: ['玄德'], englishName: 'Liu Bei',
+         faction: 'Shu 蜀',
+         relations: [{name: '關羽', relation: 'sworn brother'}],
+         firstAppearance: {passageId: 'p1',
+           chapterLabel: '第一回'}}]}), ids15);
+    if (charView.view.entities[0].aliases[0] !== '玄德' ||
+        charView.view.entities[0].firstAppearance.passageId !== 'p1') {
+      console.log('FAIL agent character entity', charView); fail++; }
+    for (const [bad, want] of [
+        [{id: 'v', title: 'V', entities: [{name: 'x', detail: 'd',
+          firstAppearance: {passageId: 'nope'}}]},
+          /unknown passageId/],
+        [{id: 'v', title: 'V', entities: [{name: 'x', detail: 'd',
+          aliases: '玄德'}]}, /aliases must be a list/],
+        [{id: 'v', title: 'V', entities: [{name: 'x', detail: 'd',
+          relations: [{name: 'y', bogus: 1}]}]},
+          /unsupported field bogus/],
+        [{id: 'v', title: 'V', entities: [{name: 'x', detail: 'd',
+          faction: 7}]}, /entities\[0\]\.faction/]]) {
+      expectThrow15('agent character entity strict',
+        () => agent.parseAgentView(JSON.stringify(bad), ids15), want);
+    }
     // Rollback preserves the kill switch.
     let rbStore = agent.installAgentView(agent.EMPTY_AGENT_STORE,
       agent.parseAgentView(viewJson(1), ids15).view, 1, 100);
@@ -4056,7 +4457,8 @@ const expectCap = async (label, promise) => {
           console.log('FAIL progress percent', got, want); fail++; }
       }
       const labelCases = [[0,'0%'],[7/3694*100,'0.19%'],[1/3694*100,'0.03%'],
-        [9.96,'10.0%'],[17.4,'17%'],[99.6,'100%'],[100,'100%']];
+        [0.999,'0.99%'],[9.96,'9.9%'],[17.4,'17%'],
+        [99.6,'99.9%'],[99.94,'99.9%'],[100,'100%']];
       for (const [pct, want] of labelCases) {
         if (formatPercent(pct) !== want) {
           console.log('FAIL formatPercent', pct, formatPercent(pct), want);
@@ -4647,9 +5049,14 @@ const expectCap = async (label, promise) => {
             fail++; }
         }
       }
-      // Aligned splits: chunk-boundary fractions of zh/py/en
-      // stay within 0.06 on real sanguo Ch.1, ruby and flat,
-      // text preserved per field (was 0.18 worst pre-fix).
+      // Aligned splits: chunk-boundary fractions of zh/py stay
+      // within 0.06 on real sanguo Ch.1, ruby and flat, text
+      // preserved per field (was 0.18 worst pre-fix). English
+      // is an abridged layer on some passages (51 chars beside
+      // 187 zh), so one English word is ~0.09 of its field:
+      // phrase-boundary cuts (build 19) cannot also hold a
+      // 0.06 worst-case fraction there without cutting mid-word
+      // — en is gated on p90 <= 0.06 and worst <= 0.09 instead.
       const pag17 = require(process.argv[1] + '/paginate.js');
       const fs17 = require('fs');
       const root17 = process.argv[2];
@@ -4662,6 +5069,7 @@ const expectCap = async (label, promise) => {
       if (ps17.filter(x => x.segments).length !== 31) {
         console.log('FAIL merge sanguo segments count'); fail++; }
       let worst17 = 0;
+      const enDrifts17 = [];
       for (const flat17 of [false, true])
         for (const [w17, h17, ts17] of
             [[393, 852, 17], [393, 852, 24], [912, 669, 17]]) {
@@ -4690,17 +5098,23 @@ const expectCap = async (label, promise) => {
               en17 += c.en?.length || 0;
               worst17 = Math.max(worst17,
                 Math.abs(zh17 / orig17.zh.length -
-                  en17 / orig17.en.length),
-                Math.abs(zh17 / orig17.zh.length -
                   py17 / orig17.py.length));
+              enDrifts17.push(Math.abs(zh17 / orig17.zh.length -
+                en17 / orig17.en.length));
             }
           }
         }
-      if (worst17 > 0.06) {
-        console.log('FAIL aligned split drift', worst17);
+      enDrifts17.sort((a, b) => a - b);
+      const enP90_17 = enDrifts17[Math.floor(enDrifts17.length * 0.9)];
+      const enWorst17 = enDrifts17[enDrifts17.length - 1];
+      if (worst17 > 0.06 || enP90_17 > 0.06 || enWorst17 > 0.09) {
+        console.log('FAIL aligned split drift', worst17,
+          enP90_17, enWorst17);
         fail++; }
       console.log('INFO build17 repair/merge/alignment units',
-        'worst split drift', worst17.toFixed(3));
+        'worst py drift', worst17.toFixed(3),
+        'en drift p90', enP90_17.toFixed(3),
+        'en worst', enWorst17.toFixed(3));
     }
 
   }

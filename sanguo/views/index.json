@@ -1,6 +1,7 @@
 {
  "views": [
   "pinyin-layer.json",
-  "english-layer.json"
+  "english-layer.json",
+  "entity-index.json"
  ]
 }

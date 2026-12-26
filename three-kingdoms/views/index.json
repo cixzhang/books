@@ -1,6 +1,7 @@
 {
  "views": [
   "zh-py-en-layout.json",
-  "stroke-order.json"
+  "stroke-order.json",
+  "entity-index.json"
  ]
 }

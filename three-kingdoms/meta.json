@@ -1,7 +1,7 @@
 {
  "slug": "three-kingdoms",
  "title": "三国演义",
- "subtitle": "Bilingual study edition",
+ "subtitle": "Bilingual study edition · character index",
  "author": "Luo Guanzhong",
  "kind": "epub",
  "enhanced": true,
@@ -70,8 +70,14 @@
    "capabilities": [
     "text-pipeline",
     "inline-renderers",
-    "popover-overlays"
-   ]
+    "popover-overlays",
+    "drawer-panel"
+   ],
+   "rail": {
+    "icon": "users",
+    "label": "Characters",
+    "panel": "entities"
+   }
   },
   {
    "id": "character-practice",
@@ -87,6 +93,6 @@
    }
   }
  ],
- "version": 6,
- "contentHash": "1a431df7c44d855d1a070b049ea03088d5f83e733b5becaa0434ea20c05d2263"
+ "version": 7,
+ "contentHash": "3cfe2c60c4cfc77138644a4f1a22b6631d91dc8425836bc3300b2e7c1d27eb98"
 }

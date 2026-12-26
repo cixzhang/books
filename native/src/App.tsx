@@ -40,19 +40,26 @@ import {
   deepLinkFinalUrlCheck, deepLinkNeedsConsent,
   installRelation, isLoopbackUrl,
   isPackageUrl, parseDeepLink,
-  buildSpeechQueue, catalogLabel, createSerialQueue,
+  buildEntityMarks, buildSpeechQueue, catalogLabel, createSerialQueue,
   entityPassageCounts, findOccurrences, formatMinutes, formatSeconds,
   guardNotes, guardProgress, guardRangeHighlights, guardSettingsValues,
   guardStats, guardStringList, guardThemeChoice, indexMarks,
   indexPassagesById, indexSpansByPassage, libraryWithinCaps,
   lookupDictionaryWithTotal, mapWithConcurrency, marksInText,
   mergeAugmentations, mergeStats,
-  normalizeCatalogUrl, rangeFromTokens, rangeInChunk,
+  normalizeCatalogUrl, rangeFromTokens, rangeInChunk, resolveEntity,
   readingMinutesBetween, readingMinutesPrefix, removePackage,
   searchIndex, tokenizeForSelection, upsertPackage,
-  type PackageUpdate, type RangeHighlight, type ReadingStats,
+  type EntityMark, type PackageUpdate, type RangeHighlight,
+  type ReadingStats,
 } from './reader-tools';
-import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
+import {
+  defaultSettings, type BookPackage, type Entity,
+  type SettingsValues, type Span,
+} from './types';
+/** An inline tap target: a book span, or an entity mark carrying
+ * its entity so the anchored card renders the character sheet. */
+type InlineMark = Span & {entity?: Entity};
 import {
   anchoredPopoverLayout, chapterIndexAt, chapterProgressPercent, chapterRef,
   chapterStarts, formatPercent, humanRef, lineRef, progressPercent,
@@ -111,8 +118,8 @@ function RubyAnnotation({segments, baseSize, lineSpacing,
   baseColor: string; readingColor: string; accentColor: string;
   highlightColor: string; fontFamily?: string; offset?: number;
   styleFor?: (start: number, len: number) =>
-    {highlighted: boolean; mark?: Span} | undefined;
-  onMark?: (mark: Span, e: GestureResponderEvent) => void;
+    {highlighted: boolean; mark?: InlineMark} | undefined;
+  onMark?: (mark: InlineMark, e: GestureResponderEvent) => void;
 }) {
   // baseSize arrives already Dynamic-Type-scaled (capped 1.25,
   // matching the estimator); allowFontScaling={false} below so
@@ -1041,6 +1048,103 @@ function SpanDetail({span}: {span: Span}) {
   );
 }
 
+/** Character sheet (build 19): who is who, from an inline name/
+ * alias tap, the Characters panel, or dictionary lookup. Astryx
+ * Heading/Badge/Text/Button only; content paints no background
+ * of its own (build-18 sheet rule — the anchored Card / BottomSheet
+ * panel is the surface). Relations that resolve in the index are
+ * buttons jumping to that character; unresolved ones stay text. */
+function factionVariant(faction?: string):
+    'success' | 'info' | 'warning' | 'neutral' {
+  if (!faction) return 'neutral';
+  if (faction.startsWith('Shu')) return 'success';
+  if (faction.startsWith('Wei')) return 'info';
+  if (faction.startsWith('Wu')) return 'warning';
+  return 'neutral';
+}
+function CharacterSheet({entity, count, entities, onRelation,
+    onFirstAppearance, firstRef}: {
+  entity: Entity; count?: number; entities: Entity[];
+  onRelation?: (e: Entity) => void;
+  onFirstAppearance?: () => void; firstRef?: string;
+}) {
+  const {tokens} = useAstryx();
+  const title = entity.englishName && entity.englishName !== entity.name
+    ? `${entity.name} · ${entity.englishName}` : entity.name;
+  const aliases = (entity.aliases ?? []).filter(a =>
+    a !== entity.englishName);
+  return (
+    <VStack gap={3}>
+      <VStack gap={1}>
+        <Heading level={2}>{title}</Heading>
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          {!!entity.faction &&
+            <Badge label={entity.faction}
+              variant={factionVariant(entity.faction)} />}
+          <Badge label={entity.kind} variant="info" />
+          {count !== undefined &&
+            <Text type="supporting" color="secondary">
+              {`${count} passage${count === 1 ? '' : 's'}`}
+            </Text>}
+        </HStack>
+        {(entity.pinyin || entity.courtesyName) &&
+          <RNText style={{fontStyle: 'italic', fontSize: 16,
+            color: tokens.color.textSecondary}}>
+            {[entity.pinyin,
+              entity.courtesyName
+                ? `字 ${entity.courtesyName}` : '']
+              .filter(Boolean).join(' · ')}
+          </RNText>}
+      </VStack>
+      {!!entity.detail &&
+        <Text type="body" maxLines={8}>{entity.detail}</Text>}
+      {aliases.length > 0 &&
+        <Text type="supporting" color="secondary" maxLines={3}>
+          {`Also: ${aliases.join(' · ')}`}
+        </Text>}
+      {!!entity.relations?.length && <>
+        <Divider />
+        <VStack gap={2}>
+          <Heading level={4}>Relationships</Heading>
+          <HStack gap={2} wrap="wrap">
+            {entity.relations.map((r, i) => {
+              const target = resolveEntity(entities, r.name);
+              const label = r.relation
+                ? `${r.name} · ${r.relation}` : r.name;
+              return target && onRelation
+                ? <Button key={`${r.name}-${i}`} label={label}
+                    variant="secondary" size="sm"
+                    onPress={() => onRelation(target)} />
+                : <Badge key={`${r.name}-${i}`} label={label}
+                    variant="neutral" />;
+            })}
+          </HStack>
+        </VStack>
+      </>}
+      {!!entity.firstAppearance && <>
+        <Divider />
+        <HStack gap={2} vAlign="center">
+          <View style={{flex: 1, minWidth: 0}}>
+            <VStack gap={0.5}>
+              <Text type="supporting" color="secondary">
+                First mention
+              </Text>
+              <Text type="body" maxLines={2}>
+                {[entity.firstAppearance.chapterLabel, firstRef]
+                  .filter(Boolean).join(' · ') ||
+                  entity.firstAppearance.passageId}
+              </Text>
+            </VStack>
+          </View>
+          {!!onFirstAppearance &&
+            <Button label="Go" variant="secondary"
+              onPress={onFirstAppearance} />}
+        </HStack>
+      </>}
+    </VStack>
+  );
+}
+
 function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void; onTheme: (slug: string) => void}) {
   const {tokens} = useAstryx();
   const insets = useInsets();
@@ -1058,9 +1162,10 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // cannot nest inside inline Text flow — so this is the anchored
   // Modal form (paginate.ts anchoredPopoverLayout), not centered.
   const [spanAt, setSpanAt] = useState<
-    {span: Span; x: number; y: number} | null>(null);
+    {span: InlineMark; x: number; y: number} | null>(null);
   const span = spanAt?.span ?? null;
-  const openSpan = (sp: Span, e?: GestureResponderEvent) => setSpanAt({
+  const openSpan = (sp: InlineMark, e?: GestureResponderEvent) =>
+    setSpanAt({
     span: sp,
     x: e?.nativeEvent.pageX ?? window.width / 2,
     y: e?.nativeEvent.pageY ?? window.height / 2,
@@ -1328,18 +1433,26 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       return next;
     });
   }, [agentViews, settingsLoaded]);
-  const entities = useMemo(() => allViews.flatMap(v => v.entities ?? [])
-    .slice().sort((a, b) => b.name.length - a.name.length), [allViews]);
-  const entitySpans = useMemo<Span[]>(() => entities.map(e => ({
-    passageId: '', kind: e.kind, text: e.name, detail: e.detail,
-  })), [entities]);
+  // Declaration order is the panel order (build 19); mark
+  // longest-first ordering lives in buildEntityMarks/buildSegments.
+  const entities = useMemo(
+    () => allViews.flatMap(v => v.entities ?? []), [allViews]);
+  // Name + alias marks (玄德/劉玄德/劉備/Liu Bei all open Liu
+  // Bei's sheet); single-character forms never mark.
+  const entityMarks = useMemo<EntityMark[]>(
+    () => buildEntityMarks(entities), [entities]);
+  const entityPanelTitle = entities.some(e => e.kind === 'character')
+    ? 'Characters' : 'Entity index';
+  const markForEntity = useCallback((entity: Entity): InlineMark => ({
+    passageId: '', kind: entity.kind, text: entity.name,
+    detail: entity.detail, entity}), []);
   const entityMarkIndexRef = useRef<{
-    spans: Span[]; index: ReturnType<typeof indexMarks<Span>>;
+    marks: EntityMark[]; index: ReturnType<typeof indexMarks<EntityMark>>;
   } | null>(null);
   const entityMarkIndex = () => {
-    if (entityMarkIndexRef.current?.spans !== entitySpans)
-      entityMarkIndexRef.current = {spans: entitySpans,
-        index: indexMarks(entitySpans)};
+    if (entityMarkIndexRef.current?.marks !== entityMarks)
+      entityMarkIndexRef.current = {marks: entityMarks,
+        index: indexMarks(entityMarks)};
     return entityMarkIndexRef.current.index;
   };
   const spanMarkIndexRef = useRef<Map<string,
@@ -1534,8 +1647,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // same semantic token as passage highlights) — background only,
   // so line-breaking and pagination heights never change.
   const renderField = (
-    text: string, ref: string, field: 'zh' | 'en', marks: Span[],
-    chunkOffset: number,
+    text: string, ref: string, field: 'zh' | 'en',
+    marks: InlineMark[], chunkOffset: number,
   ) => {
     // Exact continuation offsets (NO-GO round 6): the chunk
     // carries its field offset in the original passage, so the
@@ -1547,11 +1660,18 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     const ranges = (rangeByRefField.get(`${ref}|${field}`) ?? [])
       .map(h => rangeInChunk(h, chunkOffset, text.length))
       .filter((r): r is {start: number; end: number} => r !== null);
-    // Candidate marks only (trigram index for entities; span
-    // marks are per-passage already). Never scan all marks.
-    const candidates = marks === entitySpans
+    // Candidate marks only (AC index for entities; span marks
+    // are per-passage already). Never scan all marks. Entity
+    // name/alias marks merge into EVERY field (build 19: zh and
+    // ruby previously marked book spans only, so Chinese names
+    // were not tappable; en marked entities only). Entity marks
+    // come first so a character name opens its sheet even where
+    // a vocab span shares the text (buildSegments dedupes
+    // identical mark texts, first wins; longest wins overlaps).
+    const candidates: InlineMark[] = marks === entityMarks
       ? marksInText(entityMarkIndex(), text)
-      : spanCandidates(ref, marks, text);
+      : [...marksInText(entityMarkIndex(), text),
+         ...spanCandidates(ref, marks as Span[], text)];
     if (!ranges.length && !candidates.length) return text;
     return buildSegments(text, ranges, candidates).map((seg, i) => {
       const mark = seg.mark !== undefined ? candidates[seg.mark] : undefined;
@@ -1611,12 +1731,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                       p.zh!.length))
                     .filter((r): r is {start: number; end: number} =>
                       r !== null);
-                  const candidates = spanCandidates(ref,
-                    spansFor(ref), p.zh!);
+                  const candidates: InlineMark[] = [
+                    ...marksInText(entityMarkIndex(), p.zh!),
+                    ...spanCandidates(ref, spansFor(ref), p.zh!)];
                   const built = buildSegments(p.zh!, ranges,
                     candidates);
                   const byOffset = new Map<number,
-                    {highlighted: boolean; mark?: Span}>();
+                    {highlighted: boolean; mark?: InlineMark}>();
                   let pos = 0;
                   for (const seg of built) {
                     const mark = seg.mark !== undefined
@@ -1631,7 +1752,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                     // Merge every covered offset: highlight and
                     // mark can co-exist inside one segment.
                     let highlighted = false;
-                    let mark: Span | undefined;
+                    let mark: InlineMark | undefined;
                     for (let k = 0; k < len; k++) {
                       const hit = byOffset.get(
                         start - (p.offsets?.zh ?? 0) + k);
@@ -1654,13 +1775,13 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           {!p.zh && !!p.en &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
               lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font, textAlign,
-              color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entitySpans, p.offsets?.en ?? 0)}</RNText>}
+              color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entityMarks, p.offsets?.en ?? 0)}</RNText>}
         </View>
         {!!p.zh && !!p.en && settings.showEnglish !== false &&
           <View style={sideBySide ? styles.col : undefined}>
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
               lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font, textAlign,
-              color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entitySpans, p.offsets?.en ?? 0)}</RNText>
+              color: tokens.color.textPrimary}}>{renderField(p.en, ref, 'en', entityMarks, p.offsets?.en ?? 0)}</RNText>
           </View>}
       </View>
       {/* Margin widgets only — no plugin words in the reading area. */}
@@ -1783,7 +1904,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     ...(book.meta.plugins ?? []).flatMap((pl): {icon: string; label: string; panel: Panel}[] => pl.rail
       ? [{icon: pl.rail.icon, label: pl.rail.label, panel: pl.rail.panel as Panel}] : []),
     ...(entities.length && !(book.meta.plugins ?? []).some(pl => pl.rail?.panel === 'entities')
-      ? [{icon: 'users', label: 'Entity index', panel: 'entities' as Panel}] : []),
+      ? [{icon: 'users', label: entityPanelTitle, panel: 'entities' as Panel}] : []),
     ...(book.viewer
       ? [{icon: 'eye', label: 'Picture book', panel: 'none' as Panel,
           action: 'viewer' as const}] : []),
@@ -1817,12 +1938,18 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   // Dictionary beyond book spans: package vocab/entities first, then
   // occurrences of any word in the text. No system-dictionary API
   // exists in RN/Expo core — the panel says so, honestly.
+  // Keyed by entities too (validator NO-GO build 19): an
+  // agent-installed entity view changes `entities` without
+  // changing `book`, and a book-only key served a stale
+  // dictionary missing the new characters.
   const dictionaryRef = useRef<{book: BookPackage;
+    entities: Entity[];
     entries: ReturnType<typeof buildDictionary>} | null>(null);
   const dictionary = useMemo(() => {
     if (panel !== 'dictionary') return [];
-    if (dictionaryRef.current?.book !== book)
-      dictionaryRef.current = {book,
+    if (dictionaryRef.current?.book !== book ||
+        dictionaryRef.current?.entities !== entities)
+      dictionaryRef.current = {book, entities,
         entries: buildDictionary(book.spans, entities)};
     return dictionaryRef.current.entries;
   }, [book, entities, panel]);
@@ -1863,13 +1990,21 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const entityCountsRef = useRef<{entities: typeof entities;
     merged: typeof merged; counts: number[]} | null>(null);
   const entityCounts = useMemo(() => {
-    if (panel !== 'entities') return [];
+    // Panel list, an open character sheet, or a dictionary
+    // character card all show passage counts.
+    if (panel !== 'entities' && !span?.entity &&
+        !(panel === 'dictionary' &&
+          lookupEntries.some(e => e.entity))) return [];
     const c = entityCountsRef.current;
     if (!c || c.entities !== entities || c.merged !== merged)
       entityCountsRef.current = {entities, merged,
         counts: entityPassageCounts(entities, merged)};
     return entityCountsRef.current!.counts;
-  }, [panel, entities, merged]);
+  }, [panel, entities, merged, span?.entity, lookupEntries]);
+  const entityCount = (entity: Entity) => {
+    const i = entities.indexOf(entity);
+    return i >= 0 ? entityCounts[i] : undefined;
+  };
   const speechLang = (['auto', 'zh', 'en'].includes(String(settings.speechLang))
     ? String(settings.speechLang) : 'auto') as 'auto' | 'zh' | 'en';
   const speechRate = Math.min(1.5, Math.max(0.5,
@@ -2113,11 +2248,33 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <IconButton icon="close" label="Close" variant="secondary"
                 size="sm" onPress={() => setSpanAt(null)} />
             </HStack>
-            {span && <SpanDetail span={span} />}
+            {span?.entity
+              ? <CharacterSheet entity={span.entity}
+                  count={entityCount(span.entity)}
+                  entities={entities}
+                  firstRef={span.entity.firstAppearance
+                    ? displayRef(
+                        span.entity.firstAppearance.passageId)
+                    : undefined}
+                  onRelation={target => spanAt && setSpanAt({
+                    span: markForEntity(target),
+                    x: spanAt.x, y: spanAt.y})}
+                  onFirstAppearance={span.entity.firstAppearance &&
+                      indexById.has(
+                        span.entity.firstAppearance.passageId)
+                    ? () => {
+                        const pid = span.entity!
+                          .firstAppearance!.passageId;
+                        setSpanAt(null); setPanel('none');
+                        setMenuPassage(pid);
+                        goToPassage(indexById.get(pid)!);
+                      } : undefined} />
+              : span && <SpanDetail span={span} />}
             {span && (
               <Button label="Look up" variant="secondary" icon="fileText"
                 onPress={() => {
-                  setLookup(span.text); setSpanAt(null); setPanel('dictionary');
+                  setLookup(span.entity?.name ?? span.text);
+                  setSpanAt(null); setPanel('dictionary');
                 }} />)}
             {plugins.has('character-practice') && span && (
               <Button label={practice.includes(span.text) ? 'Remove from practice' : 'Add to practice'}
@@ -2248,7 +2405,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {plugins.has('character-practice') &&
               <Button label="Practice" variant="secondary" onPress={() => setPanel('practice')} />}
             {entities.length > 0 &&
-              <Button label="Entity index" variant="secondary" onPress={() => setPanel('entities')} />}
+              <Button label={entityPanelTitle} variant="secondary" onPress={() => setPanel('entities')} />}
             {plugins.has('annotations') && (<>
               <AstryxTextInput label="Annotation" isLabelHidden
                 placeholder="Annotation…" value={noteDraft}
@@ -2374,7 +2531,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             {plugins.has('annotations') &&
               <Button label="Annotations" variant="secondary" onPress={() => setPanel('notes')} />}
             {entities.length > 0 &&
-              <Button label="Entity index" variant="secondary" onPress={() => setPanel('entities')} />}
+              <Button label={entityPanelTitle} variant="secondary" onPress={() => setPanel('entities')} />}
             {plugins.has('character-practice') &&
               <Button label="Practice" variant="secondary" onPress={() => setPanel('practice')} />}
             {chapters.length > 0 && <Divider />}
@@ -2601,8 +2758,29 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               <EmptyState title="Not in this book" isCompact />}
             {lookupEntries.map(e => (
               <Card key={`${e.text}-${e.kind}`} padding={3}>
-                <SpanDetail span={{passageId: '', kind: e.kind,
-                  text: e.text, detail: e.detail}} />
+                {e.entity
+                  ? <CharacterSheet entity={e.entity}
+                      count={entityCount(e.entity)}
+                      entities={entities}
+                      firstRef={e.entity.firstAppearance
+                        ? displayRef(
+                            e.entity.firstAppearance.passageId)
+                        : undefined}
+                      onRelation={target =>
+                        setLookup(target.name)}
+                      onFirstAppearance={
+                        e.entity.firstAppearance &&
+                          indexById.has(
+                            e.entity.firstAppearance.passageId)
+                          ? () => {
+                              const pid = e.entity!
+                                .firstAppearance!.passageId;
+                              setPanel('none');
+                              setMenuPassage(pid);
+                              goToPassage(indexById.get(pid)!);
+                            } : undefined} />
+                  : <SpanDetail span={{passageId: '', kind: e.kind,
+                      text: e.text, detail: e.detail}} />}
               </Card>))}
             {lookupTotal > lookupEntries.length &&
               <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>
@@ -2861,27 +3039,69 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                 </VStack></Card>))}
           </VStack>)}
         {panel === 'entities' && (
-          <VStack gap={3}><Heading level={3}>Entity index</Heading>
+          <VStack gap={3}><Heading level={3}>{entityPanelTitle}</Heading>
             {entities.length > 100 &&
               <Text type="supporting" color="secondary"
                 maxFontSizeMultiplier={1.3}>
                 {`Showing 100 of ${entities.length} entities`}
               </Text>}
-            {entities.slice(0, 100).map((ent, entIndex) => {
-              const count = entityCounts[entIndex] ?? 0;
-              return (
-                <Pressable key={ent.name} accessibilityLabel={ent.name}
-                  onPress={e => openSpan({passageId: '', kind: ent.kind, text: ent.name, detail: ent.detail}, e)}>
-                  <Card padding={3}><VStack gap={1}>
-                    <HStack gap={2} vAlign="center">
-                      <Text type="body" weight="semibold">{ent.name}</Text>
-                      <Badge label={ent.kind} variant="success" />
-                      <Text type="supporting" color="secondary">{`${count} passage${count === 1 ? '' : 's'}`}</Text>
-                    </HStack>
-                    <Text type="body" color="secondary" maxLines={6}>{ent.detail}</Text>
-                  </VStack></Card>
-                </Pressable>);
-            })}
+            {(() => {
+              // Group by faction when the index declares them
+              // (Shu/Wei/Wu…), declaration order within a group;
+              // plain indexes (Alice) stay one ungrouped list.
+              const shown = entities.slice(0, 100)
+                .map((ent, i) => ({ent, i}));
+              const groups: {label?: string;
+                rows: typeof shown}[] = [];
+              if (shown.some(({ent}) => ent.faction)) {
+                for (const row of shown) {
+                  const label = row.ent.faction ?? 'Other';
+                  const g = groups.find(x => x.label === label);
+                  if (g) g.rows.push(row);
+                  else groups.push({label, rows: [row]});
+                }
+              } else groups.push({rows: shown});
+              return groups.map(group => (
+                <VStack key={group.label ?? 'all'} gap={3}>
+                  {!!group.label &&
+                    <Heading level={4}>{group.label}</Heading>}
+                  {group.rows.map(({ent, i}) => {
+                    const count = entityCounts[i] ?? 0;
+                    return (
+                      <Pressable key={`${ent.name}-${i}`}
+                        accessibilityLabel={ent.englishName
+                          ? `${ent.name} ${ent.englishName}`
+                          : ent.name}
+                        onPress={e => openSpan(
+                          markForEntity(ent), e)}>
+                        <Card padding={3}><VStack gap={1}>
+                          <HStack gap={2} vAlign="center" wrap="wrap">
+                            <Text type="body" weight="semibold">
+                              {ent.englishName &&
+                                ent.englishName !== ent.name
+                                ? `${ent.name} · ${ent.englishName}`
+                                : ent.name}
+                            </Text>
+                            {!!ent.faction &&
+                              <Badge label={ent.faction}
+                                variant={factionVariant(ent.faction)} />}
+                            <Badge label={ent.kind} variant="success" />
+                            <Text type="supporting" color="secondary">
+                              {`${count} passage${count === 1 ? '' : 's'}`}
+                            </Text>
+                          </HStack>
+                          {!!ent.courtesyName &&
+                            <Text type="supporting" color="secondary">
+                              {`字 ${ent.courtesyName}`}
+                            </Text>}
+                          <Text type="body" color="secondary" maxLines={3}>
+                            {ent.detail}
+                          </Text>
+                        </VStack></Card>
+                      </Pressable>);
+                  })}
+                </VStack>));
+            })()}
           </VStack>)}
         </View>
         </ScrollView>

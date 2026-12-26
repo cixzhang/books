@@ -1,7 +1,7 @@
 {
  "slug": "sanguo",
  "title": "三國志演義",
- "subtitle": "Gutenberg text · 120 chapters · pinyin + English Ch. 1",
+ "subtitle": "Gutenberg text · 120 chapters · pinyin + English Ch. 1 · character index",
  "author": "Luo Guanzhong 羅貫中",
  "kind": "epub",
  "enhanced": true,
@@ -667,9 +667,23 @@
     "text-pipeline",
     "inline-renderers"
    ]
+  },
+  {
+   "id": "entity-index",
+   "capabilities": [
+    "text-pipeline",
+    "inline-renderers",
+    "popover-overlays",
+    "drawer-panel"
+   ],
+   "rail": {
+    "icon": "users",
+    "label": "Characters",
+    "panel": "entities"
+   }
   }
  ],
- "version": 6,
- "contentHash": "6b23003cb3c500d82f65cc45c7b9d8a8805803f20807a2b9cdef381777b2e445",
+ "version": 7,
+ "contentHash": "e06110b6088b3ade6163685d165c306fb60970aeb11d28b35ce632bede7d777c",
  "passageCount": 3694
 }

@@ -290,17 +290,19 @@ export function estimatePassageHeight(
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH)
     : zhH + pyH + enH;
-  // +30 = passage border+padding (2+12) + VStack gap (16; the last
-  // passage in a column renders no trailing gap, so this stays an
-  // upper bound). Fill-split packs columns to ~99% of estimated
-  // height, so safety lives in the per-script factors above:
-  // actual median fill lands 0.84-0.92 with zero overflow columns
-  // (validate.py actual-fill simulation), not at the estimate.
+  // +14 = passage border+padding (2+12), the passage's own box.
+  // The 16dp VStack gap between passages is accounted in
+  // paginate's packing (build 19): charging it to every passage
+  // over-reserved 16dp after the last passage in every column,
+  // which phrase-boundary split cuts could no longer afford
+  // (TK duo median actual fill 0.835 vs the 0.84 gate). Safety
+  // lives in the per-script factors above; actual-fill
+  // simulation (validate.py) gates overflow at zero.
   // Plugin markers live in the margin, adding no height.
   // Illustration passages render a fixed-height image (240dp +
   // caption gap) above any caption text.
   const imageH = p.image ? 248 : 0;
-  return Math.max(body + imageH + 30,
+  return Math.max(body + imageH + 14,
     opts.hasMargin ? (opts.marginHeight ?? 68) + 16 : 0);
 }
 
@@ -376,8 +378,10 @@ export function paginate<T extends Passage>(
     if (!p.id.includes('#')) origIndex++;
     const h = heightOf(p);
     const col = columns[columns.length - 1];
-    if (col.length > 0 && used + h > layout.availableHeight) {
-      const remaining = layout.availableHeight - used;
+    // 16dp VStack gap between passages (build 19 gap accounting:
+    // estimatePassageHeight is the passage box only).
+    if (col.length > 0 && used + 16 + h > layout.availableHeight) {
+      const remaining = layout.availableHeight - used - 16;
       // Fill-split (epub-like): flow the head of this passage into
       // the remaining strip instead of leaving a blank band. The old
       // 26%-of-column threshold left up to a quarter column empty
@@ -398,7 +402,8 @@ export function paginate<T extends Passage>(
         advanceColumn(p, h, origIndex);
       }
     } else {
-      col.push(p); used += h;
+      used += (col.length > 0 ? 16 : 0) + h;
+      col.push(p);
     }
   }
   // Renumber again after fill-splits (unique continuation ids).
@@ -454,8 +459,13 @@ export function chapterProgressPercent(
 export function formatPercent(pct: number): string {
   if (!Number.isFinite(pct) || pct <= 0) return '0%';
   if (pct >= 100) return '100%';
-  return pct < 1 ? `${pct.toFixed(2)}%`
-    : pct < 10 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
+  // Never display 100% before the last passage (99.6 rounded
+  // up read as finished); likewise cap tier crossings.
+  if (pct < 1) return pct.toFixed(2) === '1.00'
+    ? '0.99%' : `${pct.toFixed(2)}%`;
+  if (pct < 10) return pct.toFixed(1) === '10.0'
+    ? '9.9%' : `${pct.toFixed(1)}%`;
+  return Math.round(pct) >= 100 ? '99.9%' : `${Math.round(pct)}%`;
 }
 export function chapterIndexAt(starts: number[], passageIndex: number): number {
   let idx = -1;
@@ -525,46 +535,137 @@ export function humanRef(id: string): string {
 
 const SPLIT_CLOSING = '，。、；：？！」』）】〉》·…—─﹔”’〕〗％｡､.,;:?!)]}%';
 const SPLIT_OPENING = '「『（【〈《([{“‘';
+/** Boundary quality of a cut after `head` (build 19, Cindy
+ * screenshot: zh/en broke mid-phrase): sentence end beats clause
+ * end beats word break beats mid-phrase. Closing quotes/brackets
+ * belong to the phrase they close. A Latin '.' is a sentence end
+ * only before a capital / end / CJK (not "e.g." or "3.5"). */
+export type SplitBoundary = 'sentence' | 'clause' | 'space' | 'mid';
+const ABBREVIATIONS = new Set(['mr', 'mrs', 'ms', 'dr', 'st',
+  'sr', 'jr', 'prof', 'hon', 'rev', 'fr', 'gen', 'col', 'capt',
+  'lt', 'sgt', 'adm', 'sen', 'gov', 'rep', 'vs', 'etc', 'approx',
+  'dept', 'est', 'fig', 'vol', 'pp', 'ed', 'al', 'inc', 'corp',
+  'ltd', 'co', 'mt', 'ft', 'jan', 'feb', 'mar', 'apr', 'jun',
+  'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec']);
+export function splitBoundaryAt(text: string, cut: number):
+    SplitBoundary {
+  let i = cut - 1;
+  while (i > 0 && '」』）】〉》”’〕〗)]}'.includes(text[i])) i--;
+  if (i < 0) return 'mid';
+  const c = text[i];
+  if ('。！？!?'.includes(c)) return 'sentence';
+  if (c === '.') {
+    // Abbreviations and initials are not sentence ends even
+    // before a capital: "Mr. Smith", "Dr. Watson", "J. R. R.",
+    // "U.S. Army" (single-letter word before the dot).
+    const word = text.slice(0, i).match(/([A-Za-z]+)$/)?.[1];
+    if (word && (word.length === 1 || ABBREVIATIONS.has(
+        word.toLowerCase()))) return 'clause';
+    const next = text.slice(cut).match(/^\s*(\S)/)?.[1];
+    return !next || /[A-Z\u2e80-\uffff"“‘「『（]/.test(next)
+      ? 'sentence' : 'clause';
+  }
+  if ('，、；：·…—─﹔,;:'.includes(c)) return 'clause';
+  if (/\s/.test(text[cut - 1]) ||
+      (cut < text.length && /\s/.test(text[cut]))) return 'space';
+  return 'mid';
+}
+// Primary (zh/en) penalties are gentler: snap distance there
+// trades directly against column fill. Tight (secondary en/py)
+// penalties are steeper: their snap distance barely moves fill,
+// but a mid-word English cut is exactly Cindy's screenshot.
+const SPLIT_PENALTY: Record<SplitBoundary, number> = {
+  sentence: 0, clause: 0.045, space: 0.10, mid: 0.18,
+};
+const SPLIT_PENALTY_TIGHT: Record<SplitBoundary, number> = {
+  sentence: 0, clause: 0.05, space: 0.11, mid: 0.22,
+};
+/** Choose a split cut near `frac` of the text by cost: distance
+ * from the target (normalized, so a one-line snap on a small
+ * fill-strip target is not priced like half a column) plus the
+ * boundary penalty above. The window reaches further back than
+ * forward — a forward cut can overflow the column (callers
+ * re-check head fit and retry below a rejected cut), a backward
+ * cut only underfills. `tight` (secondary fields in an aligned
+ * split) uses a narrower window so en/py stay at the zh
+ * boundary's fraction while still landing on their own phrase
+ * boundary near it, instead of the old nearest-space snap that
+ * broke English mid-word / mid-phrase. Kinsoku: never cut
+ * before closing punctuation or after opening punctuation. */
+export function chooseSplitCut(text: string, frac: number,
+    tight = false): number {
+  const len = text.length;
+  const target = Math.max(1, Math.min(len - 1,
+    Math.floor(len * frac)));
+  if (len <= 2) return target;
+  const back = tight
+    ? Math.min(60, Math.max(24, Math.ceil(target * 0.10)))
+    : Math.min(200, Math.max(24, Math.ceil(target * 0.20)));
+  const fwd = tight
+    ? Math.min(40, Math.max(16, Math.ceil(target * 0.06)))
+    : Math.min(140, Math.max(16, Math.ceil(target * 0.12)));
+  // Tight windows also cap relative to the field itself: an
+  // abridged 51-char English layer beside 187 zh chars must not
+  // snap half its length to a sentence end (drift, build 19).
+  const backCap = tight
+    ? Math.min(back, Math.max(10, Math.ceil(len * 0.18))) : back;
+  const fwdCap = tight
+    ? Math.min(fwd, Math.max(8, Math.ceil(len * 0.10))) : fwd;
+  const lo = Math.max(1, target - backCap);
+  const hi = Math.min(len - 1, target + fwdCap);
+  const norm = Math.max(target, tight ? Math.min(60, len) : 48);
+  let best = target;
+  let bestCost = Infinity;
+  for (let cut = lo; cut <= hi; cut++) {
+    if (SPLIT_CLOSING.includes(text[cut]) ||
+        SPLIT_OPENING.includes(text[cut - 1])) continue;
+    // Only boundary positions compete, plus the target itself
+    // (the mid-phrase fallback): scanning every position would
+    // let a 'space' classification win at a cut inside a word
+    // merely because a space follows later in the word.
+    const kind = splitBoundaryAt(text, cut);
+    if (kind === 'mid' && cut !== target) continue;
+    // A cut just before a space is word-complete (no trailing
+    // space in the head) and competes as 'space' — excluding it
+    // forced en heads to jump to the next comma, drifting the
+    // aligned fraction on short/abridged English layers.
+    const dist = cut - target;
+    // Forward cuts fill the strip (callers retry below a cut
+    // that overflows); backward cuts leave a gap. Price forward
+    // distance at par, backward at a premium — the reverse of
+    // the first build-19 tuning, which underfilled TK columns.
+    // Tight fields price distance higher: staying at the zh
+    // boundary's fraction (drift) matters more than upgrading
+    // a word break to a sentence end several words away.
+    const cost = Math.abs(dist) / norm * (tight ? 1.6 : 1) *
+      (dist > 0 ? 1 : 1.5) +
+      (tight ? SPLIT_PENALTY_TIGHT : SPLIT_PENALTY)[kind];
+    if (cost < bestCost - 1e-9 ||
+        (Math.abs(cost - bestCost) <= 1e-9 &&
+         Math.abs(cut - target) < Math.abs(best - target))) {
+      best = cut; bestCost = cost;
+    }
+  }
+  return best;
+}
 function splitText(text: string, frac: number,
     tight = false): [string, string] {
-  const target = Math.max(1, Math.floor(text.length * frac));
-  const stops = '。！？；.!?;，,、 ';
-  let cut = target;
-  // Tight (build 17, secondary fields in an aligned split):
-  // snap only to a nearby word break. The wide window let en
-  // snap back to an earlier sentence end, reintroducing the
-  // zh/en drift the aligned fraction just removed.
-  // Primary snap is bounded too (build 17): the old half-text
-  // window could snap zh far back to a sentence end, and with
-  // aligned fields the whole head shrank with it, underfilling
-  // columns (three-kingdoms actual-fill median fell under the
-  // 0.84 gate). A sentence/comma break within 15% / 60 chars
-  // is still preferred; past that the cut stays at target.
-  const floor = tight
-    ? Math.max(target - 24, Math.floor(target * 0.92))
-    : Math.max(Math.floor(target * 0.85), target - 60);
-  for (let i = target; i > floor; i--) if (stops.includes(text[i])) { cut = i + 1; break; }
-  // Kinsoku chunk boundary (validator NO-GO round 2): never cut
-  // before closing punctuation or after opening punctuation —
-  // walk the cut back (bounded) until the boundary is clean.
-  for (let guard = 0; guard < 8 && cut > 1 && cut < text.length &&
-      (SPLIT_CLOSING.includes(text[cut]) ||
-       SPLIT_OPENING.includes(text[cut - 1])); guard++) cut--;
+  const cut = chooseSplitCut(text, frac, tight);
   return [text.slice(0, cut), text.slice(cut)];
 }
 
 /** Split every field of a passage at ONE aligned boundary
- * (build 17). The old code cut zh/py/en independently at the
- * same nominal fraction, but splitText snaps each field back
- * to its own punctuation/space: zh snapped to an earlier
- * sentence end while py/en (spaces everywhere) cut at the
- * target, so a chunk routinely held one zh sentence beside
- * py/en running half a sentence ahead — "zh/py don't match
- * en" on device. Now the primary field (zh, else en, else py)
- * chooses the boundary and the other fields cut at that
- * boundary's actual fraction of the primary, snapped only to
- * their nearest word break. Ruby segments already slice by
- * the zh cut, so readings stay with their characters.
+ * (build 17; phrase-boundary choice build 19). The old code cut
+ * zh/py/en independently at the same nominal fraction, but each
+ * field snapped to its own punctuation/space: zh snapped to an
+ * earlier sentence end while py/en cut at the target, so a chunk
+ * held one zh sentence beside py/en half a sentence ahead.
+ * Now the primary field (zh, else en, else py) chooses a
+ * sentence/clause boundary near the target (chooseSplitCut) and
+ * the other fields cut at that boundary's actual fraction,
+ * choosing their own corresponding phrase boundary in a tight
+ * window around it. Ruby segments slice by the zh cut, so
+ * readings stay with their characters.
  * Returns null when any field would cut empty (caller falls
  * back / gives up); text is preserved exactly per field. */
 function splitFieldsAligned<T extends Passage>(
@@ -573,7 +674,13 @@ function splitFieldsAligned<T extends Passage>(
   const fields = (['zh', 'py', 'en'] as const)
     .filter(f => p[f]);
   if (!fields.length) return null;
-  const primary = p.zh ? 'zh' : p.en ? 'en' : 'py';
+  // Primary is zh when it can split; a 1-char zh beside a long
+  // en must not make the whole passage unsplittable (validator
+  // NO-GO build 19: short fields blocked every split, column
+  // scrolled). Preference order zh > en > py among splittable.
+  const primary = (['zh', 'en', 'py'] as const)
+    .find(f => (p[f]?.length ?? 0) >= 2);
+  if (!primary) return null;
   const primaryText = p[primary]!;
   const [pHead, pTail] = splitText(primaryText, frac);
   if (!pHead || !pTail) return null;
@@ -582,9 +689,17 @@ function splitFieldsAligned<T extends Passage>(
     [string, string]>> = {[primary]: [pHead, pTail]};
   for (const f of fields) {
     if (f === primary) continue;
-    const [a, b] = splitText(p[f]!, actual, true);
-    if (!a || !b) return null;
-    out[f] = [a, b];
+    const text = p[f]!;
+    if (text.length < 2) {
+      // A 1-char secondary cannot split: it rides whole with
+      // the side holding most of the passage, and the other
+      // chunk omits the field (empty part = omit, below).
+      out[f] = actual >= 0.5 ? [text, ''] : ['', text];
+      continue;
+    }
+    const [a, b] = splitText(text, actual, true);
+    out[f] = a && b ? [a, b]
+      : actual >= 0.5 ? [text, ''] : ['', text];
   }
   return out;
 }
@@ -598,8 +713,13 @@ function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
   // Illustrations never fill-split (NO-GO build 14): head+tail
   // spreads both carried the image, rendering it twice.
   if (p.image) return null;
-  let frac = Math.min(0.92, (remaining / h) * 0.97);
-  for (let attempt = 0; attempt < 6 && frac >= 0.06; attempt++) {
+  let frac = Math.min(0.92, (remaining / h) * 0.99);
+  // A rejected head (phrase-boundary cut snapped forward past
+  // the strip) caps the next try below that exact cut, so the
+  // retry lands on an earlier boundary instead of re-choosing
+  // the same one at a blindly shrunk fraction (build 19).
+  let capFrac = 1;
+  for (let attempt = 0; attempt < 8 && frac >= 0.04; attempt++) {
     const head: T = {...p}; const tail: T = {...p};
     // Exact field offsets (NO-GO round 6): head keeps the parent
     // chunk's offset, tail starts where its head field ended —
@@ -611,7 +731,8 @@ function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
     if (!parts) return null;
     for (const f of ['zh', 'py', 'en'] as const) {
       const part = parts[f]; if (!part) continue;
-      head[f] = part[0]; tail[f] = part[1];
+      if (part[0]) head[f] = part[0]; else delete head[f];
+      if (part[1]) tail[f] = part[1]; else delete tail[f];
       tail.offsets[f] = (p.offsets?.[f] ?? 0) + part[0].length;
     }
     // Ruby segments slice with zh (build 16): head/tail keep the
@@ -623,11 +744,18 @@ function splitToFit<T extends Passage>(p: T, remaining: number, h: number,
       if (!head.segments.length) delete head.segments;
       if (!tail.segments.length) delete tail.segments;
     } else { delete head.segments; delete tail.segments; }
-    if (heightOf(head, remaining) <= remaining) {
+    const headH = heightOf(head, remaining);
+    if (headH <= remaining) {
       tail.id = `${lineRef(p.id)}#cont`;
       return [head, tail];
     }
-    frac *= 0.82;
+    const primaryLen = (p.zh ?? p.en ?? p.py ?? '').length;
+    const headLen = (head.zh ?? head.en ?? head.py ?? '').length;
+    if (primaryLen > 0)
+      capFrac = Math.min(capFrac, (headLen - 1) / primaryLen);
+    frac = Math.min(capFrac,
+      frac * Math.min(0.92, Math.max(0.55,
+        (remaining / Math.max(headH, remaining + 1)) * 0.99)));
   }
   return null;
 }
@@ -669,7 +797,7 @@ export function approxPassageHeight<T extends Passage>(
     ? lines(p.en, sizes.en) * sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6) : 0;
   const body = layout.innerSideBySide && p.zh && p.en
     ? Math.max(zhH + pyH, enH) : zhH + pyH + enH;
-  return body + 30;
+  return body + 14;
 }
 
 export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
@@ -724,7 +852,7 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
         : cur.zh ? sizes.zh * 1.65 * ls * 1.06 : 0) +
       (!ruby && cur.py && opts.showPinyin
         ? sizes.py * 1.45 * ls * 1.06 + 4 : 0) +
-      (cur.en && (opts.showEnglish || !cur.zh) ? sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6) : 0) + 30;
+      (cur.en && (opts.showEnglish || !cur.zh) ? sizes.en * 1.6 * ls * (1.08 + Math.max(0, ls - 1) * 0.6) : 0) + 14;
     if (layout.availableHeight <= minChunk) { out.push(cur); continue; }
     if ((cur.zh?.length ?? 0) + (cur.py?.length ?? 0) + (cur.en?.length ?? 0) <= 2) {
       out.push(cur); continue;
@@ -742,7 +870,7 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
     const curLen = (cur.zh?.length ?? 0) + (cur.py?.length ?? 0) +
       (cur.en?.length ?? 0);
     const approxH = Math.max(h, approx0 * curLen / len0 * 1.05);
-    const frac = Math.min(0.92, (layout.availableHeight / approxH) * 0.97);
+    const frac = Math.min(0.92, (layout.availableHeight / approxH) * 0.98);
     const head: T = {...cur}; const tail: T = {...cur};
     head.offsets = {...(cur.offsets ?? {})};
     tail.offsets = {...(cur.offsets ?? {})};
@@ -750,7 +878,8 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
     if (!parts) { out.push(cur); continue; }
     for (const f of ['zh', 'py', 'en'] as const) {
       const part = parts[f]; if (!part) continue;
-      head[f] = part[0]; tail[f] = part[1];
+      if (part[0]) head[f] = part[0]; else delete head[f];
+      if (part[1]) tail[f] = part[1]; else delete tail[f];
       tail.offsets[f] = (cur.offsets?.[f] ?? 0) + part[0].length;
     }
     if (cur.segments && cur.zh) {

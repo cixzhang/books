@@ -1,0 +1,1430 @@
+{
+ "id": "entity-index",
+ "title": "Characters",
+ "surface": "panel",
+ "source": "book",
+ "capabilities": [
+  "text-pipeline",
+  "inline-renderers",
+  "popover-overlays",
+  "drawer-panel"
+ ],
+ "entities": [
+  {
+   "name": "劉備",
+   "kind": "character",
+   "detail": "Imperial clansman who swears brotherhood in the Peach Garden and founds Shu Han; humane and persistent, he wins loyalty more than battles.",
+   "aliases": [
+    "玄德",
+    "劉玄德",
+    "劉皇叔",
+    "皇叔",
+    "Liu Bei",
+    "Xuande"
+   ],
+   "englishName": "Liu Bei",
+   "pinyin": "Liú Bèi",
+   "courtesyName": "玄德 Xuándé",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "關羽",
+     "relation": "sworn brother"
+    },
+    {
+     "name": "張飛",
+     "relation": "sworn brother"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "strategist"
+    },
+    {
+     "name": "劉禪",
+     "relation": "son and heir"
+    },
+    {
+     "name": "曹操",
+     "relation": "rival"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p019",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "關羽",
+   "kind": "character",
+   "detail": "Liu Bei's sworn brother, famed for loyalty and his long beard; he guards Jing Province and is captured and executed by Wu.",
+   "aliases": [
+    "雲長",
+    "關雲長",
+    "關公",
+    "美髯公",
+    "Guan Yu",
+    "Yunchang"
+   ],
+   "englishName": "Guan Yu",
+   "pinyin": "Guān Yǔ",
+   "courtesyName": "雲長 Yúncháng",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "sworn brother"
+    },
+    {
+     "name": "張飛",
+     "relation": "sworn brother"
+    },
+    {
+     "name": "曹操",
+     "relation": "captor turned debtor"
+    },
+    {
+     "name": "孫權",
+     "relation": "executioner"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p022",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "張飛",
+   "kind": "character",
+   "detail": "Liu Bei's youngest sworn brother: a wine-seller turned ferocious general, whose shout at Changban Bridge checks Cao Cao's army.",
+   "aliases": [
+    "翼德",
+    "張翼德",
+    "Zhang Fei",
+    "Yide"
+   ],
+   "englishName": "Zhang Fei",
+   "pinyin": "Zhāng Fēi",
+   "courtesyName": "翼德 Yìdé",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "sworn brother"
+    },
+    {
+     "name": "關羽",
+     "relation": "sworn brother"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "strategist he learns to respect"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p021",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "諸葛亮",
+   "kind": "character",
+   "detail": "The Sleeping Dragon, recruited from his thatched cottage; Shu's chancellor and strategist, he plans the tripartite division and campaigns north until his death at Wuzhang Plains.",
+   "aliases": [
+    "孔明",
+    "諸葛孔明",
+    "臥龍",
+    "武侯",
+    "Zhuge Liang",
+    "Kongming"
+   ],
+   "englishName": "Zhuge Liang",
+   "pinyin": "Zhūgě Liàng",
+   "courtesyName": "孔明 Kǒngmíng",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "lord"
+    },
+    {
+     "name": "劉禪",
+     "relation": "emperor he serves as regent"
+    },
+    {
+     "name": "司馬懿",
+     "relation": "northern-campaign rival"
+    },
+    {
+     "name": "龐統",
+     "relation": "fellow strategist"
+    },
+    {
+     "name": "姜維",
+     "relation": "protégé"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id00770-p358",
+    "chapterLabel": "第三十六回 玄德用計襲樊城，元直走馬薦諸葛"
+   }
+  },
+  {
+   "name": "趙雲",
+   "kind": "character",
+   "detail": "Shu's ever-reliable general; at Changban he rides alone through Cao Cao's army to rescue the infant Liu Shan.",
+   "aliases": [
+    "子龍",
+    "趙子龍",
+    "Zhao Yun",
+    "Zilong"
+   ],
+   "englishName": "Zhao Yun",
+   "pinyin": "Zhào Yún",
+   "courtesyName": "子龍 Zǐlóng",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "lord"
+    },
+    {
+     "name": "劉禪",
+     "relation": "rescued as an infant"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "strategist"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p180",
+    "chapterLabel": "第七回 袁紹磐河戰公孫，孫堅跨江擊劉表"
+   }
+  },
+  {
+   "name": "馬超",
+   "kind": "character",
+   "detail": "Xiliang cavalry general who rebels against Cao Cao to avenge his father, then joins Liu Bei as one of the Five Tiger Generals.",
+   "aliases": [
+    "孟起",
+    "馬孟起",
+    "Ma Chao",
+    "Mengqi"
+   ],
+   "englishName": "Ma Chao",
+   "pinyin": "Mǎ Chāo",
+   "courtesyName": "孟起 Mèngqǐ",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "lord"
+    },
+    {
+     "name": "曹操",
+     "relation": "father's killer, his enemy"
+    },
+    {
+     "name": "張飛",
+     "relation": "fellow Tiger General"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p269",
+    "chapterLabel": "第十回 勤王室馬騰舉義，報父讎曹操興師"
+   }
+  },
+  {
+   "name": "黃忠",
+   "kind": "character",
+   "detail": "Veteran archer-general who joins Liu Bei late in life and kills Xiahou Yuan at Dingjun Mountain, proving age is no bar.",
+   "aliases": [
+    "漢升",
+    "黃漢升",
+    "Huang Zhong",
+    "Hansheng"
+   ],
+   "englishName": "Huang Zhong",
+   "pinyin": "Huáng Zhōng",
+   "courtesyName": "漢升 Hànshēng",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "lord"
+    },
+    {
+     "name": "關羽",
+     "relation": "fellow Tiger General"
+    },
+    {
+     "name": "魏延",
+     "relation": "rival for merit"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id01590-p053",
+    "chapterLabel": "第五十三回 關雲長義釋黃漢升，孫仲謀大戰張文遠"
+   }
+  },
+  {
+   "name": "魏延",
+   "kind": "character",
+   "detail": "Bold, ambitious Shu general who guards Hanzhong; Zhuge Liang distrusts him, and he rebels after Zhuge's death.",
+   "aliases": [
+    "文長",
+    "魏文長",
+    "Wei Yan",
+    "Wenchang"
+   ],
+   "englishName": "Wei Yan",
+   "pinyin": "Wèi Yán",
+   "courtesyName": "文長 Wéncháng",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "lord"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "commander who distrusts him"
+    },
+    {
+     "name": "黃忠",
+     "relation": "rival for merit"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id01172-p102",
+    "chapterLabel": "第四十一回 劉玄德攜民渡江，趙子龍單騎救主"
+   }
+  },
+  {
+   "name": "姜維",
+   "kind": "character",
+   "detail": "Wei officer won over by Zhuge Liang; after Zhuge's death he leads Shu's northern campaigns and makes a final, doomed stand against Deng Ai and Zhong Hui.",
+   "aliases": [
+    "伯約",
+    "姜伯約",
+    "Jiang Wei",
+    "Boyue"
+   ],
+   "englishName": "Jiang Wei",
+   "pinyin": "Jiāng Wéi",
+   "courtesyName": "伯約 Bóyuē",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "諸葛亮",
+     "relation": "mentor"
+    },
+    {
+     "name": "劉禪",
+     "relation": "emperor"
+    },
+    {
+     "name": "鄧艾",
+     "relation": "opponent"
+    },
+    {
+     "name": "鍾會",
+     "relation": "opponent he tries to turn"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id02710-p104",
+    "chapterLabel": "第九十二回 趙子龍力斬五將，諸葛亮智取三城"
+   }
+  },
+  {
+   "name": "龐統",
+   "kind": "character",
+   "detail": "The Young Phoenix, Zhuge Liang's peer as a strategist; he urges the seizure of Yi Province and is killed by arrows at Luofeng Slope.",
+   "aliases": [
+    "士元",
+    "龐士元",
+    "鳳雛",
+    "Pang Tong",
+    "Shiyuan"
+   ],
+   "englishName": "Pang Tong",
+   "pinyin": "Páng Tǒng",
+   "courtesyName": "士元 Shìyuán",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "lord"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "fellow strategist"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id00770-p317",
+    "chapterLabel": "第三十五回 玄德南漳逢隱淪，單福新野遇英主"
+   }
+  },
+  {
+   "name": "劉禪",
+   "kind": "character",
+   "detail": "Liu Bei's son and Shu's second emperor, rescued as a baby at Changban; under Zhuge Liang and Jiang Wei he reigns until surrendering to Wei.",
+   "aliases": [
+    "阿斗",
+    "後主",
+    "Liu Shan",
+    "Adou"
+   ],
+   "englishName": "Liu Shan",
+   "pinyin": "Liú Shàn",
+   "courtesyName": "公嗣 Gōngsì",
+   "faction": "Shu 蜀",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "father"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "regent"
+    },
+    {
+     "name": "趙雲",
+     "relation": "rescued him as an infant"
+    },
+    {
+     "name": "姜維",
+     "relation": "general"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id00770-p291",
+    "chapterLabel": "第三十四回 蔡夫人隔屏聽密語，劉皇叔躍馬過檀溪"
+   }
+  },
+  {
+   "name": "曹操",
+   "kind": "character",
+   "detail": "Poet, strategist, and de facto ruler of the north; he holds Emperor Xian, defeats Yuan Shao at Guandu, and lays the foundation of Wei without taking the throne.",
+   "aliases": [
+    "孟德",
+    "曹孟德",
+    "阿瞞",
+    "曹丞相",
+    "Cao Cao",
+    "Mengde"
+   ],
+   "englishName": "Cao Cao",
+   "pinyin": "Cáo Cāo",
+   "courtesyName": "孟德 Mèngdé",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "rival"
+    },
+    {
+     "name": "曹丕",
+     "relation": "son and heir"
+    },
+    {
+     "name": "劉協",
+     "relation": "emperor he controls"
+    },
+    {
+     "name": "郭嘉",
+     "relation": "adviser"
+    },
+    {
+     "name": "荀彧",
+     "relation": "adviser"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p033",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "曹丕",
+   "kind": "character",
+   "detail": "Cao Cao's son, who forces Emperor Xian to abdicate and founds the Wei dynasty as its first emperor.",
+   "aliases": [
+    "子桓",
+    "曹子桓",
+    "Cao Pi",
+    "Zihuan"
+   ],
+   "englishName": "Cao Pi",
+   "pinyin": "Cáo Pī",
+   "courtesyName": "子桓 Zǐhuán",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "曹操",
+     "relation": "father"
+    },
+    {
+     "name": "劉協",
+     "relation": "forced him to abdicate"
+    },
+    {
+     "name": "司馬懿",
+     "relation": "minister"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id00770-p240",
+    "chapterLabel": "第三十二回 奪冀州袁尚爭鋒，決漳河許攸獻計"
+   }
+  },
+  {
+   "name": "司馬懿",
+   "kind": "character",
+   "detail": "Patient Wei strategist who outlasts Zhuge Liang's northern campaigns, then seizes power from the Cao clan; his descendants found Jin.",
+   "aliases": [
+    "仲達",
+    "司馬仲達",
+    "Sima Yi",
+    "Zhongda"
+   ],
+   "englishName": "Sima Yi",
+   "pinyin": "Sīmǎ Yì",
+   "courtesyName": "仲達 Zhòngdá",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "曹操",
+     "relation": "lord"
+    },
+    {
+     "name": "曹丕",
+     "relation": "emperor he serves"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "northern-campaign rival"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id01172-p042",
+    "chapterLabel": "第三十九回 荊州城公子三求計，博望坡軍師初用兵"
+   }
+  },
+  {
+   "name": "郭嘉",
+   "kind": "character",
+   "detail": "Cao Cao's brilliant young adviser, whose counsel wins Guandu and the northern campaigns; he dies young, and Cao Cao mourns that Red Cliffs might have gone otherwise.",
+   "aliases": [
+    "奉孝",
+    "郭奉孝",
+    "Guo Jia",
+    "Fengxiao"
+   ],
+   "englishName": "Guo Jia",
+   "pinyin": "Guō Jiā",
+   "courtesyName": "奉孝 Fèngxiào",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "曹操",
+     "relation": "lord"
+    },
+    {
+     "name": "荀彧",
+     "relation": "fellow adviser"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p276",
+    "chapterLabel": "第十回 勤王室馬騰舉義，報父讎曹操興師"
+   }
+  },
+  {
+   "name": "荀彧",
+   "kind": "character",
+   "detail": "Cao Cao's chief strategist and administrator, the 'talent fit to aid a king'; he breaks with Cao Cao over the Wei dukedom and dies soon after.",
+   "aliases": [
+    "文若",
+    "荀文若",
+    "Xun Yu",
+    "Wenruo"
+   ],
+   "englishName": "Xun Yu",
+   "pinyin": "Xún Yù",
+   "courtesyName": "文若 Wénruò",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "曹操",
+     "relation": "lord"
+    },
+    {
+     "name": "郭嘉",
+     "relation": "fellow adviser"
+    },
+    {
+     "name": "劉協",
+     "relation": "Han loyalist at heart"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p275",
+    "chapterLabel": "第十回 勤王室馬騰舉義，報父讎曹操興師"
+   }
+  },
+  {
+   "name": "賈詡",
+   "kind": "character",
+   "detail": "Survivalist strategist who serves Dong Zhuo's successors, Zhang Xiu, and finally Cao Cao, always landing on his feet.",
+   "aliases": [
+    "文和",
+    "賈文和",
+    "Jia Xu",
+    "Wenhe"
+   ],
+   "englishName": "Jia Xu",
+   "pinyin": "Jiǎ Xǔ",
+   "courtesyName": "文和 Wénhé",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "董卓",
+     "relation": "early lord"
+    },
+    {
+     "name": "曹操",
+     "relation": "final lord"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p227",
+    "chapterLabel": "第九回 除暴兇呂布助司徒，犯長安李傕聽賈詡"
+   }
+  },
+  {
+   "name": "鄧艾",
+   "kind": "character",
+   "detail": "Wei general who leads his men over the Yinping mountains to take Chengdu and end Shu, then is arrested on Zhong Hui's forged charges.",
+   "aliases": [
+    "士載",
+    "鄧士載",
+    "Deng Ai",
+    "Shizai"
+   ],
+   "englishName": "Deng Ai",
+   "pinyin": "Dèng Ài",
+   "courtesyName": "士載 Shìzǎi",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "姜維",
+     "relation": "opponent"
+    },
+    {
+     "name": "鍾會",
+     "relation": "rival who frames him"
+    },
+    {
+     "name": "劉禪",
+     "relation": "surrendered to him"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id03060-p230",
+    "chapterLabel": "第一○七回 魏主政歸司馬氏，姜維兵敗牛頭山"
+   }
+  },
+  {
+   "name": "鍾會",
+   "kind": "character",
+   "detail": "Brilliant, ambitious Wei commander of the Shu invasion; he frames Deng Ai, plots rebellion with Jiang Wei, and is killed by his own troops.",
+   "aliases": [
+    "士季",
+    "鍾士季",
+    "Zhong Hui",
+    "Shiji"
+   ],
+   "englishName": "Zhong Hui",
+   "pinyin": "Zhōng Huì",
+   "courtesyName": "士季 Shìjì",
+   "faction": "Wei 魏",
+   "relations": [
+    {
+     "name": "鄧艾",
+     "relation": "rival he frames"
+    },
+    {
+     "name": "姜維",
+     "relation": "would-be co-rebel"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id03060-p230",
+    "chapterLabel": "第一○七回 魏主政歸司馬氏，姜維兵敗牛頭山"
+   }
+  },
+  {
+   "name": "孫堅",
+   "kind": "character",
+   "detail": "Tiger of Jiangdong, first to breach Luoyang against Dong Zhuo; he finds the imperial seal and is killed in an ambush by Liu Biao's men.",
+   "aliases": [
+    "文臺",
+    "孫文臺",
+    "Sun Jian",
+    "Wentai"
+   ],
+   "englishName": "Sun Jian",
+   "pinyin": "Sūn Jiān",
+   "courtesyName": "文臺 Wéntái",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫策",
+     "relation": "son"
+    },
+    {
+     "name": "孫權",
+     "relation": "son"
+    },
+    {
+     "name": "董卓",
+     "relation": "enemy"
+    },
+    {
+     "name": "劉表",
+     "relation": "his men killed him"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p047",
+    "chapterLabel": "第二回 張翼德怒鞭督郵，何國舅謀誅宦豎"
+   }
+  },
+  {
+   "name": "孫策",
+   "kind": "character",
+   "detail": "The Little Conqueror, who carves out the Jiangdong base of Wu in a few years before dying young from an assassin's wound.",
+   "aliases": [
+    "伯符",
+    "孫伯符",
+    "小霸王",
+    "Sun Ce",
+    "Bofu"
+   ],
+   "englishName": "Sun Ce",
+   "pinyin": "Sūn Cè",
+   "courtesyName": "伯符 Bófú",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫堅",
+     "relation": "father"
+    },
+    {
+     "name": "孫權",
+     "relation": "brother and heir"
+    },
+    {
+     "name": "周瑜",
+     "relation": "sworn friend and general"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p189",
+    "chapterLabel": "第七回 袁紹磐河戰公孫，孫堅跨江擊劉表"
+   }
+  },
+  {
+   "name": "孫權",
+   "kind": "character",
+   "detail": "Sun Ce's brother, who holds Jiangdong, allies with Liu Bei to burn Cao Cao's fleet at Red Cliffs, and founds the Wu dynasty.",
+   "aliases": [
+    "仲謀",
+    "孫仲謀",
+    "Sun Quan",
+    "Zhongmou"
+   ],
+   "englishName": "Sun Quan",
+   "pinyin": "Sūn Quán",
+   "courtesyName": "仲謀 Zhòngmóu",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫策",
+     "relation": "brother"
+    },
+    {
+     "name": "周瑜",
+     "relation": "commander"
+    },
+    {
+     "name": "劉備",
+     "relation": "ally, then rival"
+    },
+    {
+     "name": "陸遜",
+     "relation": "commander"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p189",
+    "chapterLabel": "第七回 袁紹磐河戰公孫，孫堅跨江擊劉表"
+   }
+  },
+  {
+   "name": "周瑜",
+   "kind": "character",
+   "detail": "Wu's elegant commander at Red Cliffs, where his fire attack destroys Cao Cao's fleet; his rivalry with Zhuge Liang consumes his last years.",
+   "aliases": [
+    "公瑾",
+    "周公瑾",
+    "Zhou Yu",
+    "Gongjin"
+   ],
+   "englishName": "Zhou Yu",
+   "pinyin": "Zhōu Yú",
+   "courtesyName": "公瑾 Gōngjǐn",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫策",
+     "relation": "sworn friend"
+    },
+    {
+     "name": "孫權",
+     "relation": "lord"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "rival"
+    },
+    {
+     "name": "曹操",
+     "relation": "defeated him at Red Cliffs"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id00368-p060",
+    "chapterLabel": "第十五回 太史慈酣鬥小霸王，孫伯符大戰嚴白虎"
+   }
+  },
+  {
+   "name": "魯肅",
+   "kind": "character",
+   "detail": "Wu diplomat-strategist who brokers the Sun–Liu alliance against Cao Cao and keeps it alive through the Jing Province disputes.",
+   "aliases": [
+    "子敬",
+    "魯子敬",
+    "Lu Su",
+    "Zijing"
+   ],
+   "englishName": "Lu Su",
+   "pinyin": "Lǔ Sù",
+   "courtesyName": "子敬 Zǐjìng",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫權",
+     "relation": "lord"
+    },
+    {
+     "name": "諸葛亮",
+     "relation": "alliance counterpart"
+    },
+    {
+     "name": "周瑜",
+     "relation": "predecessor as commander"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id00770-p135",
+    "chapterLabel": "第二十九回 小霸王怒斬于吉，碧眼兒坐領江東"
+   }
+  },
+  {
+   "name": "甘寧",
+   "kind": "character",
+   "detail": "Former pirate turned Wu general, known for his bells and a hundred-man night raid on Cao Cao's camp.",
+   "aliases": [
+    "興霸",
+    "甘興霸",
+    "Gan Ning",
+    "Xingba"
+   ],
+   "englishName": "Gan Ning",
+   "pinyin": "Gān Níng",
+   "courtesyName": "興霸 Xīngbà",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫權",
+     "relation": "lord"
+    },
+    {
+     "name": "陸遜",
+     "relation": "fellow Wu commander"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id01172-p012",
+    "chapterLabel": "第三十八回 定三分隆中決策，戰長江孫氏報讎"
+   }
+  },
+  {
+   "name": "陸遜",
+   "kind": "character",
+   "detail": "Young Wu commander who destroys Liu Bei's invasion at Yiling with fire, and later holds the Wei frontier for decades.",
+   "aliases": [
+    "伯言",
+    "陸伯言",
+    "Lu Xun",
+    "Boyan"
+   ],
+   "englishName": "Lu Xun",
+   "pinyin": "Lù Xùn",
+   "courtesyName": "伯言 Bóyán",
+   "faction": "Wu 吳",
+   "relations": [
+    {
+     "name": "孫權",
+     "relation": "lord"
+    },
+    {
+     "name": "劉備",
+     "relation": "defeated him at Yiling"
+    },
+    {
+     "name": "關羽",
+     "relation": "helped trap him in Jing"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id01172-p010",
+    "chapterLabel": "第三十八回 定三分隆中決策，戰長江孫氏報讎"
+   }
+  },
+  {
+   "name": "董卓",
+   "kind": "character",
+   "detail": "Frontier general who seizes the capital, deposes an emperor, and rules by terror until Wang Yun's chain stratagem with Diaochan gets him killed by Lu Bu.",
+   "aliases": [
+    "董太師",
+    "董賊",
+    "Dong Zhuo"
+   ],
+   "englishName": "Dong Zhuo",
+   "pinyin": "Dǒng Zhuó",
+   "courtesyName": "仲穎 Zhòngyǐng",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "呂布",
+     "relation": "adopted son and killer"
+    },
+    {
+     "name": "李儒",
+     "relation": "son-in-law and adviser"
+    },
+    {
+     "name": "王允",
+     "relation": "plotter of his death"
+    },
+    {
+     "name": "貂蟬",
+     "relation": "bait in the plot"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p036",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "呂布",
+   "kind": "character",
+   "detail": "The mightiest warrior of the age, Red Hare's rider; he betrays Ding Yuan and Dong Zhuo in turn and is executed by Cao Cao at White Gate Tower.",
+   "aliases": [
+    "奉先",
+    "呂奉先",
+    "溫侯",
+    "呂溫侯",
+    "Lu Bu",
+    "Fengxian"
+   ],
+   "englishName": "Lu Bu",
+   "pinyin": "Lǚ Bù",
+   "courtesyName": "奉先 Fèngxiān",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "董卓",
+     "relation": "adopted father, whom he kills"
+    },
+    {
+     "name": "貂蟬",
+     "relation": "lover"
+    },
+    {
+     "name": "曹操",
+     "relation": "executioner"
+    },
+    {
+     "name": "劉備",
+     "relation": "rival for Xu Province"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p069",
+    "chapterLabel": "第三回 議溫明董卓叱丁原，餽金珠李肅說呂布"
+   }
+  },
+  {
+   "name": "袁紹",
+   "kind": "character",
+   "detail": "Head of the coalition against Dong Zhuo and master of the north, whose indecision loses Guandu to Cao Cao.",
+   "aliases": [
+    "本初",
+    "袁本初",
+    "Yuan Shao",
+    "Benchu"
+   ],
+   "englishName": "Yuan Shao",
+   "pinyin": "Yuán Shào",
+   "courtesyName": "本初 Běnchū",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "曹操",
+     "relation": "childhood friend turned rival"
+    },
+    {
+     "name": "袁術",
+     "relation": "half-brother"
+    },
+    {
+     "name": "董卓",
+     "relation": "coalition enemy"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p060",
+    "chapterLabel": "第二回 張翼德怒鞭督郵，何國舅謀誅宦豎"
+   }
+  },
+  {
+   "name": "袁術",
+   "kind": "character",
+   "detail": "Yuan Shao's half-brother, who seizes the imperial seal, declares himself emperor, and collapses in disgrace and hunger.",
+   "aliases": [
+    "公路",
+    "袁公路",
+    "Yuan Shu",
+    "Gonglu"
+   ],
+   "englishName": "Yuan Shu",
+   "pinyin": "Yuán Shù",
+   "courtesyName": "公路 Gōnglù",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "袁紹",
+     "relation": "half-brother"
+    },
+    {
+     "name": "孫堅",
+     "relation": "withheld his supplies"
+    },
+    {
+     "name": "呂布",
+     "relation": "ally by marriage plot"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p075",
+    "chapterLabel": "第三回 議溫明董卓叱丁原，餽金珠李肅說呂布"
+   }
+  },
+  {
+   "name": "劉表",
+   "kind": "character",
+   "detail": "Governor of Jing Province, an imperial clansman who shelters Liu Bei but will not act; his death hands Jing to Cao Cao.",
+   "aliases": [
+    "景升",
+    "劉景升",
+    "Liu Biao",
+    "Jingsheng"
+   ],
+   "englishName": "Liu Biao",
+   "pinyin": "Liú Biǎo",
+   "courtesyName": "景升 Jǐngshēng",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "guest he shelters"
+    },
+    {
+     "name": "孫堅",
+     "relation": "killed by his ambush"
+    },
+    {
+     "name": "曹操",
+     "relation": "inherited his province"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p166",
+    "chapterLabel": "第六回 焚金闕董卓行兇，匿玉璽孫堅背約"
+   }
+  },
+  {
+   "name": "陶謙",
+   "kind": "character",
+   "detail": "Governor of Xu Province, whose troops kill Cao Cao's father; on his deathbed he thrice offers the province to Liu Bei.",
+   "aliases": [
+    "恭祖",
+    "陶恭祖",
+    "Tao Qian",
+    "Gongzu"
+   ],
+   "englishName": "Tao Qian",
+   "pinyin": "Táo Qiān",
+   "courtesyName": "恭祖 Gōngzǔ",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "heir he chooses"
+    },
+    {
+     "name": "曹操",
+     "relation": "invader avenging his father"
+    },
+    {
+     "name": "孔融",
+     "relation": "ally"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p131",
+    "chapterLabel": "第五回 發矯詔諸鎮應曹公，破關兵三英戰呂布"
+   }
+  },
+  {
+   "name": "孔融",
+   "kind": "character",
+   "detail": "Descendant of Confucius and governor of Beihai, rescued by Liu Bei; later executed by Cao Cao for his outspoken memorials.",
+   "aliases": [
+    "文舉",
+    "孔文舉",
+    "Kong Rong",
+    "Wenju"
+   ],
+   "englishName": "Kong Rong",
+   "pinyin": "Kǒng Róng",
+   "courtesyName": "文舉 Wénjǔ",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "rescuer"
+    },
+    {
+     "name": "曹操",
+     "relation": "executioner"
+    },
+    {
+     "name": "陶謙",
+     "relation": "ally"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p131",
+    "chapterLabel": "第五回 發矯詔諸鎮應曹公，破關兵三英戰呂布"
+   }
+  },
+  {
+   "name": "公孫瓚",
+   "kind": "character",
+   "detail": "White Horse general of the northern frontier and Liu Bei's old schoolmate; defeated by Yuan Shao, he burns himself in his tower.",
+   "aliases": [
+    "伯珪",
+    "公孫伯珪",
+    "Gongsun Zan",
+    "Bogui"
+   ],
+   "englishName": "Gongsun Zan",
+   "pinyin": "Gōngsūn Zàn",
+   "courtesyName": "伯珪 Bóguī",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "劉備",
+     "relation": "schoolmate"
+    },
+    {
+     "name": "袁紹",
+     "relation": "destroyer"
+    },
+    {
+     "name": "趙雲",
+     "relation": "former officer"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p020",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "李儒",
+   "kind": "character",
+   "detail": "Dong Zhuo's son-in-law and chief adviser, the mind behind the capital move and the murder of the deposed emperor.",
+   "aliases": [
+    "李文優",
+    "Li Ru"
+   ],
+   "englishName": "Li Ru",
+   "pinyin": "Lǐ Rú",
+   "courtesyName": "文優 Wényōu",
+   "faction": "Warlord",
+   "relations": [
+    {
+     "name": "董卓",
+     "relation": "father-in-law and lord"
+    },
+    {
+     "name": "王允",
+     "relation": "opponent at court"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p071",
+    "chapterLabel": "第三回 議溫明董卓叱丁原，餽金珠李肅說呂布"
+   }
+  },
+  {
+   "name": "張角",
+   "kind": "character",
+   "detail": "Founder of the Way of Great Peace whose Yellow Turban rebellion opens the novel and shatters Han authority. (Also romanized Zhang Jiao.)",
+   "aliases": [
+    "大賢良師",
+    "Zhang Jue",
+    "Zhang Jiao"
+   ],
+   "englishName": "Zhang Jue",
+   "pinyin": "Zhāng Jué",
+   "faction": "Yellow Turbans 黃巾",
+   "relations": [
+    {
+     "name": "何進",
+     "relation": "court opponent"
+    },
+    {
+     "name": "劉備",
+     "relation": "rebellion he fights against"
+    },
+    {
+     "name": "劉宏",
+     "relation": "emperor he rebels against"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p015",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "何進",
+   "kind": "character",
+   "detail": "Butcher-turned-general-in-chief and imperial in-law; his plot against the eunuchs backfires and he is murdered, opening the way for Dong Zhuo.",
+   "aliases": [
+    "何國舅",
+    "大將軍何進",
+    "He Jin"
+   ],
+   "englishName": "He Jin",
+   "pinyin": "Hé Jìn",
+   "courtesyName": "遂高 Suìgāo",
+   "faction": "Han court",
+   "relations": [
+    {
+     "name": "劉宏",
+     "relation": "brother-in-law"
+    },
+    {
+     "name": "董卓",
+     "relation": "summoned him to the capital"
+    },
+    {
+     "name": "袁紹",
+     "relation": "subordinate"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p016",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "劉宏",
+   "kind": "character",
+   "detail": "Han emperor whose sale of offices and trust in eunuchs rot the dynasty; his death triggers the succession crisis. Name: Liu Hong.",
+   "aliases": [
+    "靈帝",
+    "漢靈帝",
+    "Emperor Ling",
+    "Liu Hong"
+   ],
+   "englishName": "Emperor Ling",
+   "pinyin": "Liú Hóng",
+   "faction": "Han court",
+   "relations": [
+    {
+     "name": "何進",
+     "relation": "brother-in-law"
+    },
+    {
+     "name": "劉協",
+     "relation": "son"
+    },
+    {
+     "name": "張角",
+     "relation": "rebelled against him"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p012",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "劉協",
+   "kind": "character",
+   "detail": "Last Han emperor, enthroned by Dong Zhuo and held by Cao Cao for decades until Cao Pi forces his abdication. Name: Liu Xie.",
+   "aliases": [
+    "獻帝",
+    "漢獻帝",
+    "Emperor Xian",
+    "Liu Xie"
+   ],
+   "englishName": "Emperor Xian",
+   "pinyin": "Liú Xié",
+   "faction": "Han court",
+   "relations": [
+    {
+     "name": "董卓",
+     "relation": "enthroned him"
+    },
+    {
+     "name": "曹操",
+     "relation": "captor and chancellor"
+    },
+    {
+     "name": "曹丕",
+     "relation": "forced his abdication"
+    },
+    {
+     "name": "劉宏",
+     "relation": "father"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p012",
+    "chapterLabel": "第一回 宴桃園豪傑三結義，斬黃巾英雄首立功"
+   }
+  },
+  {
+   "name": "王允",
+   "kind": "character",
+   "detail": "Han loyalist minister who devises the chain stratagem: his foster daughter Diaochan turns Lu Bu against Dong Zhuo.",
+   "aliases": [
+    "子師",
+    "王子師",
+    "王司徒",
+    "Wang Yun",
+    "Zishi"
+   ],
+   "englishName": "Wang Yun",
+   "pinyin": "Wáng Yǔn",
+   "courtesyName": "子師 Zǐshī",
+   "faction": "Han court",
+   "relations": [
+    {
+     "name": "貂蟬",
+     "relation": "foster daughter"
+    },
+    {
+     "name": "董卓",
+     "relation": "target of his plot"
+    },
+    {
+     "name": "呂布",
+     "relation": "instrument of the plot"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p081",
+    "chapterLabel": "第三回 議溫明董卓叱丁原，餽金珠李肅說呂布"
+   }
+  },
+  {
+   "name": "貂蟬",
+   "kind": "character",
+   "detail": "Wang Yun's foster daughter, one of the Four Beauties; her feigned love for both Dong Zhuo and Lu Bu destroys the tyrant.",
+   "aliases": [
+    "Diaochan"
+   ],
+   "englishName": "Diaochan",
+   "pinyin": "Diāo Chán",
+   "faction": "Han court",
+   "relations": [
+    {
+     "name": "王允",
+     "relation": "foster father"
+    },
+    {
+     "name": "呂布",
+     "relation": "lover"
+    },
+    {
+     "name": "董卓",
+     "relation": "feigned lover"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "pg-header-p206",
+    "chapterLabel": "第八回 王司徒巧使連環計，董太師大鬧鳳儀亭"
+   }
+  },
+  {
+   "name": "孟獲",
+   "kind": "character",
+   "detail": "Nanman king of the south, captured and released seven times by Zhuge Liang until he submits and keeps the southern border quiet.",
+   "aliases": [
+    "南蠻王",
+    "Meng Huo"
+   ],
+   "englishName": "Meng Huo",
+   "pinyin": "Mèng Huò",
+   "faction": "Nanman 南蠻",
+   "relations": [
+    {
+     "name": "諸葛亮",
+     "relation": "captured him seven times"
+    },
+    {
+     "name": "劉禪",
+     "relation": "submitted to Shu"
+    }
+   ],
+   "firstAppearance": {
+    "passageId": "id02353-p284",
+    "chapterLabel": "第八十五回 劉先主遺詔託孤兒，諸葛亮安居平五路"
+   }
+  }
+ ]
+}

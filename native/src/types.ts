@@ -61,12 +61,37 @@ export interface Passage {
   offsets?: {zh?: number; py?: number; en?: number};
 }
 export interface Span { passageId: string; kind: string; text: string; detail: string; }
+/** One entity-index entry (build 19 character lookup). `name` is
+ * the primary surface form in the book's script; `aliases` are the
+ * other surface forms marked inline (courtesy name, titles,
+ * English name) — every alias tap opens this entity's sheet.
+ * All fields past name/kind/detail are optional: Alice's plain
+ * {name, kind, detail} entries stay valid unchanged. */
+export interface EntityRelation { name: string; relation: string; }
+export interface Entity {
+  name: string; kind: string; detail: string;
+  aliases?: string[];
+  /** Display name in English when `name` is not (劉備 → Liu Bei). */
+  englishName?: string;
+  /** Reading of `name` (Liú Bèi). */
+  pinyin?: string;
+  /** Courtesy name 字 with reading (玄德 Xuándé). */
+  courtesyName?: string;
+  /** Allegiance badge (Shu 蜀 / Wei 魏 / Wu 吳 / Han court …). */
+  faction?: string;
+  /** Key relationships; `name` resolves against the index
+   * (name or alias) so the sheet can jump to that character. */
+  relations?: EntityRelation[];
+  /** First passage containing name/alias, computed by the
+   * package publisher; chapterLabel is its chapter title. */
+  firstAppearance?: {passageId: string; chapterLabel?: string};
+}
 export interface ViewPackage {
   id: string; title: string; surface?: string; source?: string;
   capabilities?: string[]; settings?: SettingDef[];
   layout?: {columns?: {field: string; lang?: string; font?: string; size?: number; style?: string; opacity?: number}[]; mode?: string};
   augmentations?: ({passageId: string} & Partial<Passage>)[];
-  entities?: {name: string; kind: string; detail: string}[];
+  entities?: Entity[];
   /** Stroke-order data (build 14): per character, SVG path
    * centerlines in a 100x100 box, in writing order. */
   strokes?: {char: string; paths: string[]}[];

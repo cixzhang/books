@@ -15,7 +15,8 @@
 // App Intents remain a native-module decision (FEATURES.md).
 // Pure module: validate.py fixture-checks it.
 import {
-  guardView, shortUntrusted, MAX_ENTITY_NAME_CHARS,
+  guardView, shortUntrusted, MAX_ENTITY_ALIASES,
+  MAX_ENTITY_NAME_CHARS, MAX_ENTITY_RELATIONS,
   MAX_PACKAGE_PASSAGE_CHARS, MAX_PASSAGE_FIELD_CHARS,
   MAX_TOTAL_AUGMENTATIONS, MAX_TOTAL_ENTITIES,
   MAX_TOTAL_ENTITY_NAME_CHARS, MAX_TOTAL_SETTINGS,
@@ -171,7 +172,12 @@ export function buildBookPacket(
           'options and a default among them; ids colliding with ' +
           'core reader settings (' +
           [...CORE_SETTING_IDS].join(', ') + ') reject',
-        'entities: [{name, kind?, detail}] for the dictionary/index',
+        'entities: [{name, kind?, detail, aliases?, englishName?, ' +
+          'pinyin?, courtesyName?, faction?, relations?: ' +
+          '[{name, relation}], firstAppearance?: {passageId, ' +
+          'chapterLabel?}}] for the dictionary/character index — ' +
+          'aliases are marked inline and open the same sheet; ' +
+          'firstAppearance.passageId must exist in this edition',
         'strokes: [{char, paths}] SVG centerlines in a 100x100 box',
         'only the fields above are accepted — layout, ' +
           'capabilities, surface, or any other field rejects ' +
@@ -313,7 +319,9 @@ function validateAgentViewShape(raw: Record<string, unknown>) {
     raw.entities.forEach((entry, i) => {
       const where = `entities[${i}]`;
       if (!isRec(entry)) fail(`${where} must be an object`);
-      checkKeys(entry, ['name', 'kind', 'detail'], where);
+      checkKeys(entry, ['name', 'kind', 'detail', 'aliases',
+        'englishName', 'pinyin', 'courtesyName', 'faction',
+        'relations', 'firstAppearance'], where);
       reqString(entry.name, `${where}.name`, MAX_ENTITY_NAME_CHARS);
       if (entry.kind !== undefined)
         reqString(entry.kind, `${where}.kind`, 100);
@@ -322,6 +330,59 @@ function validateAgentViewShape(raw: Record<string, unknown>) {
       if ((entry.detail as string).length > MAX_PASSAGE_FIELD_CHARS)
         fail(`${where}.detail too large ` +
           `(cap ${MAX_PASSAGE_FIELD_CHARS} characters)`);
+      // Character-lookup fields (build 19): strict like the rest
+      // of the agent contract — malformed rejects by name.
+      if (entry.aliases !== undefined) {
+        if (!Array.isArray(entry.aliases) ||
+            entry.aliases.length > MAX_ENTITY_ALIASES)
+          fail(`${where}.aliases must be a list ` +
+            `(cap ${MAX_ENTITY_ALIASES})`);
+        entry.aliases.forEach((a, j) => {
+          reqString(a, `${where}.aliases[${j}]`,
+            MAX_ENTITY_NAME_CHARS);
+          if (!/[\p{L}\p{N}]/u.test(a as string))
+            fail(`${where}.aliases[${j}] must contain a ` +
+              'letter or digit (punctuation-only aliases ' +
+              'would mark every sentence break)');
+        });
+      }
+      for (const f of ['englishName', 'pinyin', 'courtesyName',
+          'faction'] as const)
+        if (entry[f] !== undefined)
+          reqString(entry[f], `${where}.${f}`,
+            f === 'faction' ? 100 : 200);
+      if (entry.relations !== undefined) {
+        if (!Array.isArray(entry.relations) ||
+            entry.relations.length > MAX_ENTITY_RELATIONS)
+          fail(`${where}.relations must be a list ` +
+            `(cap ${MAX_ENTITY_RELATIONS})`);
+        entry.relations.forEach((r, j) => {
+          const rw = `${where}.relations[${j}]`;
+          if (typeof r === 'string') {
+            reqString(r, rw, MAX_ENTITY_NAME_CHARS); return;
+          }
+          if (!isRec(r)) fail(`${rw} must be an object or string`);
+          checkKeys(r, ['name', 'relation'], rw);
+          reqString(r.name, `${rw}.name`, MAX_ENTITY_NAME_CHARS);
+          if (r.relation !== undefined &&
+              (typeof r.relation !== 'string' ||
+               r.relation.length > 200))
+            fail(`${rw}.relation must be a string ` +
+              '(cap 200 characters)');
+        });
+      }
+      if (entry.firstAppearance !== undefined) {
+        if (!isRec(entry.firstAppearance))
+          fail(`${where}.firstAppearance must be an object`);
+        checkKeys(entry.firstAppearance,
+          ['passageId', 'chapterLabel'],
+          `${where}.firstAppearance`);
+        reqString(entry.firstAppearance.passageId,
+          `${where}.firstAppearance.passageId`, 500);
+        if (entry.firstAppearance.chapterLabel !== undefined)
+          reqString(entry.firstAppearance.chapterLabel,
+            `${where}.firstAppearance.chapterLabel`, 300);
+      }
     });
   }
   if (raw.settings !== undefined) {
@@ -453,8 +514,11 @@ export function parseAgentView(
     throw new Error('Agent view: must be a JSON object');
   validateAgentViewShape(raw);
   const {view} = guardView(raw, 'Agent view');
-  const unknown = [...new Set((view.augmentations ?? [])
-    .map(a => a.passageId).filter(id => !passageIds.has(id)))];
+  const unknown = [...new Set([
+    ...(view.augmentations ?? []).map(a => a.passageId),
+    ...(view.entities ?? []).flatMap(e =>
+      e.firstAppearance ? [e.firstAppearance.passageId] : []),
+  ].filter(id => !passageIds.has(id)))];
   if (unknown.length)
     throw new Error(
       `Agent view: unknown passageId${unknown.length === 1 ? '' : 's'} ` +
@@ -479,8 +543,16 @@ export function agentViewTotals(view: ViewPackage): AgentTotals {
         m + x.text.length + (x.reading?.length ?? 0), 0);
   let entityNameChars = 0;
   for (const e of view.entities ?? []) {
-    entityNameChars += e.name.length;
-    textChars += e.name.length + e.detail.length;
+    const aliasChars = (e.aliases ?? []).reduce(
+      (n, a) => n + a.length, 0);
+    entityNameChars += e.name.length + aliasChars;
+    textChars += e.name.length + e.detail.length + aliasChars +
+      (e.relations ?? []).reduce(
+        (n, r) => n + r.name.length + r.relation.length, 0) +
+      (e.englishName?.length ?? 0) + (e.pinyin?.length ?? 0) +
+      (e.courtesyName?.length ?? 0) + (e.faction?.length ?? 0) +
+      (e.firstAppearance?.passageId.length ?? 0) +
+      (e.firstAppearance?.chapterLabel?.length ?? 0);
   }
   for (const st of view.strokes ?? [])
     textChars += st.paths.reduce((n, x) => n + x.length, 0);

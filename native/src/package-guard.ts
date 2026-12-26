@@ -13,7 +13,8 @@
 import {MAX_PASSAGES, MAX_PASSAGE_CHARS} from './epub';
 import {MAX_CATALOG_ENTRIES} from './download';
 import type {
-  BookMeta, Passage, PluginDef, RubySegment, SettingDef, Span, ViewPackage,
+  BookMeta, Entity, Passage, PluginDef, RubySegment, SettingDef, Span,
+  ViewPackage,
 } from './types';
 
 export const MAX_PACKAGE_PASSAGES = MAX_PASSAGES;
@@ -38,6 +39,13 @@ export const MAX_TOTAL_SETTINGS = 128;
 export const MAX_TOTAL_SETTING_OPTIONS = 512;
 export const MAX_TOTAL_ENTITY_NAME_CHARS = 500000;
 export const MAX_ENTITY_NAME_CHARS = 200;
+// Character-lookup fields (build 19): aliases are inline-mark
+// patterns, so their characters count toward the same aggregate
+// entity-name cap that bounds the mark automaton; relations and
+// display fields count toward view text. Per-entity list caps
+// keep one entry from minting thousands of marks/buttons.
+export const MAX_ENTITY_ALIASES = 16;
+export const MAX_ENTITY_RELATIONS = 16;
 export const MAX_META_CHAPTERS = 10000;
 const MAX_SETTINGS = 64;
 const MAX_PLUGINS = 64;
@@ -46,6 +54,11 @@ type JsonRecord = Record<string, unknown>;
 function isRecord(v: unknown): v is JsonRecord {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
+// A markable surface form must contain a letter or digit:
+// whitespace/punctuation-only aliases ("  ", "，。", "·") would
+// underline every sentence break in the book (validator NO-GO
+// build 19).
+const MARKABLE = /[\p{L}\p{N}]/u;
 function stringOf(v: unknown, max: number): string | undefined {
   return typeof v === 'string' && v ? v.slice(0, max) : undefined;
 }
@@ -411,21 +424,117 @@ export function guardView(raw: unknown, label: string):
     entities = [];
     for (const entry of raw.entities) {
       if (!isRecord(entry)) continue;
-      const name = typeof entry.name === 'string' ? entry.name : '';
+      const name = typeof entry.name === 'string'
+        ? entry.name.trim() : '';
       const detail = typeof entry.detail === 'string'
         ? entry.detail : '';
-      if (!name) continue;
+      if (!name || !MARKABLE.test(name)) continue;
       if (name.length > MAX_ENTITY_NAME_CHARS || detail.length > MAX_PASSAGE_FIELD_CHARS)
         throw new Error(
           `${label}: entity text too large ` +
           `(cap ${MAX_ENTITY_NAME_CHARS}/${MAX_PASSAGE_FIELD_CHARS} characters)`);
-      textChars += name.length + detail.length;
+      // Character-lookup fields (build 19), all optional so plain
+      // {name, kind, detail} entries (Alice) pass unchanged.
+      // Malformed optional entries drop (package rule); an
+      // oversize alias/relation name throws like an oversize
+      // entity name, since both become mark patterns / buttons.
+      let aliases: string[] | undefined;
+      if (Array.isArray(entry.aliases)) {
+        if (entry.aliases.length > MAX_ENTITY_ALIASES)
+          throw new Error(
+            `${label}: too many entity aliases ` +
+            `(cap ${MAX_ENTITY_ALIASES})`);
+        const seenAlias = new Set<string>();
+        aliases = [];
+        for (const rawAlias of entry.aliases) {
+          if (typeof rawAlias !== 'string') continue;
+          if (rawAlias.length > MAX_ENTITY_NAME_CHARS)
+            throw new Error(
+              `${label}: entity alias too large ` +
+              `(cap ${MAX_ENTITY_NAME_CHARS} characters)`);
+          const a = rawAlias.trim();
+          if (!a || a === name || seenAlias.has(a) ||
+              !MARKABLE.test(a)) continue;
+          seenAlias.add(a); aliases.push(a);
+        }
+        if (!aliases.length) aliases = undefined;
+      }
+      let relations: Entity['relations'];
+      if (Array.isArray(entry.relations)) {
+        if (entry.relations.length > MAX_ENTITY_RELATIONS)
+          throw new Error(
+            `${label}: too many entity relations ` +
+            `(cap ${MAX_ENTITY_RELATIONS})`);
+        relations = [];
+        const seenRelation = new Set<string>();
+        for (const r of entry.relations) {
+          // A bare string is a relation with no label.
+          const relName = (typeof r === 'string' ? r
+            : isRecord(r) && typeof r.name === 'string'
+              ? r.name : '').trim();
+          const relLabel = (isRecord(r) &&
+            typeof r.relation === 'string'
+              ? r.relation : '').trim();
+          if (!relName) continue;
+          if (relName.length > MAX_ENTITY_NAME_CHARS ||
+              relLabel.length > 200)
+            throw new Error(
+              `${label}: entity relation too large ` +
+              `(cap ${MAX_ENTITY_NAME_CHARS}/200 characters)`);
+          // Duplicate and self relations drop (validator NO-GO
+          // build 19). A relation naming nobody in THIS view
+          // stays: it may resolve against another view's or an
+          // agent view's entities at render, and unresolved it
+          // renders as a plain badge by design.
+          if (relName === name ||
+              (aliases ?? []).includes(relName) ||
+              seenRelation.has(relName)) continue;
+          seenRelation.add(relName);
+          relations.push({name: relName, relation: relLabel});
+        }
+        if (!relations.length) relations = undefined;
+      }
+      let firstAppearance: Entity['firstAppearance'];
+      if (isRecord(entry.firstAppearance)) {
+        // Never truncate a passageId into a different (wrong)
+        // id: oversize drops the whole firstAppearance. An
+        // oversize chapterLabel drops only the label.
+        const rawId = entry.firstAppearance.passageId;
+        const passageId = typeof rawId === 'string'
+          ? rawId.trim() : '';
+        const rawLabel = entry.firstAppearance.chapterLabel;
+        const chapterLabel = typeof rawLabel === 'string'
+          ? rawLabel.trim() : '';
+        if (passageId && passageId.length <= 500)
+          firstAppearance = {passageId,
+            ...(chapterLabel && chapterLabel.length <= 300
+              ? {chapterLabel} : {})};
+      }
+      const englishName = stringOf(entry.englishName, 200);
+      const pinyin = stringOf(entry.pinyin, 200);
+      const courtesyName = stringOf(entry.courtesyName, 200);
+      const faction = stringOf(entry.faction, 100);
+      textChars += name.length + detail.length +
+        (aliases ?? []).reduce((n, a) => n + a.length, 0) +
+        (relations ?? []).reduce(
+          (n, r) => n + r.name.length + r.relation.length, 0) +
+        (englishName?.length ?? 0) + (pinyin?.length ?? 0) +
+        (courtesyName?.length ?? 0) + (faction?.length ?? 0) +
+        (firstAppearance?.passageId.length ?? 0) +
+        (firstAppearance?.chapterLabel?.length ?? 0);
       if (textChars > MAX_PACKAGE_PASSAGE_CHARS)
         throw new Error(
           `${label}: view text too large ` +
           `(cap ${MAX_PACKAGE_PASSAGE_CHARS} characters)`);
       entities.push({name,
-        kind: stringOf(entry.kind, 100) ?? 'entity', detail});
+        kind: stringOf(entry.kind, 100) ?? 'entity', detail,
+        ...(aliases ? {aliases} : {}),
+        ...(englishName ? {englishName} : {}),
+        ...(pinyin ? {pinyin} : {}),
+        ...(courtesyName ? {courtesyName} : {}),
+        ...(faction ? {faction} : {}),
+        ...(relations ? {relations} : {}),
+        ...(firstAppearance ? {firstAppearance} : {})});
     }
     if (!entities.length) entities = undefined;
   }
@@ -483,8 +592,11 @@ export function guardView(raw: unknown, label: string):
     settings: settings?.length ?? 0,
     settingOptions: (settings ?? []).reduce(
       (n, x) => n + (x.options?.length ?? 0), 0),
+    // Aliases are mark patterns too: they count toward the
+    // aggregate name-char cap bounding the automaton.
     entityNameChars: (entities ?? []).reduce(
-      (n, e) => n + e.name.length, 0),
+      (n, e) => n + e.name.length +
+        (e.aliases ?? []).reduce((m, a) => m + a.length, 0), 0),
     view: {
     id: raw.id.slice(0, 200),
     title: raw.title.slice(0, 300),

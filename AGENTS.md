@@ -137,3 +137,12 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     passage index, format with decimals under 10%. Glass rail buttons
     expand while pressed: capsule wider than the buttons, expansion
     padding inside the rail ScrollView (short heights still scroll).
+
+25. **Character lookup + phrase breaks.** Entity aliases are inline
+    marks (name/courtesy/title/English all open the same sheet);
+    single-character forms never mark. Split cuts prefer sentence >
+    clause > word break over mid-phrase at a fill cost, zh boundary
+    aligned to en/py; the 16dp passage gap is charged in packing,
+    not per passage. validate.py measures boundary quality, drift,
+    fill, and overflow together — tune them together, never one
+    gate at the expense of another.

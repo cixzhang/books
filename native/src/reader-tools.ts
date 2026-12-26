@@ -3,7 +3,7 @@
 // URL handling. No React Native imports — validate.py compiles and
 // unit-checks this file directly.
 import type {
-  BookPackage, Passage, Span, ViewPackage,
+  BookPackage, Entity, Passage, Span, ViewPackage,
 } from './types';
 
 /* ---------------- Dictionary ----------------
@@ -15,21 +15,29 @@ import type {
 export interface DictEntry {
   text: string; kind: string; detail: string;
   source: 'span' | 'entity';
+  /** The entity behind an entity entry (character sheet). */
+  entity?: Entity;
   /** Precomputed once at build (NO-GO round 7): lookup runs per
-   * keystroke and must not re-lowercase every headword/detail. */
-  headLower: string; detailLower: string;
+   * keystroke and must not re-lowercase every headword/detail.
+   * aliasLowers lets 玄德 / Xuande find Liu Bei without minting
+   * a duplicate browse row per alias. */
+  headLower: string; detailLower: string; aliasLowers?: string[];
 }
 export function buildDictionary(
   spans: Span[],
-  entities: {name: string; kind: string; detail: string}[],
+  entities: Entity[],
 ): DictEntry[] {
   const byKey = new Map<string, DictEntry>();
-  const add = (e: Omit<DictEntry, 'headLower' | 'detailLower'>) => {
+  const add = (e: Omit<DictEntry,
+      'headLower' | 'detailLower' | 'aliasLowers'>) => {
     const k = `${e.text}\u0000${e.kind}`;
     const prev = byKey.get(k);
     if (!prev || e.detail.length > prev.detail.length)
       byKey.set(k, {...e, headLower: e.text.toLowerCase(),
-        detailLower: e.detail.toLowerCase()});
+        detailLower: e.detail.toLowerCase(),
+        ...(e.entity?.aliases?.length
+          ? {aliasLowers: e.entity.aliases.map(
+              a => a.toLowerCase())} : {})});
   };
   for (const sp of spans) {
     if (sp.text?.trim()) add({text: sp.text, kind: sp.kind,
@@ -37,7 +45,7 @@ export function buildDictionary(
   }
   for (const ent of entities) {
     if (ent.name?.trim()) add({text: ent.name, kind: ent.kind,
-      detail: ent.detail ?? '', source: 'entity'});
+      detail: ent.detail ?? '', source: 'entity', entity: ent});
   }
   return [...byKey.values()].sort((a, b) => a.text.localeCompare(b.text));
 }
@@ -69,6 +77,19 @@ export function lookupDictionaryWithTotal(
     else if (head.startsWith(q)) rank = 2;
     else if (head.includes(q)) rank = 3;
     else if ((e.detailLower ?? e.detail.toLowerCase()).includes(q)) rank = 4;
+    // Alias match (玄德 → 劉備): exact alias ranks with exact
+    // headword, alias-in-query / prefix / substring likewise.
+    if (e.aliasLowers?.length) {
+      for (const a of e.aliasLowers) {
+        let ar = -1;
+        if (a === q) ar = 0;
+        else if (q.length > a.length && q.includes(a)) ar = 1;
+        else if (a.startsWith(q)) ar = 2;
+        else if (a.includes(q)) ar = 3;
+        if (ar >= 0 && (rank < 0 || ar < rank)) rank = ar;
+        if (rank === 0) break;
+      }
+    }
     if (rank >= 0) scored.push({e, rank});
   }
   const total = scored.length;
@@ -210,25 +231,67 @@ export function indexPassagesById(
   return byId;
 }
 
-/** Passage count per entity (how many passages' `en` contains the
- * name), in ONE pass over the book: an Aho-Corasick automaton over
- * the distinct entity names scans each passage once, so cost is
- * O(book text + matches), never entities x passages. A passage
- * counts once per entity however often the name occurs in it
- * (the old includes() semantics); duplicate entity entries each
- * get the count. */
+/** Inline-mark surface forms for one entity (build 19): name +
+ * aliases, deduped. Single-character forms never mark — 備 alone
+ * (or a lone Latin letter) occurs inside unrelated words and
+ * would underline half the page; the entity still lives in the
+ * panel/dictionary under its full name. */
+export function entityMarkTexts(entity: Entity): string[] {
+  const seen = new Set<string>(); const out: string[] = [];
+  for (const t of [entity.name, ...(entity.aliases ?? [])]) {
+    if (!t || t.length < 2 || seen.has(t)) continue;
+    seen.add(t); out.push(t);
+  }
+  return out;
+}
+/** One inline mark: a Span-shaped tap target carrying its entity,
+ * so the anchored card renders the character sheet. A surface
+ * form claimed by two entities marks for the first declared
+ * (package data is checked for collisions in validate.py). */
+export interface EntityMark extends Span { entity: Entity; }
+export function buildEntityMarks(entities: Entity[]): EntityMark[] {
+  const seen = new Set<string>(); const out: EntityMark[] = [];
+  for (const entity of entities)
+    for (const text of entityMarkTexts(entity)) {
+      if (seen.has(text)) continue;
+      seen.add(text);
+      out.push({passageId: '', kind: entity.kind, text,
+        detail: entity.detail, entity});
+    }
+  // Longest first: 劉玄德 wins over 玄德 at the same position
+  // (buildSegments re-sorts, but candidate order is the tiebreak
+  // and the mark index keeps first-declared per text).
+  return out.sort((a, b) => b.text.length - a.text.length);
+}
+/** Resolve a relation/display name against the index by primary
+ * name first, then alias (劉玄德 → 劉備). */
+export function resolveEntity(
+  entities: Entity[], name: string,
+): Entity | undefined {
+  return entities.find(e => e.name === name) ??
+    entities.find(e => e.aliases?.includes(name));
+}
+
 /** Compact Aho-Corasick automaton (NO-GO rounds 7-8): one
  * transition Map keyed node|char + typed arrays, dictionary-
  * suffix links instead of copied outputs. Node count is bounded
  * by total pattern length, which package-guard caps in
  * aggregate (entity names 500k chars). Scanning is
- * O(text + matches); the seen-stamp stops output-chain walks
- * at already-counted patterns. */
+ * O(text + matches); per-scan node stamps stop output-chain
+ * walks at already-walked nodes. */
 interface AcAutomaton {
   trans: Map<string, number>;
   fail: Int32Array; dict: Int32Array;
   out: (number[] | undefined)[];
   nodes: number;
+  // Per-scan node stamps: a node whose output chain was fully
+  // walked this scan is not walked again (suffix-nested
+  // patterns stay linear), but an already-counted ENTITY must
+  // not stop the chain — its suffix/shared patterns may belong
+  // to entities not yet counted (validator NO-GO build 19:
+  // "Xuande Alice" undercounted a "lice" entity because 劉備
+  // was already seen via Xuande when Alice matched).
+  nodeSeen: Int32Array; scanSeq: number;
 }
 function buildAc(patterns: Map<string, number[]>): AcAutomaton {
   const trans = new Map<string, number>();
@@ -266,44 +329,69 @@ function buildAc(patterns: Map<string, number[]>): AcAutomaton {
     }
   }
   return {trans, fail: Int32Array.from(fail),
-    dict: Int32Array.from(dict), out, nodes: fail.length};
+    dict: Int32Array.from(dict), out, nodes: fail.length,
+    nodeSeen: new Int32Array(fail.length), scanSeq: 0};
 }
 function scanAc(
   ac: AcAutomaton, text: string,
   visit: (patternIndex: number) => boolean,
 ): void {
-  // visit returns false to stop the output chain (already seen).
+  // Every pattern index on the chain is visited; dedupe is
+  // the caller's seen-stamp. The node stamp (not visit's
+  // return) bounds chain walks: reaching a node already
+  // walked this scan means its suffix chain was too.
+  if (++ac.scanSeq >= 2147483647) {
+    ac.nodeSeen.fill(0); ac.scanSeq = 1;
+  }
+  const seq = ac.scanSeq;
   let node = 0;
   for (const ch of text) {
     while (node && !ac.trans.has(node + '|' + ch))
       node = ac.fail[node];
     node = ac.trans.get(node + '|' + ch) ?? 0;
     for (let n = node; n > 0; n = ac.dict[n]) {
+      if (ac.nodeSeen[n] === seq) break;
+      ac.nodeSeen[n] = seq;
       const out = ac.out[n];
-      if (!out?.length) continue;
-      let stop = false;
-      for (const pi of out) if (!visit(pi)) { stop = true; break; }
-      if (stop) break;
+      if (out) for (const pi of out) visit(pi);
     }
   }
 }
 
 export function entityPassageCounts(
-  entities: {name: string}[], passages: Passage[],
+  entities: Entity[], passages: Passage[],
 ): number[] {
   const counts = new Array<number>(entities.length).fill(0);
-  const byName = new Map<string, number[]>();
+  // Patterns are every markable surface form (name + aliases),
+  // so 玄德 passages count for 劉備; a form shared by two
+  // entities counts for both. Scanning covers zh AND en (the
+  // old en-only scan counted 0 for every Chinese name in
+  // sanguo), joined with NUL so no pattern matches across the
+  // field boundary.
+  const byText = new Map<string, number[]>();
   entities.forEach((e, i) => {
-    if (!e.name) { counts[i] = passages.length; return; }
-    const list = byName.get(e.name);
-    if (list) list.push(i); else byName.set(e.name, [i]);
+    // The name itself always counts (even a single character);
+    // aliases count only in their markable (>=2 char) forms.
+    const texts = [...new Set([e.name,
+      ...(e.aliases ?? []).filter(a => a.length >= 2)])]
+      .filter(Boolean);
+    if (!texts.length) {
+      // Legacy semantics: an empty name matches everywhere.
+      if (!e.name) counts[i] = passages.length;
+      return;
+    }
+    for (const t of texts) {
+      const list = byText.get(t);
+      if (list) { if (!list.includes(i)) list.push(i); }
+      else byText.set(t, [i]);
+    }
   });
-  if (!byName.size) return counts;
-  const ac = buildAc(byName);
+  if (!byText.size) return counts;
+  const ac = buildAc(byText);
   const seenAt = new Int32Array(entities.length).fill(-1);
   passages.forEach((p, pi) => {
-    const text = p.en ?? '';
-    if (!text) return;
+    const text = (p.zh ?? '') + '\u0000' + (p.en ?? '');
+    if (text.length < 2) return;
     scanAc(ac, text, ei => {
       if (seenAt[ei] === pi) return false;
       seenAt[ei] = pi; counts[ei]++;
@@ -688,7 +776,15 @@ export function packagePassageChars(pkg: BookPackage): number {
   for (const pg of pkg.viewer?.pages ?? [])
     n += pg.text.length + (pg.image?.length ?? 0);
   for (const v of pkg.views ?? []) {
-    for (const e of v.entities ?? []) n += e.name.length + e.detail.length;
+    for (const e of v.entities ?? [])
+      n += e.name.length + e.detail.length +
+        (e.aliases ?? []).reduce((m, a) => m + a.length, 0) +
+        (e.relations ?? []).reduce(
+          (m, r) => m + r.name.length + r.relation.length, 0) +
+        (e.englishName?.length ?? 0) + (e.pinyin?.length ?? 0) +
+        (e.courtesyName?.length ?? 0) + (e.faction?.length ?? 0) +
+        (e.firstAppearance?.passageId.length ?? 0) +
+        (e.firstAppearance?.chapterLabel?.length ?? 0);
     for (const a of v.augmentations ?? [])
       n += (a.zh?.length ?? 0) + (a.py?.length ?? 0) +
         (a.en?.length ?? 0) + (a.segments ?? []).reduce(
