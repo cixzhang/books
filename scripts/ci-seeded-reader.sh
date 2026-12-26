@@ -58,8 +58,13 @@ shot() { # $1 = file stem; both Duo displays, gated (no || true)
   done
 }
 running() {
+  # Capture, then grep the file: `launchctl list | grep -q`
+  # under pipefail fails on launchctl's SIGPIPE (grep exits
+  # on first match, writer gets signal 13) even when the app
+  # IS running — run 51910292749, pid printed, gate failed.
   xcrun simctl spawn "$UDID" launchctl list \
-    | grep -q "$BUNDLE" || {
+    > /tmp/tb-launchctl.txt 2>/dev/null || true
+  grep -q "$BUNDLE" /tmp/tb-launchctl.txt || {
       echo "::error::app not running ($1; crash?)"
       cat /tmp/tb-http.log
       exit 1
@@ -115,7 +120,8 @@ xcrun simctl openurl "$UDID" "$SEED_URL"
 fetched_all() {
   for F in sanguo/passages.json sanguo/views/index.json \
       sanguo/views/pinyin-layer.json \
-      sanguo/views/english-layer.json; do
+      sanguo/views/english-layer.json \
+      sanguo/views/entity-index.json; do
     grep -q "$F" /tmp/tb-http.log || return 1
   done
 }
@@ -132,7 +138,8 @@ running "after seeded install"
 shot sanguo-reader
 for F in sanguo/meta.json sanguo/passages.json \
     sanguo/views/index.json sanguo/views/pinyin-layer.json \
-    sanguo/views/english-layer.json; do
+    sanguo/views/english-layer.json \
+    sanguo/views/entity-index.json; do
   grep -q "$F" /tmp/tb-http.log || {
     echo "::error::seeded install never fetched $F"
     cat /tmp/tb-http.log
