@@ -135,6 +135,22 @@ for i in $(seq 1 48); do
   sleep 5
 done
 running "after seeded install"
+# Relaunch + open before the seeded shot: the install
+# notice banner ("Installed …", build 20 shell notices)
+# overlays the reader and shifts content down, so a shot
+# taken immediately after install cannot match the
+# reopen shot (run 52011885341: same reader, diff 0.0955
+# > 0.03, gate failed, no upload). Notice state does not
+# persist across relaunch. Gate semantics unchanged: a
+# consent sheet installs nothing, so this shot lands on
+# the library and check-sim-shots.py fails the diff.
+xcrun simctl terminate "$UDID" "$BUNDLE" || true
+sleep 2
+xcrun simctl launch "$UDID" "$BUNDLE"
+sleep 15
+xcrun simctl openurl "$UDID" "books://open/sanguo"
+sleep 25
+running "after seeded relaunch + books://open/sanguo"
 shot sanguo-reader
 for F in sanguo/meta.json sanguo/passages.json \
     sanguo/views/index.json sanguo/views/pinyin-layer.json \
