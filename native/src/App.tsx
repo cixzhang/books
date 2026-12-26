@@ -54,7 +54,8 @@ import {
 } from './reader-tools';
 import {defaultSettings, type BookPackage, type SettingsValues, type Span} from './types';
 import {
-  anchoredPopoverLayout, chapterIndexAt, chapterRef, chapterStarts, humanRef, lineRef,
+  anchoredPopoverLayout, chapterIndexAt, chapterProgressPercent, chapterRef,
+  chapterStarts, formatPercent, humanRef, lineRef, progressPercent,
   lineSpacingFactor, marginFloorHeight, paginate, readerLayout,
   repaginateSuffix, typeSizes,
 } from './paginate';
@@ -493,7 +494,11 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
         await getJSON<unknown>(key.progress(b.meta.slug), null));
       const st = guardStats(
         await getJSON<unknown>(key.stats(b.meta.slug), null));
-      return {slug: b.meta.slug, percent: p.percent,
+      const refIdx = p.ref
+        ? b.passages.findIndex(x => x.id === p.ref) : -1;
+      return {slug: b.meta.slug,
+        percent: refIdx >= 0
+          ? progressPercent(refIdx, b.passages.length) : p.percent,
         seconds: st.totalSeconds};
     })).then(rows => {
       if (!alive) return;
@@ -570,7 +575,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
       <BottomSheet isOpen={!!detail} label="Book details" height="capped"
         onOpenChange={open => { if (!open) setDetail(null); }}>
         {detail && <ScrollView showsVerticalScrollIndicator={false}
-          style={{backgroundColor: tokens.color.backgroundSurface}}>
+>
           <View style={{width: '100%', maxWidth: Math.min(560, dims.width / 1.618),
           alignSelf: 'center'}}><VStack gap={3}>
           <Heading level={3}>{detail.meta.title}</Heading>
@@ -582,7 +587,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
             <ProgressBar label="Reading progress" isLabelHidden
               value={progress[detail.meta.slug]} max={100} />
             <Text type="supporting" color="secondary">
-              {`${Math.round(progress[detail.meta.slug])}% read`}</Text>
+              {`${formatPercent(progress[detail.meta.slug])} read`}</Text>
           </>}
           {(readSeconds[detail.meta.slug] ?? 0) >= 60 &&
             <Text type="supporting" color="secondary">
@@ -666,7 +671,6 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
         height="capped"
         onOpenChange={open => { if (!open) setOrganizing(false); }}>
         <ScrollView showsVerticalScrollIndicator={false}
-          style={{backgroundColor: tokens.color.backgroundSurface}}
           contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
             alignItems: 'center'}}>
         <View style={{width: '100%',
@@ -770,7 +774,6 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
       <BottomSheet isOpen={adding} label="Add book" height="capped"
         onOpenChange={open => { if (!open) { setAdding(false); setScanning(false); } }}>
         <ScrollView showsVerticalScrollIndicator={false}
-          style={{backgroundColor: tokens.color.backgroundSurface}}
           contentContainerStyle={{paddingTop: 8, paddingBottom: 24, alignItems: 'center'}}>
         <View style={{width: '100%', maxWidth: Math.min(560, dims.width / 1.618)}}>
         <VStack gap={4}>
@@ -1138,10 +1141,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     void getJSON<unknown>(key.progress(slug), null).then(v =>
       apply('progress', () => {
         const pr = guardProgress(v);
-        setPercent(pr.percent);
         const passages = bookRef.current.passages;
         const idx = pr.ref
           ? passages.findIndex(p => p.id === pr.ref) : -1;
+        // Percent derives from the passage, not the stored number:
+        // builds <=17 stored integer-rounded percent (0 at ¶7 of
+        // sanguo), which must not survive the fix.
+        setPercent(idx >= 0
+          ? progressPercent(idx, passages.length) : pr.percent);
         anchorRef.current = idx >= 0 ? idx
           : Math.min(Math.max(0, passages.length - 1),
               Math.round(pr.percent / 100 * passages.length));
@@ -1465,7 +1472,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
     anchorRef.current = passageIndex;
     const ref = merged[passageIndex]?.id ?? '';
     setCurrentRef(ref);
-    const pct = Math.min(100, Math.round(passageIndex / Math.max(1, merged.length) * 100));
+    const pct = progressPercent(passageIndex, merged.length);
     setPercent(pct);
     // Persist on jump too (chapter/search/bookmark), not only on
     // swipe: closing right after a chapter jump must resume there.
@@ -1967,7 +1974,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       onLayout={e => setDims(e.nativeEvent.layout)}>
       <View onLayout={e => setHeaderHeight(e.nativeEvent.layout.height)}>
         <TopBar title={book.meta.title}
-          subtitle={[chapterTitle, displayRef(currentRef), `${percent}%`]
+          subtitle={[chapterTitle, displayRef(currentRef), formatPercent(percent)]
             .filter(Boolean).join(' · ')}
           onBack={onBack} />
       </View>
@@ -1987,8 +1994,8 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             anchorRef.current = sp.firstIndex;
             const ref = merged[sp.firstIndex]?.id ?? '';
             setCurrentRef(ref);
-            const pct = page >= spreads.length ? 100 : Math.min(100, Math.round(
-              sp.firstIndex / Math.max(1, merged.length) * 100));
+            const pct = page >= spreads.length ? 100
+              : progressPercent(sp.firstIndex, merged.length);
             setPercent(pct);
             void setJSON(key.progress(book.meta.slug),
               {percent: pct, ref, updatedAt: Date.now()});
@@ -2050,13 +2057,24 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           tint, same circle shape); isPressed is NOT used here — its
           ToggleButton pressed fill layers an opaque white segment
           over the glass circle. */}
+      {/* Rail press expansion (build 18, Cindy 2026-12-25): a
+          glass button expands past its bounds while pressed.
+          The old capsule was exactly button-width inside a
+          clipping ScrollView, so the expansion was cut off.
+          Now the capsule is 64dp (44 button + 10 each side) and
+          the ScrollView's content carries that 10dp padding, so
+          expansion room is inside the scroll bounds; at short
+          heights the rail still scrolls instead of overflowing
+          the capsule off-screen (validator NO-GO). */}
       <GlassSurface cornerRadius="capsule"
-        style={[styles.rail, {top: headerHeight + 8, width: 56,
+        style={[styles.rail, {top: headerHeight + 8, width: 64,
           height: Math.min(
-            railItems.length * 50 + 6,
+            railItems.length * 50 + 14,
             Math.max(120, height - headerHeight - 40))}]}>
         <ScrollView showsVerticalScrollIndicator={false}
-          contentContainerStyle={{gap: 6, alignItems: 'center'}}>
+          style={{flex: 1, width: 64}}
+          contentContainerStyle={{gap: 6, alignItems: 'center',
+            padding: 10}}>
         {railItems.map(item => (
           <IconButton key={item.action ?? item.panel} icon={item.icon as never} label={item.label}
             accessibilityLabel={panel === item.panel
@@ -2210,7 +2228,6 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       <BottomSheet isOpen={panel !== 'none'} label="Reader panel" height="capped"
         onOpenChange={open => { if (!open) { setPanel('none'); setMenuPassage(null); } }}>
         <ScrollView ref={panelScrollRef} showsVerticalScrollIndicator={false}
-          style={{backgroundColor: tokens.color.backgroundSurface}}
           contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
             alignItems: 'center'}}>
         <View style={{width: '100%', maxWidth: layout.sheetMeasure}}>
@@ -2677,7 +2694,7 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
               value={percent} max={100} />
             <MetadataList>
               <MetadataListItem label="Progress">
-                {`${percent}% · ${displayRef(currentRef)} of ${merged.length} passages`}
+                {`${formatPercent(percent)} of book · ${formatPercent(chapterProgressPercent(currentIndex, starts, merged.length))} of chapter · ${displayRef(currentRef)} of ${merged.length} passages`}
               </MetadataListItem>
               {minutesLeftChapter !== null &&
                 <MetadataListItem label="Left in chapter">
@@ -3279,7 +3296,6 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         if (!open && !linkBusy) setPendingLink(null); }}>
       {pendingLink && (
       <ScrollView showsVerticalScrollIndicator={false}
-        style={{backgroundColor: tokens.color.backgroundSurface}}
         contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
           alignItems: 'center'}}>
       <View style={{width: '100%',
@@ -3356,8 +3372,8 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center'},
   traceChar: {fontSize: 140, opacity: 0.25},
   traceDot: {position: 'absolute', width: 6, height: 6, borderRadius: 3},
-  rail: {position: 'absolute', right: 10,
-    padding: 6, alignItems: 'center',
+  rail: {position: 'absolute', right: 6,
+    alignItems: 'center', overflow: 'visible',
     shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 12,
     shadowOffset: {width: 0, height: 4}, elevation: 4},
 });

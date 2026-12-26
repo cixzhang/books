@@ -426,6 +426,37 @@ export function chapterStarts(
   return starts;
 }
 /** Index of the chapter containing a passage index (-1: no chapters). */
+/** Reading progress percent for a 0-based passage index. Precise,
+ * never integer-rounded: paragraph 7 of a 3,694-passage book is
+ * 0.19%, and rounding that to 0% reads as a bug (Cindy 2026-12-25).
+ * The current passage counts as reached, so the last passage is
+ * exactly 100 and the first is > 0. Custom code, not Astryx:
+ * ProgressBar only renders the value it is given. */
+export function progressPercent(index: number, total: number): number {
+  if (!Number.isFinite(index) || !Number.isFinite(total) || total <= 0)
+    return 0;
+  const at = Math.min(Math.max(0, index), total - 1);
+  return (at + 1) / total * 100;
+}
+/** Chapter-local progress percent (same precise rule). */
+export function chapterProgressPercent(
+  index: number, starts: number[], total: number,
+): number {
+  const ci = chapterIndexAt(starts, index);
+  if (ci < 0) return progressPercent(index, total);
+  const start = starts[ci];
+  const end = ci + 1 < starts.length ? starts[ci + 1] : total;
+  return progressPercent(index - start, Math.max(1, end - start));
+}
+/** Percent label: two decimals under 1% (0.19%, not 0%), one
+ * decimal under 10%, whole
+ * percent at/above it, exact 0 only before the first passage. */
+export function formatPercent(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
+  if (pct >= 100) return '100%';
+  return pct < 1 ? `${pct.toFixed(2)}%`
+    : pct < 10 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
+}
 export function chapterIndexAt(starts: number[], passageIndex: number): number {
   let idx = -1;
   for (let i = 0; i < starts.length; i++) {

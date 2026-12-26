@@ -127,3 +127,13 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     --display=3 unfolded) + iPad, installs/launches/screenshots
     (empty library) — chrome/safe-area evidence only, never a
     device verdict.
+
+24. **Sheet bg is the sheet's; percent is precise; rail doesn't clip.**
+    BottomSheet content paints no background of its own — the Astryx
+    panel (elevated `backgroundSurface`) is the background; an inner
+    `backgroundSurface` ScrollView reads as a container inside the
+    sheet (2026-12-25). Reading percent is never integer-rounded
+    (¶7 of 3,694 passages is 0.19%, not 0%); derive it from the
+    passage index, format with decimals under 10%. Glass rail buttons
+    expand while pressed: capsule wider than the buttons, expansion
+    padding inside the rail ScrollView (short heights still scroll).

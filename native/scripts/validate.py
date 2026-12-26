@@ -95,6 +95,13 @@ check('Astryx SafeAreaView (not RN core)', 'SafeAreaView,' in app.split('@astryx
 check('rail is GlassSurface auto-height', 'GlassSurface' in app and 'cornerRadius="capsule"' in app
       and 'bottom: 38' not in app)
 check('rail not opaque surface', 'styles.rail, {backgroundColor' not in app)
+# Build 18: pressed glass buttons expand past their bounds; the rail
+# must not clip them (capsule wider than buttons, expansion padding
+# inside the ScrollView so short heights still scroll).
+check('rail press expansion not clipped',
+      'width: 64' in app and 'railItems.length * 50 + 14' in app
+      and 'padding: 10' in app
+      and "overflow: 'visible'" in app.split('rail: {position')[1][:200])
 check('spread measure centered in safe width', '(layout.contentWidth - layout.measure) / 2' in app)
 
 # 4f. Highlights + export + spacing/margins (post-build-8 burn-down)
@@ -145,7 +152,10 @@ check('build numbers agree (app.json = package.json)',
 # onAccent on accent, onError on error — all >= 4.5:1, alpha
 # composited. Sheets opaque + capped, no opacity-dimmed text.
 check('sheets capped not hug', 'height="hug"' not in app and app.count('height="capped"') >= 3)
-check('sheet opaque surface', app.count('backgroundColor: tokens.color.backgroundSurface') >= 3)
+# Cindy 2026-12-25: sheet content must not paint its own container;
+# Astryx BottomSheet panel (elevated backgroundSurface) is the bg.
+check('sheet content transparent (no inner backgroundSurface container)',
+      app.count('backgroundColor: tokens.color.backgroundSurface') == 1)  # add-book slot only
 check('no opacity-dimmed reader text', 'opacity: 0.68' not in app)
 def _rgba(h):
     h = h.lstrip('#')
@@ -283,7 +293,7 @@ check('TTS honest partial (queue preview, no speech claim, no new dep)',
 check('rail selected = primary glass, no pressed white segment',
       "variant={panel === item.panel ? 'primary' : 'secondary'}" in app
       and 'isPressed={panel === item.panel}' not in app
-      and 'railItems.length * 50 + 6' in app)
+      and 'railItems.length * 50 + 14' in app)
 check('chrome subtraction reduced (footer 24, breathing 8+8)',
       'footerHeight: 24' in app and 'height - header - footer - 16' in pag
       and 'paddingTop: 8' in app)
@@ -316,7 +326,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 17', _appjson['expo']['ios']['buildNumber'] == '17')
+check('build 18', _appjson['expo']['ios']['buildNumber'] == '18')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -920,7 +930,7 @@ with tempfile.TemporaryDirectory() as td:
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
     if r.returncode == 0:
         script = r'''
-const {paginate, readerLayout, typeSizes, estimatePassageHeight, estimateLines, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout, splitPassage, MAX_SPLIT_CHUNKS} = require(process.argv[1] + '/paginate.js');
+const {paginate, readerLayout, typeSizes, estimatePassageHeight, estimateLines, marginFloorHeight, chapterStarts, chapterIndexAt, chapterRef, anchoredPopoverLayout, splitPassage, MAX_SPLIT_CHUNKS, progressPercent, chapterProgressPercent, formatPercent} = require(process.argv[1] + '/paginate.js');
 const fs = require('fs');
 const books = {};
 for (const slug of ['alice','three-kingdoms','sanguo']) {
@@ -4025,6 +4035,34 @@ const expectCap = async (label, promise) => {
           > 140) {
         console.log('FAIL ruby cell width cap'); fail++; }
       console.log('INFO build16 ruby units checked');
+      // Build 18: progress percent precise, never 0% mid-book.
+      // Cindy 2026-12-25: paragraph 7 showed 0% (integer rounding
+      // of 6/3694). Book + chapter percent, label formatting.
+      const pag18 = require(process.argv[1] + '/paginate.js');
+      const {progressPercent, chapterProgressPercent, formatPercent} = pag18;
+      const starts18 = pag18.chapterStarts([{passages:31},{passages:40}]);
+      const progCases = [
+        [progressPercent(6, 3694), 7/3694*100],
+        [progressPercent(0, 3694), 1/3694*100],
+        [progressPercent(3693, 3694), 100],
+        [progressPercent(99999, 3694), 100],
+        [progressPercent(6, 0), 0],
+        [chapterProgressPercent(6, starts18, 71), 7/31*100],
+        [chapterProgressPercent(31, starts18, 71), 1/40*100],
+        [chapterProgressPercent(70, starts18, 71), 100],
+      ];
+      for (const [got, want] of progCases) {
+        if (Math.abs(got - want) > 1e-9) {
+          console.log('FAIL progress percent', got, want); fail++; }
+      }
+      const labelCases = [[0,'0%'],[7/3694*100,'0.19%'],[1/3694*100,'0.03%'],
+        [9.96,'10.0%'],[17.4,'17%'],[99.6,'100%'],[100,'100%']];
+      for (const [pct, want] of labelCases) {
+        if (formatPercent(pct) !== want) {
+          console.log('FAIL formatPercent', pct, formatPercent(pct), want);
+          fail++; }
+      }
+      console.log('INFO build18 progress units checked');
     }
     // Build 17 fixtures: same-version hash repair probe,
     // cache-bust URLs, augmentation merge precedence, aligned
