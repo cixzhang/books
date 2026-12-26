@@ -96,7 +96,7 @@ jobs:
             xcrun simctl install "$UDID" "$APP"
             xcrun simctl launch "$UDID" com.cixzhang.books
             sleep 8
-            xcrun simctl spawn "$UDID" launchctl list | grep -q com.cixzhang.books || { echo "::error::app not running after launch (crash?)"; exit 1; }
+            xcrun simctl spawn "$UDID" launchctl list > /tmp/tb-launchctl.txt 2>/dev/null || true; grep -q com.cixzhang.books /tmp/tb-launchctl.txt || { echo "::error::app not running after launch (crash?)"; exit 1; }
             if [ "$KIND" = "iPhone Duo" ]; then
               # Duo shots are gated evidence (build 17 NO-GO):
               # a failed screenshot fails the job, never `|| true`.
