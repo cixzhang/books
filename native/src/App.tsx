@@ -25,10 +25,11 @@ import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
   checkUpdate, exportSyncBundle, fetchCatalog, fetchCatalogs,
   fetchPackageMeta, forceUpdatePackage, recordUpdateAttempt,
-  fetchPackage, getJSON, importEpubBytes, importSyncBundle, key,
-  loadCatalogUrls,
+  fetchAugmentationText, fetchPackage, getJSON, importBookBytes,
+  importSyncBundle, key, loadCatalogUrls, loadPendingAugmentations,
   loadCollections, loadDailyReading, loadInstalled,
   loadLibraryPrefs, markSyncExported, saveCatalogUrls,
+  queuePendingAugmentation, removePendingAugmentation,
   saveInstalled, setJSON,
   updateCollections, updateDailyReading, updateLibraryPrefs,
   type CatalogEntry, type CatalogSource,
@@ -37,8 +38,9 @@ import {
   EMPTY_STATS, MAX_CATALOGS, MAX_NOTE_CHARS, MAX_QUERY_CHARS,
   MAX_SELECT_TOKENS, MAX_USER_MARKS, addRangeHighlight,
   applyPackageUpdates, buildDictionary, buildSearchIndex, buildSegments,
+  augmentFetchRefusal, augmentFinalUrlCheck,
   deepLinkFinalUrlCheck, deepLinkNeedsConsent,
-  installRelation, isLoopbackUrl,
+  installRelation, isLoopbackUrl, parseIncomingFileUrl,
   isPackageUrl, parseDeepLink,
   buildEntityMarks, buildSpeechQueue, catalogLabel, createSerialQueue,
   entityPassageCounts, findOccurrences, formatMinutes, formatSeconds,
@@ -74,18 +76,20 @@ import {
   textAlignOf, toggleCollection,
   type Collections, type DailyReading, type LibrarySort,
 } from './library-tools';
-import {MAX_EPUB_BYTES} from './epub';
+import {decodeText} from './epub';
+import {MAX_PDF_BYTES} from './pdf';
 import {
   MAX_SYNC_CHARS, parseSyncBundle, serializeSyncBundle,
   syncSummaryText,
   type SyncBundle,
 } from './sync';
 import {
-  EMPTY_AGENT_STORE, MAX_AGENT_VIEW_CHARS, agentViewTotals,
-  buildBookPacket, enabledAgentViews, guardAgentStore,
-  installAgentView,
-  parseAgentView, rollbackAgentView, setAgentViewEnabled,
-  type AgentStore,
+  EMPTY_AGENT_STORE, MAX_AGENT_VIEW_CHARS, agentBookTotals,
+  augmentationPackageSummary, buildBookPacket,
+  enabledAgentViews, guardAgentStore, installAgentViews,
+  parseAugmentationPackage, rollbackAgentView,
+  serializeAugmentationPackage, setAgentViewEnabled,
+  type AgentStore, type PendingAugmentation,
 } from './agent';
 import {
   clampViewerPage, hotspotDestination, viewerPageForPassage,
@@ -96,7 +100,7 @@ import {
   rubyReadingSize, rubyWrapUnits, validRubySegments,
 } from './ruby';
 import type {RubySegment} from './types';
-import {fetchCapped} from './download';
+import {fetchCapped, fetchCappedText} from './download';
 import {THEME_OPTIONS, themeFor} from './themes';
 // Font pairing (build 13): Latin and CJK faces are independent
 // settings (library-tools resolveFonts, legacy `font` migrates).
@@ -287,6 +291,31 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   const [pendingSync, setPendingSync] = useState<SyncBundle | null>(null);
   const [syncNotice, setSyncNotice] = useState('');
   const [syncOverCap, setSyncOverCap] = useState(false);
+  // Pending augmentations (build 20 validator NO-GO): packages
+  // waiting for a book that may never be imported must be
+  // visible and deletable, not invisible storage filling its
+  // cap. Reloads on mount and whenever the shell notice
+  // changes (a share-in confirm queues one while Library is
+  // mounted and announces it through the notice).
+  const [pendingAugments, setPendingAugments] =
+    useState<PendingAugmentation[]>([]);
+  const [pendingNotice, setPendingNotice] = useState('');
+  useEffect(() => {
+    let alive = true;
+    void loadPendingAugmentations().then(list => {
+      if (alive) setPendingAugments(list);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [notice]);
+  const deletePendingAugment = (entry: PendingAugmentation) => {
+    void removePendingAugmentation(entry.id).then(() => {
+      setPendingAugments(list =>
+        list.filter(p => p.id !== entry.id));
+      setPendingNotice(
+        `Deleted waiting augmentation ${entry.titles.join(', ')}.`);
+    }).catch((e: Error) =>
+      setPendingNotice(`Delete failed: ${e.message}`));
+  };
   // Shared store queues (NO-GO rounds 1-2): ops merge into the
   // stored value even when issued in the pre-load window (the
   // Library remounts on every return from the reader).
@@ -314,12 +343,13 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   };
   // OPDS browsing (build 12): a stack of sub-feeds inside the sheet.
   // Navigation entries push, Back pops; acquisition entries import
-  // their EPUB. FileInput (Astryx) picks a local .epub where the
-  // platform picker is linked; it announces itself unavailable
-  // where it is not — URL/QR/OPDS import works either way.
+  // their EPUB/PDF. FileInput (Astryx) picks a local book file
+  // where the platform picker is linked; it announces itself
+  // unavailable where it is not — URL/QR/OPDS import and Files
+  // share-in (Open In, build 20) work either way.
   const [browse, setBrowse] = useState<{url: string; title: string}[]>([]);
   const [browseSource, setBrowseSource] = useState<CatalogSource | null>(null);
-  const [epubFiles, setEpubFiles] = useState<readonly FileInputFile[]>([]);
+  const [bookFiles, setBookFiles] = useState<readonly FileInputFile[]>([]);
   const [opdsQuery, setOpdsQuery] = useState('');
   // Generation guards (NO-GO round 6): catalog/browse fetches are
   // async and user actions can outrun them — a slow response for a
@@ -364,31 +394,32 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
     }
   };
   const pickingRef = useRef(false);
-  const pickEpub = async (files: readonly FileInputFile[]) => {
+  const pickBookFile = async (files: readonly FileInputFile[]) => {
     if (pickingRef.current) return;
     pickingRef.current = true;
-    try { await pickEpubInner(files); }
+    try { await pickBookFileInner(files); }
     finally { pickingRef.current = false; }
   };
-  const pickEpubInner = async (files: readonly FileInputFile[]) => {
-    setEpubFiles(files);
+  const pickBookFileInner = async (files: readonly FileInputFile[]) => {
+    setBookFiles(files);
     const file = files[0];
     if (!file?.uri) return;
     // maxSize on the FileInput rejects oversized picks in the
     // picker; this guard covers a picker that reports size but
     // does not enforce it — either way the file is never read
     // whole past the import cap (NO-GO round 2).
-    if (file.size > MAX_EPUB_BYTES) {
+    if (file.size > MAX_PDF_BYTES) {
       setCatalogNotice(
-        `EPUB import failed: EPUB larger than ${MAX_EPUB_BYTES / 1048576} MB import cap`);
+        `Book import failed: file larger than ${MAX_PDF_BYTES / 1048576} MB import cap`);
       return;
     }
     try {
-      const {bytes} = await fetchCapped(file.uri, MAX_EPUB_BYTES, 'EPUB file');
-      onInstallPackage(importEpubBytes(bytes, file.name));
+      const {bytes} = await fetchCapped(
+        file.uri, MAX_PDF_BYTES, 'Book file');
+      onInstallPackage(importBookBytes(bytes, file.name));
     } catch (e) {
       setCatalogNotice(
-        `EPUB import failed: ${e instanceof Error ? e.message : e}`);
+        `Book import failed: ${e instanceof Error ? e.message : e}`);
     }
   };
   const reloadCatalogs = useCallback((urls: string[]) => {
@@ -577,6 +608,41 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
             </VStack>
           </Pressable>
         </Grid>
+        {/* Waiting augmentations: visible + deletable (build 20
+            validator NO-GO). Only rendered when non-empty, so
+            the minimalist library page is unchanged otherwise. */}
+        {pendingAugments.length > 0 && (
+          <VStack gap={3}>
+            <Divider />
+            <Heading level={4}>Waiting augmentations</Heading>
+            {!!pendingNotice && <Text type="supporting"
+              color="secondary" maxFontSizeMultiplier={1.3}>
+              {pendingNotice}</Text>}
+            {pendingAugments.map(entry => (
+              <Card key={entry.id} padding={3}>
+                <VStack gap={2}>
+                  <Text type="body" weight="semibold" maxLines={2}>
+                    {entry.titles.join(', ')}</Text>
+                  <Text type="supporting" color="secondary"
+                    maxFontSizeMultiplier={1.3}>
+                    {`For ${entry.targetTitle ?? entry.targetSlug}` +
+                      ` · from ${entry.source} · ` +
+                      (installedSlugs.has(entry.targetSlug)
+                        ? 'attaches when you open that book'
+                        : 'attaches when that book is imported')}
+                  </Text>
+                  <HStack gap={2}>
+                    <View style={{flex: 1}} />
+                    <Button label="Delete" variant="destructive"
+                      icon="trash"
+                      onPress={() => deletePendingAugment(entry)} />
+                  </HStack>
+                </VStack>
+              </Card>))}
+          </VStack>)}
+        {pendingAugments.length === 0 && !!pendingNotice && (
+          <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>{pendingNotice}</Text>)}
       </ScrollView>
       {/* Book detail (long-press): subtitle, progress, remove live here. */}
       <BottomSheet isOpen={!!detail} label="Book details" height="capped"
@@ -905,8 +971,8 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
           </VStack>
           <Divider />
           <VStack gap={2}>
-            <AstryxTextInput type="url" label="Book or EPUB URL" isLabelHidden
-              placeholder="Book or EPUB URL" value={url} onChange={setUrl} />
+            <AstryxTextInput type="url" label="Book, EPUB, or PDF URL" isLabelHidden
+              placeholder="Book, EPUB, or PDF URL" value={url} onChange={setUrl} />
             <HStack gap={2}>
               <Button label="Install" variant="primary"
                 onPress={() => url.trim() && onInstall(url.trim())} />
@@ -923,11 +989,12 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
                   if (!scanning) return;
                   setScanning(false); onInstall(data);
                 }} />)}
-            <FileInput label="EPUB file" isLabelHidden
-              placeholder="Choose EPUB file"
-              maxSize={MAX_EPUB_BYTES}
-              accept=".epub,application/epub+zip"
-              value={epubFiles} onChange={files => void pickEpub(files)}
+            <FileInput label="Book file" isLabelHidden
+              placeholder="Choose EPUB or PDF file"
+              maxSize={MAX_PDF_BYTES}
+              accept=".epub,.pdf,application/epub+zip,application/pdf"
+              value={bookFiles}
+              onChange={files => void pickBookFile(files)}
               onPickFailure={f => setCatalogNotice(
                 `File picker unavailable: ${f.reason}`)} />
           </VStack>
@@ -1145,7 +1212,14 @@ function CharacterSheet({entity, count, entities, onRelation,
   );
 }
 
-function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void; onTheme: (slug: string) => void}) {
+function Reader({book, onBack, onTheme, augmentNonce}: {
+  book: BookPackage; onBack: () => void;
+  onTheme: (slug: string) => void;
+  /** Bumped by the shell when a shared augmentation package for
+   * this (open) book was queued pending; Reader drains it
+   * through its own agent-store queue (build 20). */
+  augmentNonce?: number;
+}) {
   const {tokens} = useAstryx();
   const insets = useInsets();
   const window = useWindowDimensions();
@@ -1199,6 +1273,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
   const [agentInput, setAgentInput] = useState('');
   const [agentNotice, setAgentNotice] = useState('');
   const [agentOverCap, setAgentOverCap] = useState(false);
+  // Decoupled augmentation attach (build 20): URL/file packages
+  // preview (titles + edition warnings) before installing.
+  const [agentUrl, setAgentUrl] = useState('');
+  const [agentFiles, setAgentFiles] =
+    useState<readonly FileInputFile[]>([]);
+  const [pendingAgentPkg, setPendingAgentPkg] = useState<{
+    text: string; titles: string[]; warnings: string[];
+  } | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerPage, setViewerPage] = useState(0);
@@ -1843,40 +1925,126 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
       message: JSON.stringify(buildBookPacket(
         book, Date.now(), agentViews))});
   };
-  const installAgent = () => {
-    if (agentOverCap) {
-      setAgentNotice(
-        `Agent view: too large (cap ${MAX_AGENT_VIEW_CHARS} characters)`);
-      return;
-    }
+  const installAugmentationText = (
+    text: string, clearInput?: () => void,
+  ) => {
     try {
-      const {view, version} = parseAgentView(agentInput, passageIds);
-      const bookTotals = {
-        entities: 0, augmentations: 0,
-        settings: book.meta.settings?.length ?? 0,
-        settingOptions: (book.meta.settings ?? []).reduce(
-          (n, x) => n + (x.options?.length ?? 0), 0),
-        entityNameChars: 0, textChars: 0};
-      for (const v of book.views ?? []) {
-        const t = agentViewTotals(v);
-        bookTotals.entities += t.entities;
-        bookTotals.augmentations += t.augmentations;
-        bookTotals.settings += t.settings;
-        bookTotals.settingOptions += t.settingOptions;
-        bookTotals.entityNameChars += t.entityNameChars;
-        bookTotals.textChars += t.textChars;
-      }
+      const parsed = parseAugmentationPackage(text, book);
+      const titles = parsed.views.map(v => v.view.title).join(', ');
       void applyAgentOp(
-        s => installAgentView(
-          s, view, version, Date.now(), bookTotals),
-        `Installed ${view.title} v${version}`)
-        .then(() => setAgentInput(''))
+        s => installAgentViews(s, parsed.views, Date.now(),
+          agentBookTotals(book)),
+        `Attached ${titles}` +
+          (parsed.warnings.length
+            ? ` — ${parsed.warnings.join('; ')}` : ''))
+        .then(() => { clearInput?.(); setPendingAgentPkg(null); })
         .catch((e: Error) =>
           setAgentNotice(`Install failed: ${e.message}`));
     } catch (e) {
       setAgentNotice(e instanceof Error ? e.message : String(e));
     }
   };
+  const installAgent = () => {
+    if (agentOverCap) {
+      setAgentNotice(
+        `Agent view: too large (cap ${MAX_AGENT_VIEW_CHARS} characters)`);
+      return;
+    }
+    // Edition drift is shown BEFORE attaching (validator
+    // NO-GO build 20), same preview as URL/file packages:
+    // a drifted paste waits for the reader's confirm.
+    try {
+      const parsed = parseAugmentationPackage(agentInput, book);
+      if (parsed.warnings.length) {
+        setPendingAgentPkg({text: agentInput,
+          titles: parsed.views.map(v => v.view.title),
+          warnings: parsed.warnings});
+        setAgentNotice('');
+        return;
+      }
+    } catch (e) {
+      setAgentNotice(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    installAugmentationText(agentInput, () => setAgentInput(''));
+  };
+  // URL/file attach is two-step: fetch/read + validate, preview
+  // titles and edition warnings, then the reader confirms.
+  const previewAugmentation = (text: string) => {
+    const parsed = parseAugmentationPackage(text, book);
+    setPendingAgentPkg({text,
+      titles: parsed.views.map(v => v.view.title),
+      warnings: parsed.warnings});
+    setAgentNotice('');
+  };
+  const fetchAgentUrl = async () => {
+    try {
+      // Reader-typed host is their choice; a redirect from a
+      // public URL to a private host is refused (build 20).
+      const {text} = await fetchAugmentationText(agentUrl.trim(),
+        {finalUrlCheck: augmentFinalUrlCheck(agentUrl.trim())});
+      previewAugmentation(text);
+    } catch (e) {
+      setPendingAgentPkg(null);
+      setAgentNotice(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const pickAgentFile = async (
+    files: readonly FileInputFile[],
+  ) => {
+    setAgentFiles(files);
+    const file = files[0];
+    if (!file?.uri) return;
+    try {
+      const {text} = await fetchCappedText(file.uri,
+        MAX_AGENT_VIEW_CHARS * 2, 'Augmentation package');
+      previewAugmentation(text);
+    } catch (e) {
+      setPendingAgentPkg(null);
+      setAgentNotice(e instanceof Error ? e.message : String(e));
+    }
+  };
+  // Pending augmentations for this book (arrived before import,
+  // or shared in while it was open) attach through the same
+  // queue as panel installs. A package that no longer validates
+  // against this edition is dropped with a named notice rather
+  // than retrying on every open.
+  const drainingRef = useRef(false);
+  useEffect(() => {
+    if (drainingRef.current) return;
+    drainingRef.current = true;
+    void (async () => {
+      try {
+        for (let round = 0; round < 4; round++) {
+        const pending = (await loadPendingAugmentations())
+          .filter(p => p.targetSlug === book.meta.slug);
+        if (!pending.length) break;
+        for (const entry of pending) {
+          try {
+            const parsed = parseAugmentationPackage(
+              entry.text, book);
+            await applyAgentOp(
+              s => installAgentViews(s, parsed.views,
+                Date.now(), agentBookTotals(book)),
+              `Attached ${parsed.views.map(v => v.view.title)
+                .join(', ')} (shared augmentation)` +
+                (parsed.warnings.length
+                  ? ` — ${parsed.warnings.join('; ')}` : ''));
+          } catch (e) {
+            setAgentNotice(
+              `Shared augmentation rejected: ${
+                e instanceof Error ? e.message : e}`);
+          }
+          await removePendingAugmentation(entry.id);
+        }
+        }
+      } catch { /* storage unavailable: pending stays queued */ }
+      finally { drainingRef.current = false; }
+    })();
+    // applyAgentOp/book identity change per render; the drain is
+    // keyed to the book + shell nonce only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book.meta.slug, augmentNonce]);
   // Picture-book viewer (build 15): host owns progress; page and
   // hotspot navigation move it through goToPassage.
   const openViewer = () => {
@@ -2112,6 +2280,25 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
           subtitle={[chapterTitle, displayRef(currentRef), formatPercent(percent)]
             .filter(Boolean).join(' · ')}
           onBack={onBack} />
+        {/* Agent notices are visible in the reader, not only
+            inside the Agent panel (validator NO-GO build 20):
+            a shared augmentation attaching/rejecting while
+            reading must be seen. Inside the measured header
+            view so pagination height accounts for it. */}
+        {!!agentNotice && panel !== 'agent' && (
+          <View style={{paddingHorizontal: 16, paddingBottom: 8}}>
+            <Card padding={3}>
+              <HStack gap={2} vAlign="center">
+                <View style={{flex: 1, minWidth: 0}}>
+                  <Text type="supporting" maxFontSizeMultiplier={1.3}>
+                    {agentNotice}</Text>
+                </View>
+                <IconButton icon="close" label="Dismiss notice"
+                  variant="secondary" size="sm"
+                  onPress={() => setAgentNotice('')} />
+              </HStack>
+            </Card>
+          </View>)}
       </View>
       <FlatList
         ref={listRef}
@@ -2823,6 +3010,38 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
             <Button label="Install agent view" icon="sparkle"
               variant="primary" isDisabled={!agentInput.trim()}
               onPress={installAgent} />
+            <AstryxTextInput type="url" label="Augmentation package URL"
+              isLabelHidden placeholder="Augmentation package URL"
+              value={agentUrl} onChange={setAgentUrl} />
+            <Button label="Fetch augmentation" icon="download"
+              variant="secondary" isDisabled={!agentUrl.trim()}
+              onPress={() => void fetchAgentUrl()} />
+            <FileInput label="Augmentation package file" isLabelHidden
+              placeholder="Choose .threadbound package"
+              maxSize={MAX_AGENT_VIEW_CHARS * 2}
+              accept=".threadbound,.tbview,.json,application/json"
+              value={agentFiles}
+              onChange={files => void pickAgentFile(files)}
+              onPickFailure={f => setAgentNotice(
+                `File picker unavailable: ${f.reason}`)} />
+            {!!pendingAgentPkg && (
+              <Card padding={3}><VStack gap={2}>
+                <Text type="body" weight="semibold">
+                  {`Attach ${pendingAgentPkg.titles.join(', ')}?`}
+                </Text>
+                {pendingAgentPkg.warnings.map(w => (
+                  <Text key={w} type="supporting" color="secondary"
+                    maxFontSizeMultiplier={1.3}>{w}</Text>))}
+                <HStack gap={2}>
+                  <Button label="Cancel" variant="secondary"
+                    onPress={() => setPendingAgentPkg(null)} />
+                  <View style={{flex: 1}} />
+                  <Button label="Attach" icon="sparkle"
+                    variant="primary"
+                    onPress={() => installAugmentationText(
+                      pendingAgentPkg.text)} />
+                </HStack>
+              </VStack></Card>)}
             {!!agentNotice && <Text type="supporting" color="secondary"
               maxFontSizeMultiplier={1.3}>{agentNotice}</Text>}
             {Object.values(agentStore.views).length === 0
@@ -2843,6 +3062,14 @@ function Reader({book, onBack, onTheme}: {book: BookPackage; onBack: () => void;
                       onChange={(v: boolean) => persistAgentStore(
                         s => setAgentViewEnabled(s,
                           entry.current.view.id, v, Date.now()))} />
+                    <Button label="Share package" icon="share"
+                      variant="secondary"
+                      onPress={() => void share.share({
+                        title: `${entry.current.view.title} — ` +
+                          'augmentation package',
+                        message: serializeAugmentationPackage(
+                          book, entry.current.view,
+                          entry.current.version)})} />
                     {!!entry.previous &&
                       <Button
                         label={`Roll back to v${entry.previous.version}`}
@@ -3124,6 +3351,21 @@ interface PendingDeepLink {
   existingGeneration?: string;
 }
 
+interface PendingAugmentPrompt {
+  text: string; sourceLabel: string; targetSlug: string;
+  targetTitle?: string; titles: string[];
+  /** Edition drift, validated against the installed copy
+   * BEFORE consent (validator NO-GO build 20) and shown in
+   * the sheet — never first revealed after attaching. */
+  warnings: string[];
+  /** Library state consent was given against: if the book
+   * is imported/removed/replaced while the sheet is up,
+   * confirm re-prompts instead of attaching under consent
+   * that described a different outcome. */
+  bookPresent: boolean;
+  existingVersion?: number;
+  existingGeneration?: string;
+}
 function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const {tokens} = useAstryx();
   const shellDims = useWindowDimensions();
@@ -3143,10 +3385,9 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   // Deep links queue until the stored library has loaded, so
   // their overwrite check runs against the real library.
   const libraryLoadedRef = useRef(false);
-  const queuedLinksRef = useRef<
-    {target: string; open: boolean}[]>([]);
+  const queuedLinksRef = useRef<string[]>([]);
   const deepLinkDrainRef = useRef<
-    ((target: string, open: boolean) => void) | null>(null);
+    ((url: string) => void) | null>(null);
   const mutationQueue = useRef(createSerialQueue());
   const mutateLibrary = useCallback((
     fn: (list: BookPackage[]) => BookPackage[],
@@ -3206,8 +3447,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
           : list);
       libraryLoadedRef.current = true;
       const queued = queuedLinksRef.current.splice(0);
-      for (const link of queued)
-        deepLinkDrainRef.current?.(link.target, link.open);
+      for (const url of queued) deepLinkDrainRef.current?.(url);
       void refresh(current);
     }).catch(e => {
       // Library state unknown: queued deep-link installs are
@@ -3284,7 +3524,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
     const existing = fetchesInFlight.current.get(k);
     if (existing) return existing;
     const run = fetchPackage(url,
-      kind === 'epub' ? 'epub'
+      kind === 'epub' ? 'epub' : kind === 'pdf' ? 'pdf'
         : kind === 'package' ? 'package' : undefined,
       {finalUrlCheck})
       .finally(() => fetchesInFlight.current.delete(k));
@@ -3339,8 +3579,26 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
     pendingLinkRef.current = p;
     setPendingLinkState(p);
   };
-  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkBusy, setLinkBusyState] = useState(false);
+  const linkBusyRef = useRef(false);
+  const setLinkBusy = (busy: boolean) => {
+    linkBusyRef.current = busy;
+    setLinkBusyState(busy);
+  };
   const linkInFlight = useRef(false);
+  // Augmentation consent/fetch prompt open or busy (build 20
+  // validator NO-GO): install and augmentation prompts are
+  // mutually exclusive — a second share/link must not replace
+  // or stack over a consent sheet the reader is reading.
+  const augmentPromptRef = useRef(false);
+  // Files share-in in flight (build-20 residual NO-GO): a
+  // shared book installs + opens with no sheet of its own, so
+  // it must neither run under an open consent prompt (changing
+  // the library/open book the sheet describes) nor let a
+  // prompt/link/second share-in start while it is fetching,
+  // installing, and opening. Same refusal as the prompts:
+  // finish the current one first, then share again.
+  const shareInBusyRef = useRef(false);
   const existingFor = (slug: string) =>
     installedRef.current.find(b => b.meta.slug === slug);
   const pendLink = (
@@ -3359,8 +3617,10 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const handleDeepLink = async (
     target: string, openAfter: boolean,
   ) => {
-    if (pendingLinkRef.current || linkInFlight.current) {
-      setNotice('Finish the current install prompt first.');
+    if (pendingLinkRef.current || linkInFlight.current ||
+        linkBusyRef.current || augmentPromptRef.current ||
+        shareInBusyRef.current) {
+      setNotice('Finish the current prompt first.');
       return;
     }
     let host = '';
@@ -3456,21 +3716,230 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         `Install failed: ${e instanceof Error ? e.message : e}`);
     } finally { setLinkBusy(false); }
   };
-  const deepLinkRef = useRef(handleDeepLink);
-  deepLinkRef.current = handleDeepLink;
-  deepLinkDrainRef.current = (target, openAfter) =>
-    void deepLinkRef.current(target, openAfter);
+  // Decoupled augmentation attach (build 20): a package shared
+  // in as a file or fetched via books://augment names its target
+  // book; consent sheet first (it replaces same-id views), then
+  // attach now, queue for the open reader, or store pending
+  // until the book is imported — import and augmentation never
+  // have to happen together, in either order.
+  const [pendingAugment, setPendingAugmentState] =
+    useState<PendingAugmentPrompt | null>(null);
+  const pendingAugmentRef = useRef<PendingAugmentPrompt | null>(null);
+  const [pendingAugmentFetch, setPendingAugmentFetchState] =
+    useState<{target: string; host: string} | null>(null);
+  const pendingAugmentFetchRef =
+    useRef<{target: string; host: string} | null>(null);
+  const [augmentBusy, setAugmentBusyState] = useState(false);
+  const augmentBusyRef = useRef(false);
+  const syncAugmentPrompt = () => {
+    augmentPromptRef.current = !!pendingAugmentRef.current ||
+      !!pendingAugmentFetchRef.current || augmentBusyRef.current;
+  };
+  const setPendingAugment = (p: PendingAugmentPrompt | null) => {
+    pendingAugmentRef.current = p;
+    setPendingAugmentState(p);
+    syncAugmentPrompt();
+  };
+  const setPendingAugmentFetch = (
+    p: {target: string; host: string} | null,
+  ) => {
+    pendingAugmentFetchRef.current = p;
+    setPendingAugmentFetchState(p);
+    syncAugmentPrompt();
+  };
+  const setAugmentBusy = (busy: boolean) => {
+    augmentBusyRef.current = busy;
+    setAugmentBusyState(busy);
+    syncAugmentPrompt();
+  };
+  const [augmentNonce, setAugmentNonce] = useState(0);
+  const augmentPromptOpen = () =>
+    !!pendingLinkRef.current || linkInFlight.current ||
+    linkBusyRef.current || shareInBusyRef.current ||
+    !!pendingAugmentRef.current ||
+    !!pendingAugmentFetchRef.current || augmentBusyRef.current;
+  const handleAugmentationText = (
+    text: string, sourceLabel: string,
+  ) => {
+    if (augmentPromptOpen()) {
+      setNotice('Finish the current prompt first.');
+      return;
+    }
+    try {
+      const {target, titles} = augmentationPackageSummary(text);
+      const book = existingFor(target.slug);
+      // Validate passage IDs + collect drift warnings now,
+      // before the consent sheet, when the book is present.
+      const warnings = book
+        ? parseAugmentationPackage(text, book).warnings : [];
+      setPendingAugment({text, sourceLabel,
+        targetSlug: target.slug, targetTitle: target.title,
+        titles, warnings,
+        bookPresent: !!book,
+        existingVersion: book ? book.meta.version ?? 1 : undefined,
+        existingGeneration: book?.installGeneration});
+    } catch (e) {
+      setNotice(
+        `Augmentation refused: ${e instanceof Error ? e.message : e}`);
+    }
+  };
+  const confirmAugment = async () => {
+    const p = pendingAugmentRef.current;
+    if (!p || augmentBusyRef.current) return;
+    const book = existingFor(p.targetSlug);
+    const existingVersion = book ? book.meta.version ?? 1 : undefined;
+    if (!!book !== p.bookPresent ||
+        existingVersion !== p.existingVersion ||
+        book?.installGeneration !== p.existingGeneration) {
+      // The library changed under the sheet: fresh prompt
+      // against the current copy (drift re-validated), never
+      // a silent attach under the old consent.
+      setPendingAugment(null);
+      setNotice(
+        'Your library changed while that prompt was up — ' +
+        'review the augmentation again.');
+      handleAugmentationText(p.text, p.sourceLabel);
+      return;
+    }
+    setAugmentBusy(true);
+    try {
+      setPendingAugment(null);
+      if (!book) {
+        await queuePendingAugmentation(p.text, p.sourceLabel);
+        setNotice(
+          `Augmentation saved — it will attach when ` +
+          `${p.targetTitle ?? p.targetSlug} is imported.`);
+      } else if (openSlug === book.meta.slug) {
+        await queuePendingAugmentation(p.text, p.sourceLabel);
+        setAugmentNonce(n => n + 1);
+        setNotice(`Attaching ${p.titles.join(', ')}…`);
+      } else {
+        const parsed = parseAugmentationPackage(p.text, book);
+        const stored = guardAgentStore(
+          await getJSON<unknown>(key.agentViews(book.meta.slug),
+            null));
+        const next = installAgentViews(stored, parsed.views,
+          Date.now(), agentBookTotals(book));
+        await setJSON(key.agentViews(book.meta.slug), next);
+        setNotice(`Attached ${p.titles.join(', ')} to ` +
+          `${book.meta.title}.` +
+          (parsed.warnings.length
+            ? ` ${parsed.warnings.join('; ')}` : ''));
+      }
+    } catch (e) {
+      setNotice(
+        `Augmentation failed: ${e instanceof Error ? e.message : e}`);
+    } finally { setAugmentBusy(false); }
+  };
+  // books://augment fetch consent (validator NO-GO build 20):
+  // the link alone fetches NOTHING. Private/loopback targets
+  // refuse by name before any traffic; a public target gets a
+  // fetch-consent sheet naming the host, and only the reader's
+  // tap downloads — then the attach sheet reviews the package.
+  const handleAugmentLink = (target: string) => {
+    if (augmentPromptOpen()) {
+      setNotice('Finish the current prompt first.');
+      return;
+    }
+    const refusal = augmentFetchRefusal(target);
+    if (refusal) { setNotice(refusal); return; }
+    setPendingAugmentFetch({target, host: new URL(target).host});
+  };
+  const confirmAugmentFetch = async () => {
+    const f = pendingAugmentFetchRef.current;
+    if (!f || augmentBusyRef.current) return;
+    setAugmentBusy(true);
+    setPendingAugmentFetch(null);
+    let text: string | undefined;
+    try {
+      ({text} = await fetchAugmentationText(f.target,
+        {finalUrlCheck: deepLinkFinalUrlCheck(f.target)}));
+    } catch (e) {
+      setNotice(
+        `Augmentation failed: ${e instanceof Error ? e.message : e}`);
+    } finally { setAugmentBusy(false); }
+    if (text !== undefined) handleAugmentationText(text, f.host);
+  };
+  // Files share-in (build 20): iOS copies an EPUB/PDF/
+  // .threadbound file into the container and delivers file://.
+  // Books install + open (the Open-In tap is the consent; slug
+  // is content-addressed, so re-sharing keeps progress);
+  // augmentation packages get the consent sheet above.
+  const handleIncomingFile = async (url: string) => {
+    const file = parseIncomingFileUrl(url);
+    if (!file) return;
+    // Mutual exclusion (build-20 residual NO-GO): refuse while
+    // any consent/fetch prompt is open or busy, a deep link is
+    // in flight, or another share-in is running — and hold
+    // shareInBusyRef across the fetch/install/open so nothing
+    // else can start underneath this one either. The guard is
+    // set synchronously, before the first await, so a second
+    // share-in delivered in the same drain sees it.
+    if (augmentPromptOpen()) {
+      setNotice('Finish the current prompt first.');
+      return;
+    }
+    shareInBusyRef.current = true;
+    try {
+      const {bytes} = await fetchCapped(file.uri,
+        file.hint === 'augmentation'
+          ? MAX_AGENT_VIEW_CHARS * 2 : MAX_PDF_BYTES,
+        'Shared file');
+      const head = decodeText(bytes.subarray(0, 4096)).trimStart();
+      if (file.hint === 'augmentation' || head.startsWith('{')) {
+        // Hand off to the consent sheet: release the share-in
+        // guard synchronously first (its own guard re-checks
+        // and would otherwise refuse itself), with no await
+        // between release and handoff for anything to slip in.
+        shareInBusyRef.current = false;
+        handleAugmentationText(decodeText(bytes), file.name);
+        return;
+      }
+      const pkg = importBookBytes(bytes, file.name);
+      if (await installPackage(pkg)) setOpenSlug(pkg.meta.slug);
+    } catch (e) {
+      setNotice(
+        `Import failed: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      shareInBusyRef.current = false;
+    }
+  };
+  const handleIncomingUrl = (url: string) => {
+    if (parseIncomingFileUrl(url)) {
+      void handleIncomingFile(url);
+      return;
+    }
+    const link = parseDeepLink(url);
+    if (!link) return;
+    if (link.kind === 'open') {
+      // Opening a book under a consent sheet (or mid share-in)
+      // would change what the sheet's confirm acts on.
+      if (augmentPromptOpen()) {
+        setNotice('Finish the current prompt first.');
+        return;
+      }
+      setOpenSlug(link.slug);
+      return;
+    }
+    if (link.kind === 'augment') {
+      void handleAugmentLink(link.target);
+      return;
+    }
+    void handleDeepLink(link.target, link.open);
+  };
+  const deepLinkRef = useRef(handleIncomingUrl);
+  deepLinkRef.current = handleIncomingUrl;
+  deepLinkDrainRef.current = url => deepLinkRef.current(url);
   useEffect(() => {
     const handle = (url: string | null | undefined) => {
       if (!url) return;
-      const link = parseDeepLink(url);
-      if (!link) return;
-      if (link.kind === 'open') { setOpenSlug(link.slug); return; }
+      if (!parseDeepLink(url) && !parseIncomingFileUrl(url))
+        return;
       if (!libraryLoadedRef.current) {
-        queuedLinksRef.current.push(link);
+        queuedLinksRef.current.push(url);
         return;
       }
-      void deepLinkRef.current(link.target, link.open);
+      deepLinkRef.current(url);
     };
     void Linking.getInitialURL().then(handle).catch(() => {});
     const sub = Linking.addEventListener('url',
@@ -3499,8 +3968,26 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         right: 'additive', bottom: 'off'}}
       style={{flex: 1, paddingTop: 16, paddingBottom: 8,
         backgroundColor: tokens.color.backgroundBody}}>
+      {/* Shell notices are visible over library AND reader
+          (validator NO-GO build 20): install/augmentation
+          outcomes used to render only inside the add-book
+          sheet, and not at all while a book was open. */}
+      {!!notice && (
+        <View style={{paddingHorizontal: 16, paddingBottom: 8}}>
+          <Card padding={3}>
+            <HStack gap={2} vAlign="center">
+              <View style={{flex: 1, minWidth: 0}}>
+                <Text type="supporting" maxFontSizeMultiplier={1.3}>
+                  {notice}</Text>
+              </View>
+              <IconButton icon="close" label="Dismiss notice"
+                variant="secondary" size="sm"
+                onPress={() => setNotice('')} />
+            </HStack>
+          </Card>
+        </View>)}
       {open
-        ? <Reader book={open} onTheme={onTheme} onBack={() => setOpenSlug(null)} />
+        ? <Reader book={open} onTheme={onTheme} augmentNonce={augmentNonce} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
             onInstallPackage={pkg => void installPackage(pkg)}
             onRemove={removeBook} onUpdate={updateBook}
@@ -3558,6 +4045,93 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
             variant="primary" icon="download"
             isDisabled={linkBusy}
             onPress={() => void confirmDeepLink()} />
+        </HStack>
+      </VStack>
+      </View>
+      </ScrollView>)}
+    </BottomSheet>
+    {/* Augmentation consent (build 20): shared package titles,
+        source, and target book named before anything attaches;
+        a target not yet imported is saved pending, not refused. */}
+    <BottomSheet isOpen={!!pendingAugment} label="Attach augmentation"
+      height="capped"
+      onOpenChange={open => {
+        if (!open && !augmentBusy) setPendingAugment(null); }}>
+      {pendingAugment && (
+      <ScrollView showsVerticalScrollIndicator={false}
+        contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
+          alignItems: 'center'}}>
+      <View style={{width: '100%',
+        maxWidth: Math.min(560, shellDims.width / 1.618)}}>
+      <VStack gap={3}>
+        <Heading level={3}>
+          {`Attach ${pendingAugment.titles.join(', ')}?`}</Heading>
+        <Text type="body" maxFontSizeMultiplier={1.3}>
+          {`From ${pendingAugment.sourceLabel} · for ` +
+            `${pendingAugment.targetTitle ??
+              pendingAugment.targetSlug}`}</Text>
+        <Text type="supporting" color="secondary"
+          maxFontSizeMultiplier={1.3}>
+          {pendingAugment.bookPresent
+            ? 'Attaches to the installed copy; same-id views ' +
+              'are replaced, progress and notes are kept.'
+            : 'That book is not imported yet — the package is ' +
+              'saved on this device and attaches when you ' +
+              'import it.'}</Text>
+        {/* Edition drift, before consent (build 20 NO-GO). */}
+        {pendingAugment.warnings.map(w => (
+          <Text key={w} type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>{w}</Text>))}
+        <HStack gap={2}>
+          <Button label="Cancel" variant="secondary"
+            isDisabled={augmentBusy}
+            onPress={() => setPendingAugment(null)} />
+          <View style={{flex: 1}} />
+          <Button label={augmentBusy ? 'Attaching…' : 'Attach'}
+            variant="primary" icon="sparkle"
+            isDisabled={augmentBusy}
+            onPress={() => void confirmAugment()} />
+        </HStack>
+      </VStack>
+      </View>
+      </ScrollView>)}
+    </BottomSheet>
+    {/* Augmentation fetch consent (build 20 validator NO-GO):
+        a books://augment link downloads nothing until the
+        reader approves the host; attaching is a second,
+        separate review of the fetched package. */}
+    <BottomSheet isOpen={!!pendingAugmentFetch}
+      label="Fetch augmentation" height="capped"
+      onOpenChange={open => {
+        if (!open && !augmentBusy)
+          setPendingAugmentFetch(null); }}>
+      {pendingAugmentFetch && (
+      <ScrollView showsVerticalScrollIndicator={false}
+        contentContainerStyle={{paddingTop: 8, paddingBottom: 24,
+          alignItems: 'center'}}>
+      <View style={{width: '100%',
+        maxWidth: Math.min(560, shellDims.width / 1.618)}}>
+      <VStack gap={3}>
+        <Heading level={3}>
+          {`Fetch augmentation from ${pendingAugmentFetch.host}?`}
+        </Heading>
+        <Text type="supporting" color="secondary"
+          maxFontSizeMultiplier={1.3}>
+          {pendingAugmentFetch.target}</Text>
+        <Text type="supporting" color="secondary"
+          maxFontSizeMultiplier={1.3}>
+          Nothing attaches yet — you review the package and
+          its target book before anything is installed.
+        </Text>
+        <HStack gap={2}>
+          <Button label="Cancel" variant="secondary"
+            isDisabled={augmentBusy}
+            onPress={() => setPendingAugmentFetch(null)} />
+          <View style={{flex: 1}} />
+          <Button label={augmentBusy ? 'Fetching…' : 'Fetch'}
+            variant="primary" icon="download"
+            isDisabled={augmentBusy}
+            onPress={() => void confirmAugmentFetch()} />
         </HStack>
       </VStack>
       </View>

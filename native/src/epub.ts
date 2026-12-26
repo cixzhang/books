@@ -146,8 +146,10 @@ const MAX_DEFLATE_SYMBOL_SLACK = 8192;
  * Block and symbol counts are bounded against the same budget
  * (see MAX_EMPTY_DEFLATE_BLOCKS), so empty-block and header floods
  * abort by name instead of burning CPU under the output cap. */
-export function inflate(data: Uint8Array, expectedSize?: number): Uint8Array {
-  const budget = expectedSize ?? MAX_TOTAL_UNCOMPRESSED;
+export function inflate(data: Uint8Array, expectedSize?: number,
+    budgetCap?: number): Uint8Array {
+  const budget = expectedSize ?? Math.min(MAX_TOTAL_UNCOMPRESSED,
+    budgetCap ?? MAX_TOTAL_UNCOMPRESSED);
   if (!Number.isInteger(budget) || budget < 0 ||
       budget > MAX_TOTAL_UNCOMPRESSED)
     throw new Error(
@@ -1072,7 +1074,7 @@ export function xhtmlBlocks(html: string): Block[] {
 
 /** Split an over-long block at sentence boundaries so passage refs
  * stay passage-sized (pagination splits further as needed). */
-function splitLong(text: string, max = 1500): string[] {
+export function splitLong(text: string, max = 1500): string[] {
   if (text.length <= max) return [text];
   // Index-based: slicing the remainder each chunk copies O(n) per
   // chunk, quadratic on a megabyte single-paragraph block.
@@ -1114,7 +1116,7 @@ function hashSlug(s: string): string {
   }
   return h1.toString(36) + h2.toString(36);
 }
-function slugify(
+export function importedSlug(prefix: string,
   title: string, identifier: string, contentHash: string,
 ): string {
   const base = title.toLowerCase().normalize('NFKD')
@@ -1129,11 +1131,11 @@ function slugify(
   // different text is a different book. Honestly: a revised
   // edition with changed text imports as its own book rather
   // than updating in place.
-  return `epub-${base}-${hashSlug(identifier || title)}-${contentHash}`;
+  return `${prefix}-${base}-${hashSlug(identifier || title)}-${contentHash}`;
 }
 /** Hash of the book's readable content (passage texts in order,
  * length-prefixed so boundaries cannot be shifted to collide). */
-function contentHashOf(passages: Passage[], field: 'zh' | 'en'): string {
+export function contentHashOf(passages: Passage[], field: 'zh' | 'en'): string {
   let h1 = 0x811c9dc5;
   let h2 = 5381;
   const feed = (s: string) => {
@@ -1554,7 +1556,7 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
 
   return {
     meta: {
-      slug: slugify(title, identifier, contentHashOf(passages, field)),
+      slug: importedSlug('epub', title, identifier, contentHashOf(passages, field)),
       title,
       subtitle: author || undefined,
       author: author || undefined,

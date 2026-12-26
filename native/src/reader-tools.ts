@@ -1411,7 +1411,13 @@ export function manualUpdateRefusal(
  * downgrade still needs consent. */
 export type DeepLink =
   | {kind: 'install'; target: string; open: boolean}
-  | {kind: 'open'; slug: string};
+  | {kind: 'open'; slug: string}
+  /** books://augment?url=… (build 20): fetch a decoupled
+   * augmentation package and attach it to the book its target
+   * names — consent sheet first, like install; if that book is
+   * not imported yet the package waits locally (pending store)
+   * and attaches on import/open. */
+  | {kind: 'augment'; target: string};
 export function parseDeepLink(url: string): DeepLink | null {
   if (!url.startsWith('books://')) return null;
   try {
@@ -1422,6 +1428,11 @@ export function parseDeepLink(url: string): DeepLink | null {
       return {kind: 'install', target,
         open: u.searchParams.get('open') === '1'};
     }
+    if (u.hostname === 'augment') {
+      const target = u.searchParams.get('url');
+      if (!target) return null;
+      return {kind: 'augment', target};
+    }
     if (u.hostname === 'open') {
       const slug = decodeURIComponent(u.pathname.replace(/^\//, ''));
       return slug ? {kind: 'open', slug} : null;
@@ -1429,19 +1440,287 @@ export function parseDeepLink(url: string): DeepLink | null {
   } catch { /* malformed link: ignore */ }
   return null;
 }
-/** Loopback only — localhost, *.localhost, 127.0.0.0/8, ::1.
- * LAN/private addresses (192.168…, 10…) are NOT exempt: another
- * device on the network is not the reader's own CI seed. */
-export function isLoopbackUrl(url: string): boolean {
+/** Host classification for the fetch guards below (build-20
+ * residual NO-GO). Spellings that reach the same private
+ * address must classify the same: trailing-dot names
+ * (localhost., printer.local.), the full fe80::/10 link-local
+ * range (not just fe80:), the unspecified ::, IPv4 embedded
+ * in IPv6 (mapped ::ffff:a.b.c.d, compatible ::a.b.c.d,
+ * translated ::ffff:0:a.b.c.d, NAT64 64:ff9b::/96, 6to4
+ * 2002::/16), the deprecated site-local fec0::/10 and the
+ * local-use NAT64 64:ff9b:1::/48 (its translator is on the
+ * local network whatever it embeds), IPv6 multicast
+ * ff00::/8 and the benchmarking prefix 2001:2::/48, the
+ * private-use names home.arpa (home networks) and
+ * .internal, the local hostnames
+ * resolvers answer for this device (localhost.localdomain,
+ * ip6-localhost, broadcasthost), and non-dotted numeric
+ * IPv4 in inet_aton forms
+ * (2130706433, 0x7f000001, 017700000001, 127.1, 0x7f.1).
+ * WHATWG URL parsers normalize the numeric forms, but React
+ * Native's may hand back the raw spelling while the native
+ * network stack still resolves it — so the raw authority is
+ * parsed here too, not just URL.hostname. */
+function isPrivateIPv4(a: number, b: number): boolean {
+  return a === 0 || a === 10 || a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224;
+}
+/** inet_aton numeric IPv4: 1-4 dot parts, each decimal,
+ * octal (leading 0), or hex (0x); the last part fills the
+ * remaining bytes. Returns [a,b,c,d], 'invalid' for a
+ * numeric-looking host that is not a valid address (fail
+ * closed — no public TLD is all-numeric), or null for a
+ * DNS name. */
+function parseNumericIPv4(
+  host: string,
+): [number, number, number, number] | 'invalid' | null {
+  const parts = host.split('.');
+  const values: number[] = [];
+  for (const part of parts) {
+    if (/^0x[0-9a-f]+$/.test(part))
+      values.push(parseInt(part, 16));
+    else if (/^0[0-7]*$/.test(part))
+      values.push(parseInt(part, 8));
+    else if (/^[1-9]\d*$/.test(part))
+      values.push(Number(part));
+    else if (/^[\d]/.test(part) || part === '')
+      return 'invalid'; // 08…, 1..2, …: numeric but malformed
+    else return null; // a DNS label
+  }
+  if (values.length > 4) return 'invalid';
+  const lastMax = 256 ** (5 - values.length);
+  if (values.some((v, i) =>
+      v > (i === values.length - 1 ? lastMax - 1 : 255)))
+    return 'invalid';
+  const last = values[values.length - 1];
+  const tail: number[] = [];
+  for (let i = 4 - values.length; i >= 0; i--)
+    tail.push(Math.floor(last / 256 ** i) % 256);
+  return [...values.slice(0, -1), ...tail] as
+    [number, number, number, number];
+}
+/** IPv6 literal to its 8 groups (zone id dropped, embedded
+ * dotted IPv4 tail expanded), or null when malformed. */
+function parseIPv6(host: string): number[] | null {
+  let h = host.split('%')[0];
+  const v4Tail = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+    .exec(h);
+  if (v4Tail) {
+    const o = v4Tail.slice(2).map(Number);
+    if (o.some(x => x > 255)) return null;
+    h = v4Tail[1] +
+      ((o[0] << 8) | o[1]).toString(16) + ':' +
+      ((o[2] << 8) | o[3]).toString(16);
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const side = (t: string): number[] | null => {
+    if (t === '') return [];
+    const groups = t.split(':');
+    if (groups.some(g => !/^[0-9a-f]{1,4}$/.test(g)))
+      return null;
+    return groups.map(g => parseInt(g, 16));
+  };
+  const head = side(halves[0]);
+  const tail = halves.length === 2 ? side(halves[1]) : [];
+  if (!head || !tail) return null;
+  if (halves.length === 1)
+    return head.length === 8 ? head : null;
+  if (head.length + tail.length > 7) return null;
+  return [...head,
+    ...Array(8 - head.length - tail.length).fill(0), ...tail];
+}
+/** Embedded IPv4 [a,b] of an IPv6 group list, when the form
+ * carries one (mapped/compatible/translated/NAT64/6to4). */
+function embeddedIPv4(g: number[]): [number, number] | null {
+  const last: [number, number] = [g[6] >> 8, g[6] & 0xff];
+  if (g.slice(0, 5).every(x => x === 0) && g[5] === 0xffff)
+    return last; // ::ffff:a.b.c.d mapped
+  if (g.slice(0, 6).every(x => x === 0))
+    return last; // ::a.b.c.d compatible (incl. :: and ::1)
+  if (g.slice(0, 4).every(x => x === 0) &&
+      g[4] === 0xffff && g[5] === 0)
+    return last; // ::ffff:0:a.b.c.d translated
+  if (g[0] === 0x64 && g[1] === 0xff9b &&
+      g.slice(2, 6).every(x => x === 0))
+    return last; // 64:ff9b::/96 NAT64 well-known prefix
+  if (g[0] === 0x2002) return [g[1] >> 8, g[1] & 0xff]; // 6to4
+  return null;
+}
+function normalizeHost(host: string): string {
+  return host.toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, ''); // trailing-dot FQDN spelling
+}
+function hostIsPrivate(rawHost: string): boolean {
+  const host = normalizeHost(rawHost);
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') ||
+      host === 'localhost.localdomain' ||
+      host.endsWith('.localhost.localdomain') ||
+      host === 'ip6-localhost' || host === 'ip6-loopback' ||
+      host === 'broadcasthost' ||
+      host === 'local' || host.endsWith('.local') ||
+      // home.arpa names home-network devices (like .local);
+      // .internal is reserved for private use. Neither is
+      // this device, so neither gets a loopback exemption.
+      host === 'home.arpa' || host.endsWith('.home.arpa') ||
+      host === 'internal' || host.endsWith('.internal'))
+    return true;
+  if (host.includes(':')) {
+    const g = parseIPv6(host);
+    if (!g) return true; // malformed IP literal: fail closed
+    if (g.every(x => x === 0)) return true; // :: unspecified
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
+    if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    // 2001:2::/48 benchmarking: not a public unicast target.
+    if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0)
+      return true;
+    // Local-use NAT64 64:ff9b:1::/48: translation happens on
+    // the local network, so the target is local whatever
+    // IPv4 it embeds (unlike the well-known 64:ff9b::/96).
+    if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0x0001)
+      return true;
+    const embedded = embeddedIPv4(g);
+    return embedded ? isPrivateIPv4(embedded[0], embedded[1])
+      : false;
+  }
+  const numeric = parseNumericIPv4(host);
+  if (numeric === 'invalid') return true;
+  if (numeric) return isPrivateIPv4(numeric[0], numeric[1]);
+  return false;
+}
+function hostIsLoopback(rawHost: string): boolean {
+  const host = normalizeHost(rawHost);
+  // localhost.localdomain / ip6-localhost are resolver
+  // aliases for 127.0.0.1 / ::1. broadcasthost (broadcast),
+  // fec0::/10 (site-local), and local-use NAT64 are private
+  // but not this device, so they get no loopback exemption.
+  if (host === 'localhost' || host.endsWith('.localhost') ||
+      host === 'localhost.localdomain' ||
+      host.endsWith('.localhost.localdomain') ||
+      host === 'ip6-localhost' || host === 'ip6-loopback')
+    return true;
+  if (host.includes(':')) {
+    const g = parseIPv6(host);
+    if (!g) return false;
+    if (g.slice(0, 7).every(x => x === 0) && g[7] === 1)
+      return true; // ::1, any spelling
+    // Mapped/compatible/translated 127.0.0.0/8 is loopback;
+    // NAT64/6to4 embeddings are relays, not this device.
+    const embedded = embeddedIPv4(g);
+    return !!embedded && embedded[0] === 127 &&
+      g[0] !== 0x64 && g[0] !== 0x2002;
+  }
+  const numeric = parseNumericIPv4(host);
+  return Array.isArray(numeric) && numeric[0] === 127;
+}
+/** The authority host as spelled in the URL text, before any
+ * parser normalization (percent-decoded; userinfo/port
+ * stripped; backslash ends the authority in special schemes,
+ * tabs/newlines are stripped by URL parsers). */
+function rawHostOf(url: string): string | null {
+  const m = /^https?:\/\/([^/?#\\]*)/i
+    .exec(url.replace(/[\t\r\n]/g, ''));
+  if (!m) return null;
+  let authority = m[1];
+  const at = authority.lastIndexOf('@');
+  if (at >= 0) authority = authority.slice(at + 1);
+  let host: string;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    host = close >= 0 ? authority.slice(0, close + 1) : authority;
+  } else host = authority.split(':')[0];
+  try { host = decodeURIComponent(host); } catch { /* keep raw */ }
+  return host || null;
+}
+function urlHosts(url: string): string[] | null {
   try {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:')
-      return false;
-    const host = u.hostname.toLowerCase()
-      .replace(/^\[|\]$/g, '');
-    return host === 'localhost' || host.endsWith('.localhost') ||
-      host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-  } catch { return false; }
+      return null;
+    const raw = rawHostOf(url);
+    return raw && raw !== u.hostname
+      ? [u.hostname, raw] : [u.hostname];
+  } catch { return null; }
+}
+/** Loopback only — localhost (trailing dot included),
+ * *.localhost, 127.0.0.0/8 in any numeric spelling, ::1 and
+ * its mapped/compatible spellings. LAN/private addresses
+ * (192.168…, 10…) are NOT exempt: another device on the
+ * network is not the reader's own CI seed. */
+export function isLoopbackUrl(url: string): boolean {
+  const hosts = urlHosts(url);
+  return !!hosts && hosts.some(hostIsLoopback);
+}
+/** Private/loopback/link-local target (validator NO-GO
+ * build 20): a books://augment link must never make the
+ * device fetch a LAN or loopback address — any app or web
+ * page can open the link, and the fetch itself is the probe.
+ * Unlike install, augment has no loopback CI-seed exemption.
+ * A URL the reader types into the Agent panel is their own
+ * explicit fetch and is not refused here; only redirects
+ * from a public typed URL down to a private host are. */
+export function isPrivateUrl(url: string): boolean {
+  const hosts = urlHosts(url);
+  if (!hosts) return true; // unparseable or non-http(s)
+  return hosts.some(hostIsPrivate);
+}
+/** Refusal for a deep-link augmentation fetch target, or
+ * null to proceed to the fetch-consent sheet. Checked BEFORE
+ * any network traffic: consent precedes the fetch. */
+export function augmentFetchRefusal(target: string): string | null {
+  let u: URL;
+  try { u = new URL(target); } catch {
+    return 'Augment link target is not an http(s) URL.';
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:')
+    return 'Augment link target is not an http(s) URL.';
+  if (isPrivateUrl(target))
+    return `Augmentation link refused: ${u.host.slice(0, 100)} ` +
+      'is a private or loopback address — deep links may ' +
+      'only fetch public augmentation packages.';
+  return null;
+}
+/** Redirect policy for a reader-typed augmentation URL: the
+ * typed host is the reader's choice (private included), but
+ * a public URL may not redirect down to a private host, and
+ * https may not downgrade to http. */
+export function augmentFinalUrlCheck(
+  target: string,
+): (finalUrl: string) => string | null {
+  const targetPrivate = isPrivateUrl(target);
+  let targetHttps = false;
+  try { targetHttps = new URL(target).protocol === 'https:'; }
+  catch { /* refused by the fetch layer */ }
+  return (finalUrl: string) => {
+    let fin: URL;
+    try { fin = new URL(finalUrl); } catch {
+      return 'Augmentation refused: download landed on an ' +
+        'unparseable final URL.';
+    }
+    if (fin.protocol !== 'http:' && fin.protocol !== 'https:')
+      return 'Augmentation refused: the package URL ' +
+        `redirected to ${fin.protocol}//${fin.host.slice(0, 100)}` +
+        ' — not an http(s) URL.';
+    if (targetHttps && fin.protocol === 'http:')
+      return 'Augmentation refused: the package URL ' +
+        `redirected down to http://${fin.host.slice(0, 100)}.`;
+    // Every private spelling counts as a redirect down:
+    // trailing-dot, fe80::/10, ::, embedded-IPv4, and
+    // non-dotted numeric finals all refuse via isPrivateUrl.
+    if (!targetPrivate && isPrivateUrl(finalUrl))
+      return 'Augmentation refused: the package URL ' +
+        `redirected to private address ${fin.host.slice(0, 100)}.`;
+    return null;
+  };
 }
 export type InstallRelation =
   'new' | 'overwrite' | 'downgrade' | 'same-version';
@@ -1583,4 +1862,40 @@ export function rangeInChunk(
   const end = Math.min(range.end, chunkOffset + chunkLength) -
     chunkOffset;
   return end > start ? {start, end} : null;
+}
+
+/** Files share-in (build 20): iOS document types (app.json
+ * CFBundleDocumentTypes: EPUB, PDF, .threadbound augmentation
+ * packages) make Threadbound an Open-In target from Files and
+ * other apps' share sheets; iOS copies the file into the app
+ * container and delivers a file:// URL through Linking, the
+ * same channel as books:// deep links. Classify it here (pure,
+ * fixture-checked); the shell reads it capped and sniffs the
+ * bytes — extension is a hint, never the verdict. A true Share
+ * Extension (arbitrary URL/text shares) needs a native target +
+ * App Group, a separate decision documented in SPEC; Open-In
+ * covers file shares, books://install/augment cover URLs. */
+export interface IncomingFile {
+  uri: string;
+  name: string;
+  hint: 'epub' | 'pdf' | 'augmentation' | 'unknown';
+}
+export function parseIncomingFileUrl(
+  url: string | null | undefined,
+): IncomingFile | null {
+  if (!url || !/^file:\/\//i.test(url)) return null;
+  let name = '';
+  try {
+    const path = new URL(url).pathname;
+    name = decodeURIComponent(path.split('/').filter(Boolean)
+      .pop() ?? '');
+  } catch { return null; }
+  if (!name) return null;
+  const lower = name.toLowerCase();
+  const hint = lower.endsWith('.epub') ? 'epub' as const
+    : lower.endsWith('.pdf') ? 'pdf' as const
+    : /\.(threadbound|tbview)$/.test(lower) ||
+        lower.endsWith('.json') ? 'augmentation' as const
+    : 'unknown' as const;
+  return {uri: url, name: name.slice(0, 300), hint};
 }

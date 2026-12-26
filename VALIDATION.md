@@ -75,7 +75,7 @@ checklist; record pass/fail + evidence per item, don't wave through.
       progress), EPUB-only folder package installs, corrupt/DRM
       epub fails with a named error not a crash; add an OPDS 1.x
       and an OPDS 2.0 catalog, browse sub-feeds + More, install an
-      acquisition EPUB, PDF-only entries absent; document picker
+      acquisition EPUB, PDF-only entries absent (build 20: PDF-only entries install via pdf.ts, EPUB preferred); document picker
       (Astryx FileInput) either picks a .epub from Files or
       announces unavailable — record which, capabilities unchanged;
       phrase highlight zh + en (first/last tap, overlap merge,
@@ -140,7 +140,7 @@ checklist; record pass/fail + evidence per item, don't wave through.
       ids (empty-element anchor starts its chapter), slug
       content hash (same title/id different text = two books,
       same file re-import keeps progress), OPDS typeless
-      acquisition/navigation (typeless PDF absent), phrase
+      acquisition/navigation (typeless PDF absent then, honored build 20), phrase
       continuation offsets (repeated phrase tints the picked
       occurrence across a page split, boundary-spanning phrase
       tints both chunks) — fixtures timed <2s in validate.py;
@@ -198,3 +198,92 @@ checklist; record pass/fail + evidence per item, don't wave through.
       before share — verify on Duo: install picture-book,
       relaunch, viewer still opens; export from a fresh install
       and first-import it on a device with settings set)
+
+- Build 20 (share-in/PDF/augmentation): on Duo, Files → share an
+  EPUB and a text PDF → Open in Threadbound appears, book installs
+  and opens, re-share keeps progress; share a scanned PDF and an
+  encrypted PDF → named refusals, nothing installed; share a
+  .threadbound package for an installed book → consent sheet names
+  titles/source/target, Attach applies it; share one for a book
+  not yet imported → saved pending, import the book, open it,
+  augmentation attaches; books://augment?url= consent + redirect
+  refusal; Agent panel URL/file attach preview + warnings; PDF
+  outline chapters, header/footer stripping, and CJK PDF zh field
+  on real-world files (extraction quality is the open risk).
+  Validator NO-GO round (automated fixtures in validate.py):
+  renamed/retitled PDF keeps content-addressed slug; incremental
+  trailer last Root/Info + ObjStm revision order; outline /A
+  GoTo + named/indirect destinations; unresolved-font/control/
+  symbol/Differences mojibake counted, DecodeParms array aligned,
+  dropped-page note named; recursion depth caps named errors
+  (page tree/content/outline/name tree/dest chain/dict/JSON);
+  pending augmentations listed + deletable in Library, notices
+  visible over library and in reader; augment consent guarded
+  (mutual exclusion, library-change re-prompt), drift shown
+  pre-confirm, books://augment fetch-consent sheet before any
+  download and private/loopback targets refused by name.
+  Residual round (automated fixtures in validate.py, 198 checks):
+  lexical object/trailer scanning (string/comment spellings do
+  not hijack), indirect-/Length stream boundaries (A3/A4/A5/X1:
+  length object before/after, dangling/wrong/missing/lying
+  length, fake endstream+endobj + fake length object in stream
+  data), private-spelling classification incl. fec0::/10,
+  localhost.localdomain, broadcasthost, ip6-localhost, and
+  local-use NAT64, share-in mutual exclusion, OPDS ledger rows.
+  Follow-up blockers (automated fixtures in validate.py):
+  incremental stale length-before vs real length-after
+  (post-boundary candidate preferred), signed +123 length
+  direct and indirect, private classification for home.arpa,
+  .internal, ff00::/8 multicast, and 2001:2::/48 benchmarking.
+  PDF blocker rounds (automated timed/slug fixtures in
+  validate.py): ObjStm monotonic/2N/aggregate bounds,
+  memoized arbitrary tail gaps, linear ToUnicode/XMP;
+  round 2: endstream-overflow EOF watermark + indexOf and
+  gap-scan byte budgets (revisions-before candidates),
+  XMP liGt/CDATA memoization, inline-font resources cache,
+  Differences entry cap; round 3: shared indirect Resources
+  font-cache identity, comment-interior candidate jump-ahead,
+  overflow examination budget charged once, budget-cut
+  indirect-/Length stream degrades instead of throwing;
+  indirect name objects for /Differences glyph names
+  (unresolved refs still advance the code), /Type
+  /ObjStm//XRef (xref trailer + /Encrypt ride on it),
+  /Filter//DecodeParms reference chains with parms
+  alignment, outline action /S (indirect /GoToR skips);
+  later-ObjStm fixpoint (container /Type//Filter/
+  /DecodeParms//N//First compressed in or revised by a
+  later ObjStm, twelve-deep chain, cache-poisoning
+  predecessors), Differences indirect-integer resets,
+  DecodeParms + ObjStm /N//First indirect integers;
+  stale-success revision (expanded container re-expands
+  on /N 1->2 and /First wrong->right, contributions
+  removed/fall back when /Type//Filter//First revise
+  away, settle removal on unresolved dependency) and
+  junk-retry budget starvation (pairs + decoded-stream
+  budgets charged once per container/stream revision;
+  junk retries with no-wake controls); dependency-cycle
+  oscillation timed (mutual /Type revision re-applying
+  a 2000-object contribution set per cycle charges the
+  wake budget per number touched, degrades fast);
+  decode-plan quadratic timed (2000 null filter/parms
+  slots single attempt + parms-flip cycle; 32-entry
+  cap, memoized one-pass parms ints, plan work
+  charged) and distinct-stream aggregate evasion
+  timed (10x60MiB junk streams success/failure,
+  decode work charges aggregate once per revision
+  incl. failures, remaining aggregate bounds inflate,
+  book stays readable); non-Flate decoder floods timed
+  (RunLength distinct x10, ASCII85 'z' chain cap,
+  RunLength chain x5 summed stage work), dense
+  paragraph join timed (2MiB single-paragraph
+  content), downstream parse floods timed (10x60MiB
+  content pages + readable page, 60MiB XMP; 32MB
+  aggregate parse budget, dropped pages named);
+  adjacent floods timed (TJ kern x100k, ASCII85
+  group flood + distinct x3, ASCIIHex distinct x6,
+  predictor Columns=1 x3, 60MiB literal / 30MiB hex
+  string, (a)Tj/name/operator token floods,
+  metadata title flood — readable page preserved).
+  On Duo additionally: rename a shared PDF in Files, re-share →
+  same book, progress kept; waiting-augmentation Delete removes
+  it; augment link to a LAN address refuses with no fetch.

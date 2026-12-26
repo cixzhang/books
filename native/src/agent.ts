@@ -1,4 +1,5 @@
-// Agent lane, external form (build 15): the reader exports a book
+// Agent lane, external form (build 15; build 20 decoupled
+// augmentation packages): the reader exports a book
 // packet (meta + settings schema + capped passages + existing
 // views) through the share sheet; an external agent answers with a
 // declarative view JSON (augmentations/settings/entities/strokes —
@@ -25,6 +26,16 @@ import {
 import type {BookPackage, SettingDef, ViewPackage} from './types';
 
 export const PACKET_FORMAT = 'threadbound-book-packet';
+/** Decoupled augmentation package (build 20): an envelope around
+ * one or more declarative views naming the book they target, so
+ * an agent can build the augmentation separately — before or
+ * after the book is imported — and the reader attaches it later
+ * by paste, URL, file share-in, or deep link. Data only: a
+ * package using the existing declarative vocabulary needs no app
+ * update; code plugins are a separate sandbox decision (SPEC). */
+export const AUGMENTATION_FORMAT = 'threadbound-augmentation';
+export const MAX_PENDING_AUGMENTATIONS = 32;
+export const MAX_PENDING_AUGMENTATION_CHARS = 16_000_000;
 export const MAX_PACKET_PASSAGES = 2000;
 export const MAX_PACKET_FIELD_CHARS = 2000;
 export const MAX_PACKET_TOTAL_CHARS = 1_500_000;
@@ -66,11 +77,15 @@ export interface BookPacket {
   book: {
     slug: string; title: string; subtitle?: string;
     author?: string; kind: string; languagePair?: string[];
+    sourceKind?: string;
     chapters?: BookPackage['meta']['chapters'];
     settings: SettingDef[];
     plugins?: {id: string; capabilities: string[]}[];
   };
   passageCount: number;
+  /** Copy verbatim into an augmentation package's `target` so it
+   * can be attached later, decoupled from this export. */
+  augmentationTarget: AugmentationTarget;
   passagesTruncated: boolean;
   passages: {id: string; zh?: string; py?: string; en?: string;
     hasImage?: boolean; truncated?: boolean}[];
@@ -122,6 +137,7 @@ export function buildBookPacket(
       ...(book.meta.subtitle ? {subtitle: book.meta.subtitle} : {}),
       ...(book.meta.author ? {author: book.meta.author} : {}),
       kind: book.meta.kind,
+      ...(book.sourceKind ? {sourceKind: book.sourceKind} : {}),
       ...(book.meta.languagePair
         ? {languagePair: book.meta.languagePair} : {}),
       ...(book.meta.chapters ? {chapters: book.meta.chapters} : {}),
@@ -130,6 +146,7 @@ export function buildBookPacket(
         p => ({id: p.id, capabilities: p.capabilities}))} : {}),
     },
     passageCount: book.passages.length,
+    augmentationTarget: augmentationTargetFor(book),
     passagesTruncated: passages.length < book.passages.length,
     passages,
     existingViews: [
@@ -139,9 +156,11 @@ export function buildBookPacket(
         id: v.id, title: v.title, source: 'agent'})),
     ],
     viewContract: {
-      format: 'Threadbound declarative view JSON (data, never code)',
+      format: 'Threadbound declarative view JSON (data, never code), ' +
+        'bare or wrapped in a threadbound-augmentation envelope',
       fields: ['id', 'title', 'version?', 'augmentations?',
-        'settings?', 'entities?', 'strokes?'],
+        'settings?', 'entities?', 'strokes?',
+        'envelope: {format, version: 1, target, view | views[]}'],
       caps: {
         augmentations: MAX_AGENT_AUGMENTATIONS,
         entities: MAX_AGENT_ENTITIES,
@@ -185,6 +204,13 @@ export function buildBookPacket(
           'are never silently dropped',
         'annotate, never mutate: a view adds layers, it cannot ' +
           'change the book text',
+        'to attach later (decoupled from import), wrap views in ' +
+          '{format: "threadbound-augmentation", version: 1, ' +
+          'target: <augmentationTarget copied verbatim>, ' +
+          'views: [<view>, ...]} — the reader attaches by paste, ' +
+          'URL, shared .threadbound file, or books://augment ' +
+          'deep link, even if the book is imported afterwards; ' +
+          'a target slug for a different book rejects by name',
       ],
     },
   };
@@ -498,20 +524,9 @@ function validateAgentViewShape(raw: Record<string, unknown>) {
  * passage IDs. Unknown augmentation passage IDs, duplicate
  * setting IDs, malformed entries, unsupported fields, and cap
  * overruns reject by name — nothing installs half-valid. */
-export function parseAgentView(
-  text: string, passageIds: ReadonlySet<string>,
+function parseAgentViewRaw(
+  raw: Record<string, unknown>, passageIds: ReadonlySet<string>,
 ): {view: ViewPackage; version: number} {
-  if (typeof text !== 'string' || !text.trim())
-    throw new Error('Agent view: paste a view JSON first');
-  if (text.length > MAX_AGENT_VIEW_CHARS)
-    throw new Error(
-      `Agent view: too large (${text.length} characters, ` +
-      `cap ${MAX_AGENT_VIEW_CHARS})`);
-  let raw: unknown;
-  try { raw = JSON.parse(text); }
-  catch { throw new Error('Agent view: not valid JSON'); }
-  if (!isRec(raw))
-    throw new Error('Agent view: must be a JSON object');
   validateAgentViewShape(raw);
   const {view} = guardView(raw, 'Agent view');
   const unknown = [...new Set([
@@ -527,6 +542,51 @@ export function parseAgentView(
       ' — not in this edition');
   const version = typeof raw.version === 'number' ? raw.version : 1;
   return {view: {...view, source: 'agent'}, version};
+}
+export function parseAgentView(
+  text: string, passageIds: ReadonlySet<string>,
+): {view: ViewPackage; version: number} {
+  return parseAgentViewRaw(parseAgentJson(text), passageIds);
+}
+/** JSON nesting cap (validator NO-GO build 20): a package
+ * nested thousands deep overflowed the parser stack with an
+ * unnamed RangeError. Pre-scan bracket depth (strings skipped)
+ * and refuse by name; real packages nest ~6 deep. */
+export const MAX_AGENT_JSON_DEPTH = 100;
+function checkJsonDepth(text: string): void {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === '{' || c === '[') {
+      if (++depth > MAX_AGENT_JSON_DEPTH)
+        throw new Error(
+          'Agent view: JSON nested too deeply ' +
+          `(cap ${MAX_AGENT_JSON_DEPTH})`);
+    } else if (c === '}' || c === ']')
+      depth = Math.max(0, depth - 1);
+  }
+}
+function parseAgentJson(text: string): Record<string, unknown> {
+  if (typeof text !== 'string' || !text.trim())
+    throw new Error('Agent view: paste a view JSON first');
+  if (text.length > MAX_AGENT_VIEW_CHARS)
+    throw new Error(
+      `Agent view: too large (${text.length} characters, ` +
+      `cap ${MAX_AGENT_VIEW_CHARS})`);
+  checkJsonDepth(text);
+  let raw: unknown;
+  try { raw = JSON.parse(text); }
+  catch { throw new Error('Agent view: not valid JSON'); }
+  if (!isRec(raw))
+    throw new Error('Agent view: must be a JSON object');
+  return raw;
 }
 
 export interface AgentTotals {
@@ -790,4 +850,309 @@ export function enabledAgentViews(
         ...(augmentations.length ? {augmentations}
           : {augmentations: undefined})};
     });
+}
+
+/* ---------------- augmentation packages (build 20) ----------------
+ * Import and augmentation are decoupled: a book arrives by
+ * Files share-in / URL / catalog with no plugins at all, and an
+ * agent builds the augmentation separately, afterwards (or
+ * beforehand), as a declarative package stored per book locally.
+ * Attaching needs no app update — the package is data in the
+ * vocabulary the installed app already renders. A package that
+ * needs a NEW declarative field does need an app version; that
+ * boundary is honest in SPEC, and code plugins stay a sandbox
+ * decision, never an eval() lane. */
+
+export interface AugmentationTarget {
+  slug?: string;
+  title?: string;
+  passageCount?: number;
+  /** Hash of passage IDs + field lengths: detects an edition
+   * change between packet export and attach. Mismatch warns
+   * (passage-ID validation is still the strict gate); a slug
+   * mismatch rejects, because that is a different book. */
+  fingerprint?: string;
+  firstPassageId?: string;
+  lastPassageId?: string;
+}
+export function bookFingerprint(book: BookPackage): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  const feed = (s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+    }
+  };
+  for (const p of book.passages)
+    feed(`${p.id}:${p.zh?.length ?? 0}/${p.py?.length ?? 0}/` +
+      `${p.en?.length ?? 0}\n`);
+  return h1.toString(36) + h2.toString(36);
+}
+export function augmentationTargetFor(
+  book: BookPackage,
+): AugmentationTarget {
+  return {
+    slug: book.meta.slug,
+    title: book.meta.title,
+    passageCount: book.passages.length,
+    fingerprint: bookFingerprint(book),
+    ...(book.passages.length ? {
+      firstPassageId: book.passages[0].id,
+      lastPassageId: book.passages[book.passages.length - 1].id,
+    } : {}),
+  };
+}
+/** Share an installed view back out as a decoupled package
+ * (agent panel Share): whoever holds the same book edition can
+ * attach it later; the target names that edition. */
+export function serializeAugmentationPackage(
+  book: BookPackage, view: ViewPackage, version: number,
+): string {
+  const {source: _source, ...authored} = view;
+  return JSON.stringify({
+    format: AUGMENTATION_FORMAT, version: 1,
+    target: augmentationTargetFor(book),
+    views: [{...authored, version}],
+  }, null, 2);
+}
+
+function validateAugmentationTarget(
+  raw: unknown,
+): AugmentationTarget | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRec(raw)) fail('target must be an object');
+  checkKeys(raw, ['slug', 'title', 'passageCount', 'fingerprint',
+    'firstPassageId', 'lastPassageId'], 'target');
+  const target: AugmentationTarget = {};
+  if (raw.slug !== undefined)
+    target.slug = reqString(raw.slug, 'target.slug', 300);
+  if (raw.title !== undefined)
+    target.title = reqString(raw.title, 'target.title', 300);
+  if (raw.fingerprint !== undefined)
+    target.fingerprint = reqString(
+      raw.fingerprint, 'target.fingerprint', 100);
+  for (const f of ['firstPassageId', 'lastPassageId'] as const)
+    if (raw[f] !== undefined)
+      target[f] = reqString(raw[f], `target.${f}`, 500);
+  if (raw.passageCount !== undefined) {
+    if (typeof raw.passageCount !== 'number' ||
+        !Number.isInteger(raw.passageCount) ||
+        raw.passageCount < 0 || raw.passageCount > 10_000_000)
+      fail('target.passageCount must be a non-negative integer');
+    target.passageCount = raw.passageCount;
+  }
+  return target;
+}
+interface AugmentationEnvelope {
+  target?: AugmentationTarget;
+  rawViews: Record<string, unknown>[];
+}
+/** Envelope or bare view. A bare view has no target: it can only
+ * attach in the context of the book whose panel it was pasted
+ * into, never travel on its own. */
+function parseAugmentationEnvelope(
+  text: string,
+): AugmentationEnvelope {
+  const raw = parseAgentJson(text);
+  if (raw.format === undefined && raw.target === undefined &&
+      raw.view === undefined && raw.views === undefined)
+    return {rawViews: [raw]};
+  checkKeys(raw, ['format', 'version', 'target', 'view', 'views'],
+    'augmentation package');
+  if (raw.format !== AUGMENTATION_FORMAT)
+    fail(`unsupported format ${shortUntrusted(raw.format)} ` +
+      `(expected ${AUGMENTATION_FORMAT})`);
+  if (raw.version !== undefined && raw.version !== 1)
+    fail(`unsupported augmentation package version ` +
+      `${shortUntrusted(raw.version)} (this app reads version 1)`);
+  const hasView = raw.view !== undefined;
+  const hasViews = raw.views !== undefined;
+  if (hasView === hasViews)
+    fail('augmentation package needs exactly one of view / views');
+  const list = hasView ? [raw.view] : raw.views;
+  if (!Array.isArray(list) || !list.length)
+    fail('augmentation package views must be a non-empty list');
+  if (list.length > MAX_AGENT_VIEWS)
+    fail(`too many views in package (cap ${MAX_AGENT_VIEWS})`);
+  const rawViews = list.map((v, i) => {
+    if (!isRec(v)) fail(`views[${i}] must be an object`);
+    return v;
+  });
+  const ids = new Set<string>();
+  for (const v of rawViews) {
+    validateAgentViewShape(v);
+    if (ids.has(v.id as string))
+      fail(`duplicate view id ${shortUntrusted(v.id)} in package`);
+    ids.add(v.id as string);
+  }
+  return {target: validateAugmentationTarget(raw.target), rawViews};
+}
+export interface ParsedAugmentationPackage {
+  views: {view: ViewPackage; version: number}[];
+  target?: AugmentationTarget;
+  /** Edition drift the reader should see, not a rejection:
+   * passage IDs still validated strictly against this book. */
+  warnings: string[];
+}
+/** Validate a package against the book it will attach to. Slug
+ * mismatch and unknown passage IDs reject by name; fingerprint /
+ * passage-count / title drift warns (the book may have updated
+ * since the packet was exported, with IDs intact). */
+export function parseAugmentationPackage(
+  text: string, book: BookPackage,
+): ParsedAugmentationPackage {
+  const {target, rawViews} = parseAugmentationEnvelope(text);
+  if (target?.slug && target.slug !== book.meta.slug)
+    throw new Error(
+      `Augmentation package targets ${shortUntrusted(target.slug)}` +
+      `${target.title ? ` (${shortUntrusted(target.title)})` : ''}` +
+      `, not this book (${book.meta.slug}) — open that book, or ` +
+      'import it first and the package can attach then');
+  const passageIds = new Set(book.passages.map(p => p.id));
+  const views = rawViews.map(v => parseAgentViewRaw(v, passageIds));
+  const warnings: string[] = [];
+  if (target?.fingerprint &&
+      target.fingerprint !== bookFingerprint(book))
+    warnings.push(
+      'built against a different edition of this book ' +
+      '(passage fingerprint differs); every referenced passage ' +
+      'still exists here');
+  if (target?.passageCount !== undefined &&
+      target.passageCount !== book.passages.length)
+    warnings.push(
+      `built against ${target.passageCount} passages; ` +
+      `this copy has ${book.passages.length}`);
+  if (target?.title && target.title !== book.meta.title)
+    warnings.push(
+      `package names the book ${shortUntrusted(target.title)}`);
+  return {views, target, warnings};
+}
+/** Target + view titles without a book in hand (shared file /
+ * deep link arriving before import): shape-validated, passage
+ * IDs checked when the book is present to attach to. A package
+ * with no target slug cannot wait for its book. */
+export function augmentationPackageSummary(text: string): {
+  target: AugmentationTarget & {slug: string};
+  titles: string[];
+} {
+  const {target, rawViews} = parseAugmentationEnvelope(text);
+  if (!target?.slug)
+    throw new Error(
+      'Augmentation package has no target.slug — it can only ' +
+      'attach from the Agent panel of its book (export a book ' +
+      'packet and copy augmentationTarget into the package)');
+  return {target: {...target, slug: target.slug},
+    titles: rawViews.map(v => String(v.title))};
+}
+/** Install every view in a package or none: the store is
+ * immutable, so a cap failure on view N leaves the installed
+ * set untouched instead of half-attached. */
+export function installAgentViews(
+  store: AgentStore,
+  entries: {view: ViewPackage; version: number}[],
+  now: number, base?: AgentTotals,
+): AgentStore {
+  let next = store;
+  for (const entry of entries)
+    next = installAgentView(next, entry.view, entry.version,
+      now, base);
+  return next;
+}
+
+/* Pending augmentations: a package that arrives before its book
+ * (shared file, deep link) is stored locally and attaches when
+ * the book is imported/opened — the reverse decoupling. Raw
+ * package text is kept (capped) and re-validated against the
+ * book at attach time; nothing installs from storage unchecked. */
+export interface PendingAugmentation {
+  id: string;
+  targetSlug: string;
+  targetTitle?: string;
+  titles: string[];
+  text: string;
+  source: string;
+  queuedAt: number;
+}
+export function makePendingAugmentation(
+  text: string, source: string, now: number,
+): PendingAugmentation {
+  const {target, titles} = augmentationPackageSummary(text);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return {
+    id: `${target.slug}-${h.toString(36)}-${text.length}`,
+    targetSlug: target.slug,
+    ...(target.title ? {targetTitle: target.title} : {}),
+    titles: titles.slice(0, MAX_AGENT_VIEWS),
+    text, source: source.slice(0, 300), queuedAt: now,
+  };
+}
+export function addPendingAugmentation(
+  list: PendingAugmentation[], entry: PendingAugmentation,
+): PendingAugmentation[] {
+  const rest = list.filter(p => p.id !== entry.id);
+  if (rest.length >= MAX_PENDING_AUGMENTATIONS)
+    throw new Error(
+      `Pending augmentations: limit reached ` +
+      `(${MAX_PENDING_AUGMENTATIONS} waiting for their books)`);
+  const chars = rest.reduce((n, p) => n + p.text.length, 0) +
+    entry.text.length;
+  if (chars > MAX_PENDING_AUGMENTATION_CHARS)
+    throw new Error(
+      'Pending augmentations: stored packages too large ' +
+      `(cap ${MAX_PENDING_AUGMENTATION_CHARS} characters)`);
+  return [...rest, entry];
+}
+export function guardPendingAugmentations(
+  v: unknown,
+): PendingAugmentation[] {
+  if (!Array.isArray(v)) return [];
+  const out: PendingAugmentation[] = [];
+  let chars = 0;
+  for (const entry of v.slice(0, MAX_PENDING_AUGMENTATIONS)) {
+    if (!isRec(entry)) continue;
+    try {
+      // Re-derive from the stored text: a hand-edited store
+      // cannot smuggle a different target than the package names.
+      if (typeof entry.text !== 'string' ||
+          entry.text.length > MAX_AGENT_VIEW_CHARS) continue;
+      const made = makePendingAugmentation(entry.text,
+        typeof entry.source === 'string' ? entry.source : 'stored',
+        typeof entry.queuedAt === 'number' &&
+          Number.isFinite(entry.queuedAt) ? entry.queuedAt : 0);
+      if (out.some(p => p.id === made.id)) continue;
+      chars += made.text.length;
+      if (chars > MAX_PENDING_AUGMENTATION_CHARS) break;
+      out.push(made);
+    } catch { /* malformed stored package drops, rest keep */ }
+  }
+  return out;
+}
+
+/** Book-provided totals an agent install must fit alongside
+ * (aggregate caps span book + agent views). Shared by the
+ * reader panel and the shell's share-in attach lane. */
+export function agentBookTotals(book: BookPackage): AgentTotals {
+  const totals: AgentTotals = {
+    entities: 0, augmentations: 0,
+    settings: book.meta.settings?.length ?? 0,
+    settingOptions: (book.meta.settings ?? []).reduce(
+      (n, x) => n + (x.options?.length ?? 0), 0),
+    entityNameChars: 0, textChars: 0};
+  for (const v of book.views ?? []) {
+    const t = agentViewTotals(v);
+    totals.entities += t.entities;
+    totals.augmentations += t.augmentations;
+    totals.settings += t.settings;
+    totals.settingOptions += t.settingOptions;
+    totals.entityNameChars += t.entityNameChars;
+    totals.textChars += t.textChars;
+  }
+  return totals;
 }

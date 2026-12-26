@@ -146,3 +146,19 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     not per passage. validate.py measures boundary quality, drift,
     fill, and overflow together — tune them together, never one
     gate at the expense of another.
+
+26. **Import and augmentation are decoupled (build 20).** A shared
+    EPUB/PDF imports with no plugins; an agent augmentation is a
+    declarative `threadbound-augmentation` package (target + views)
+    stored per book locally and attached later by paste/URL/file/
+    deep link — no app update for data in the existing vocabulary,
+    ever an eval() lane for code (SPEC sandbox decision). A package
+    arriving before its book waits pending and re-validates at
+    attach. PDF extraction fails loudly by name (encrypted,
+    scanned/image-only, mostly-undecodable) instead of storing
+    mojibake an augmentation would anchor to. Slug is
+    content-addressed (renaming never orphans progress);
+    deep-link augmentation fetches nothing before host consent
+    and never fetches private/loopback targets; drift shows
+    before consent; pending packages stay listed/deletable and
+    notices visible in library + reader (build-20 NO-GO).

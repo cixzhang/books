@@ -99,10 +99,12 @@ export interface ViewPackage {
 export interface BookPackage {
   meta: BookMeta; passages: Passage[]; spans: Span[]; views?: ViewPackage[];
   source: string; // install URL (update checks go here)
-  /** 'epub' = imported from a single .epub (URL/QR/OPDS/file): no
-   * meta.json to poll, so update checks skip it instead of
-   * re-downloading the whole book. Absent = folder package. */
-  sourceKind?: 'package' | 'epub';
+  /** 'epub'/'pdf' = imported from a single file (URL/QR/OPDS/
+   * Files share-in): no meta.json to poll, so update checks skip
+   * it instead of re-downloading the whole book. Absent = folder
+   * package. Augmentations attach per slug either way (build 20:
+   * import and augmentation are decoupled). */
+  sourceKind?: 'package' | 'epub' | 'pdf';
   coverUrl?: string;
   /** Transient: final URL the package meta/EPUB landed on
    * after redirects (download layer). Deep-link consent names

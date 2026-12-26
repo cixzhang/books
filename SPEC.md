@@ -630,3 +630,103 @@ its text.
 - Settings: layout automatic (no setting), demo preview labeled and
   in the book's languages, font selector, theme Auto + book
   preference marked (•), no explanation text.
+
+
+## Share-in import + decoupled augmentation (2026-12-26, build 20)
+
+Cindy's requirement: share any PDF/EPUB from Files or online into
+the app; plugins/modules for shared books come from the user's
+agent, are stored locally, and need no new app version; the
+augmentation is made separately afterwards, decoupled from
+import, and attaches later.
+
+**Import lanes.** (1) Files / Open In: iOS document types declare
+EPUB (`org.idpf.epub-container`), PDF (`com.adobe.pdf`), and the
+exported augmentation type (`com.cixzhang.threadbound.augmentation`,
+`.threadbound`/`.tbview`) at Alternate handler rank — Threadbound
+appears in other apps' share sheets without stealing defaults.
+`LSSupportsOpeningDocumentsInPlace` is false, so iOS copies the
+file into the container and delivers a `file://` URL; the shell
+sniffs bytes (extension is a hint), installs, and opens. Re-sharing
+the same file re-imports to the same content-addressed slug, so
+progress and augmentations survive. (2) Online: `.epub`/`.pdf`/
+extensionless URLs and QR targets sniff the same way; OPDS PDF
+acquisition entries install (EPUB preferred when both are offered
+— it carries structure PDF extraction cannot). (3) The in-app
+document picker accepts EPUB+PDF. A true iOS Share Extension —
+arbitrary URL/text shares landing in the app — is a separate
+native-target + App Group decision, deliberately not smuggled in
+as config: URL shares ride `books://install?url=` /
+`books://augment?url=` deep links with the same consent sheet and
+redirect final-URL policy as install links.
+
+**PDF is a text-extraction import, honestly.** Pure-TS extractor
+(object scan incl. xref streams and object streams, stream
+filters + predictors, WinAnsi/Differences, ToUnicode CMaps,
+outline chapters) into the same passage model, `pdf-pNNNNNN`
+stable ids. Encrypted PDFs reject by name (no password lane, no
+DRM stripping — same stance as EPUB). Scanned/image-only PDFs
+reject by name: OCR is not bundled, and an augmentation cannot
+anchor to passages that do not exist, so failing loudly at import
+beats storing an empty book. CID text with no ToUnicode map is
+dropped and counted; a mostly-undecodable book rejects rather
+than storing mojibake. Layout, images, and tables are not
+preserved; the book's note says so.
+
+**Augmentation packages.** The unit an agent ships separately:
+`{format: "threadbound-augmentation", version: 1, target, view |
+views[]}` wrapping the existing declarative view vocabulary
+(augmentations/settings/entities/strokes). The book packet carries
+`augmentationTarget` (slug, title, passage count, passage
+fingerprint, first/last passage id) for the agent to copy verbatim.
+Attach lanes: Agent-panel paste (bare view JSON still works),
+Agent-panel URL fetch and file pick (preview titles + edition
+warnings, then confirm), a shared `.threadbound` file, and
+`books://augment?url=`. Validation is the existing strict gate
+plus target checks: a slug for a different book rejects by name,
+unknown passage IDs reject, fingerprint/count/title drift warns
+(the edition updated since the packet; IDs are the anchor
+currency and still checked). Multi-view packages install
+atomically under the aggregate caps. Installed views live in the
+per-book local store with log/rollback/kill switch, and share back
+out as packages. Reverse order works too: a package arriving
+before its book is stored pending locally (capped, target
+re-derived from the package text on load, re-validated at attach)
+and attaches when the book is imported/opened. Neither direction
+needs an app update, a server, or the book's publisher.
+
+**Consent and honesty rules (validator NO-GO round).** The PDF
+slug is content-addressed on extracted passage text only —
+renaming the file or retitling metadata never mints a second
+book. Extraction never guesses an encoding: unresolved fonts,
+symbol encodings without a map, control/private-use glyphs, and
+unknown Differences names count as undecodable (noted on the
+book; mostly-undecodable rejects), dropped pages are counted
+and named in the book note, and every recursive walk (page
+tree, content, outline, name tree, dictionaries, package JSON)
+caps depth with a named error. A `books://augment` link
+downloads nothing before a host-naming fetch-consent sheet, and
+private/loopback/link-local targets refuse by name before any
+traffic (no loopback exemption — that is install's CI seed
+only); attaching is a second review where edition drift is
+shown before consent, prompts never stack or replace each
+other, and a library change under the sheet re-prompts.
+Pending augmentations are listed in the Library with Delete,
+and install/augmentation notices are visible over the library
+and inside the reader, not only in panels/sheets.
+
+**Code plugins: the sandbox decision.** Data plugins need no app
+version *because* they are data in a vocabulary the installed app
+already renders. That boundary is explicit: a package using a new
+declarative field needs an app version that knows the field, and
+arbitrary code (JS views, HTML viewers) is never an `eval()` lane
+in the reader process. Code plugins require, before any of it
+ships: an isolated runtime (separate JS context or WebView with
+no host-object leakage), a capability manifest the reader grants
+per book (passages read, store, events, UI registrars — the ctx
+contract above), resource watchdogs with auto-disable, and the
+same install log/rollback/kill switch data views already have.
+Until that decision is taken and built, the declarative vocabulary
+grows by app releases and agent packages compose what's there —
+which already covers layers, entities/characters, settings,
+practice data, and (via viewer.json) declarative custom viewers.

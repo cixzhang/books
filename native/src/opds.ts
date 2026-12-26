@@ -3,7 +3,9 @@
 // A catalog the user adds may be a Threadbound library.json or an
 // OPDS feed; store.ts sniffs which. OPDS entries are either
 // navigation (another feed to browse) or acquisition (an EPUB to
-// import through epub.ts). Pure — validate.py unit-checks fixtures.
+// import through epub.ts, or — build 20 — a PDF through pdf.ts;
+// EPUB wins when an entry offers both, it carries structure a
+// PDF extraction cannot). Pure — validate.py unit-checks fixtures.
 //
 // Untrusted-feed bounds (NO-GO round 2): raw <entry>/<link>
 // occurrences are counted and capped before any per-entry work, and
@@ -41,6 +43,8 @@ export interface OpdsEntry {
   coverUrl?: string;
   /** EPUB acquisition link (install = import this EPUB). */
   epubUrl?: string;
+  /** PDF acquisition link (build 20; used only when no EPUB). */
+  pdfUrl?: string;
   /** Sub-feed to browse. */
   navigationUrl?: string;
 }
@@ -218,16 +222,25 @@ function attrOf(attrs: string, name: string): string {
 
 const ACQUISITION = /^http:\/\/opds-spec\.org\/acquisition/;
 const IMAGE = /^http:\/\/opds-spec\.org\/image/;
-const NON_EPUB_HREF = /\.(pdf|mobi|azw3?|cbz|cbr|mp3|m4[ab]|txt|html?)([?#]|$)/i;
+const NON_EPUB_HREF = /\.(mobi|azw3?|cbz|cbr|mp3|m4[ab]|txt|html?)([?#]|$)/i;
 function isEpubLink(rel: string, type: string, href: string): boolean {
   const t = type.toLowerCase();
   if (t) return /epub/.test(t) && !/image|subsection/.test(rel);
   // Typeless: acquisition rel (or a bare .epub href) acquires,
-  // unless the href itself names a non-EPUB format.
-  if (NON_EPUB_HREF.test(href) || /image|subsection/.test(rel))
+  // unless the href itself names a non-EPUB format (.pdf is
+  // isPdfLink's, build 20).
+  if (NON_EPUB_HREF.test(href) || /\.pdf([?#]|$)/i.test(href) ||
+      /image|subsection/.test(rel))
     return false;
   return ACQUISITION.test(rel) || /acquisition/.test(rel) ||
     /\.epub([?#]|$)/i.test(href);
+}
+function isPdfLink(rel: string, type: string, href: string): boolean {
+  const t = type.toLowerCase();
+  if (/image|subsection/.test(rel)) return false;
+  if (t) return /pdf/.test(t);
+  return /\.pdf([?#]|$)/i.test(href) &&
+    (ACQUISITION.test(rel) || /acquisition/.test(rel) || !rel);
 }
 function isNavigationLink(rel: string, type: string): boolean {
   const t = type.toLowerCase();
@@ -238,8 +251,9 @@ function isNavigationLink(rel: string, type: string): boolean {
 
 /** OPDS 1.x Atom. Entry links decide the kind: an
  * application/epub+zip acquisition link installs; an Atom
- * subsection/self-typed link navigates. Entries with neither
- * (e.g. PDF-only) are dropped, never offered as broken installs.
+ * subsection/self-typed link navigates. PDF acquisition entries
+ * install through pdf.ts (build 20). Entries with none of these
+ * are dropped, never offered as broken installs.
  * Raw entry occurrences past the per-page cap — kept or dropped —
  * fail by name before parsing, as do unclosed entries. */
 export function parseOpdsAtom(xml: string, baseUrl: string): OpdsFeed {
@@ -284,6 +298,7 @@ export function parseOpdsAtom(xml: string, baseUrl: string): OpdsFeed {
     if (!entryTitle) continue;
     const authorBlock = firstTagContent(e, 'author') ?? '';
     let epubUrl: string | undefined;
+    let pdfUrl: string | undefined;
     let navigationUrl: string | undefined;
     let coverUrl: string | undefined;
     for (const tag of openTags(e, 'link', {
@@ -298,19 +313,22 @@ export function parseOpdsAtom(xml: string, baseUrl: string): OpdsFeed {
       if (!href) continue;
       if (isEpubLink(rel, type, href))
         epubUrl = epubUrl ?? resolve(baseUrl, href);
+      else if (isPdfLink(rel, type, href))
+        pdfUrl = pdfUrl ?? resolve(baseUrl, href);
       else if (IMAGE.test(rel) || /image/.test(rel))
         coverUrl = coverUrl ?? resolve(baseUrl, href);
       else if (isNavigationLink(rel, type))
         navigationUrl = navigationUrl ?? resolve(baseUrl, href);
     }
-    if (!epubUrl && !navigationUrl) continue;
+    if (!epubUrl && !pdfUrl && !navigationUrl) continue;
     entries.push({
-      id: textOf(e, 'id').slice(0, 500) || epubUrl || navigationUrl || entryTitle,
+      id: textOf(e, 'id').slice(0, 500) || epubUrl || pdfUrl || navigationUrl || entryTitle,
       title: entryTitle,
       author: textOf(authorBlock, 'name').slice(0, 200) || undefined,
       summary: (textOf(e, 'summary') || textOf(e, 'content')).slice(0, 280) || undefined,
       coverUrl, epubUrl,
-      navigationUrl: epubUrl ? undefined : navigationUrl,
+      pdfUrl: epubUrl ? undefined : pdfUrl,
+      navigationUrl: epubUrl || pdfUrl ? undefined : navigationUrl,
     });
   }
   return {title, entries, nextUrl, searchTemplate};
@@ -376,25 +394,28 @@ function opds2Entry(
   const images = linksOf(pub.images, baseUrl);
   const epub = links.find(l =>
     isEpubLink(l.rel ?? '', l.type ?? '', l.href ?? ''));
+  const pdf = epub ? undefined : links.find(l =>
+    isPdfLink(l.rel ?? '', l.type ?? '', l.href ?? ''));
   // A navigation[] entry's link navigates even when typeless and
   // rel-less (its placement in navigation[] is the declaration);
   // publication links need a navigation rel/type as before.
   const nav = links.find(l =>
     isNavigationLink(l.rel ?? '', l.type ?? '')) ??
     (navigationEntry
-      ? links.find(l => l !== epub && !isEpubLink(
+      ? links.find(l => l !== epub && l !== pdf && !isEpubLink(
           l.rel ?? '', l.type ?? '', l.href ?? ''))
       : undefined);
-  if (!epub?.href && !nav?.href) return null;
+  if (!epub?.href && !pdf?.href && !nav?.href) return null;
   return {
-    id: (stringOf(meta.identifier) || epub?.href || nav?.href || title)
+    id: (stringOf(meta.identifier) || epub?.href || pdf?.href || nav?.href || title)
       .slice(0, 500),
     title,
     author: authorOf(meta.author).slice(0, 200) || undefined,
     summary: stringOf(meta.description).slice(0, 280) || undefined,
     coverUrl: images[0]?.href,
     epubUrl: epub?.href,
-    navigationUrl: !epub?.href ? nav?.href : undefined,
+    pdfUrl: pdf?.href,
+    navigationUrl: !epub?.href && !pdf?.href ? nav?.href : undefined,
   };
 }
 

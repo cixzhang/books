@@ -8,12 +8,71 @@
   "scheme": "books",
   "ios": {
    "bundleIdentifier": "com.cixzhang.books",
-   "buildNumber": "19",
+   "buildNumber": "20",
    "supportsTablet": true,
    "infoPlist": {
     "ITSAppUsesNonExemptEncryption": false,
     "CFBundleDisplayName": "Threadbound Books",
-    "CFBundleName": "Threadbound Books"
+    "CFBundleName": "Threadbound Books",
+    "LSSupportsOpeningDocumentsInPlace": false,
+    "CFBundleDocumentTypes": [
+     {
+      "CFBundleTypeName": "EPUB book",
+      "CFBundleTypeRole": "Viewer",
+      "LSHandlerRank": "Alternate",
+      "LSItemContentTypes": [
+       "org.idpf.epub-container"
+      ]
+     },
+     {
+      "CFBundleTypeName": "PDF book",
+      "CFBundleTypeRole": "Viewer",
+      "LSHandlerRank": "Alternate",
+      "LSItemContentTypes": [
+       "com.adobe.pdf"
+      ]
+     },
+     {
+      "CFBundleTypeName": "Threadbound augmentation package",
+      "CFBundleTypeRole": "Viewer",
+      "LSHandlerRank": "Alternate",
+      "LSItemContentTypes": [
+       "com.cixzhang.threadbound.augmentation"
+      ]
+     }
+    ],
+    "UTImportedTypeDeclarations": [
+     {
+      "UTTypeIdentifier": "org.idpf.epub-container",
+      "UTTypeDescription": "EPUB book",
+      "UTTypeConformsTo": [
+       "public.data",
+       "public.archive"
+      ],
+      "UTTypeTagSpecification": {
+       "public.filename-extension": [
+        "epub"
+       ],
+       "public.mime-type": "application/epub+zip"
+      }
+     }
+    ],
+    "UTExportedTypeDeclarations": [
+     {
+      "UTTypeIdentifier": "com.cixzhang.threadbound.augmentation",
+      "UTTypeDescription": "Threadbound augmentation package",
+      "UTTypeConformsTo": [
+       "public.json"
+      ],
+      "UTTypeTagSpecification": {
+       "public.filename-extension": [
+        "threadbound",
+        "tbview"
+       ],
+       "public.mime-type": "application/json"
+      }
+     }
+    ]
    },
    "icon": {
     "light": "./assets/icon.png",
@@ -21,7 +80,24 @@
    }
   },
   "android": {
-   "package": "com.cixzhang.books"
+   "package": "com.cixzhang.books",
+   "intentFilters": [
+    {
+     "action": "VIEW",
+     "category": [
+      "DEFAULT",
+      "BROWSABLE"
+     ],
+     "data": [
+      {
+       "mimeType": "application/epub+zip"
+      },
+      {
+       "mimeType": "application/pdf"
+      }
+     ]
+    }
+   ]
   },
   "plugins": [
    "@astryxdesign/react-native-expo",

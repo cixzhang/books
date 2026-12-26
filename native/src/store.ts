@@ -15,6 +15,12 @@ import {
 } from './reader-tools';
 import {packageContentHash} from './package-hash';
 import {MAX_EPUB_BYTES, isEpubBytes, parseEpub} from './epub';
+import {MAX_PDF_BYTES, isPdfBytes, parsePdf} from './pdf';
+import {
+  MAX_AGENT_VIEW_CHARS, addPendingAugmentation,
+  guardPendingAugmentations, makePendingAugmentation,
+  type PendingAugmentation,
+} from './agent';
 import {
   MAX_CATALOG_BYTES, MAX_CATALOG_ENTRIES, MAX_META_BYTES,
   MAX_PACKAGE_VIEWS, MAX_PASSAGES_BYTES, MAX_VIEW_BYTES,
@@ -59,6 +65,7 @@ export const key = {
   libraryPrefs: 'books.libraryPrefs.v1',
   dailyReading: 'books.dailyReading.v1',
   agentViews: (slug: string) => `books.agentViews.${slug}`,
+  pendingAugmentations: 'books.pendingAugmentations.v1',
   updateAttempts: 'books.updateAttempts.v1',
   syncSyncedAt: 'books.syncSyncedAt.v1',
   syncSlugIndex: 'books.syncSlugIndex.v1',
@@ -133,7 +140,8 @@ export async function loadInstalled(): Promise<BookPackage[]> {
           ...(typeof pkg.installGeneration === 'string' &&
               pkg.installGeneration.length <= 128
             ? {installGeneration: pkg.installGeneration} : {}),
-          ...(pkg.sourceKind === 'epub' || pkg.sourceKind === 'package'
+          ...(pkg.sourceKind === 'epub' || pkg.sourceKind === 'pdf' ||
+              pkg.sourceKind === 'package'
             ? {sourceKind: pkg.sourceKind} : {}),
           ...(typeof pkg.coverUrl === 'string' &&
               (httpUrlOf(pkg.coverUrl) ||
@@ -208,6 +216,66 @@ export function importEpubBytes(bytes: Uint8Array, name: string): BookPackage {
   if (!isEpubBytes(bytes)) throw new Error('That file is not an EPUB');
   return parseEpub(bytes, name);
 }
+/** Fetch + parse a single .pdf (build 20; URL, QR target, OPDS
+ * acquisition). Bytes are sniffed (%PDF-), so an extensionless
+ * acquisition URL works the same as a .pdf one. */
+export async function fetchPdf(
+  url: string, opts?: FetchPackageOpts,
+): Promise<BookPackage> {
+  const clean = httpUrlOf(url);
+  if (!clean) throw new Error('Book URL must be an http(s) URL');
+  const {ok, status, bytes, finalUrl} = await fetchCapped(
+    clean, MAX_PDF_BYTES, 'PDF',
+    {finalUrlCheck: opts?.finalUrlCheck});
+  if (!ok) throw httpDownloadError('PDF', status, finalUrl);
+  if (!isPdfBytes(bytes)) throw new Error('That URL is not a PDF file');
+  return {...parsePdf(bytes, clean, fileNameOf(clean)), finalUrl};
+}
+export function importPdfBytes(bytes: Uint8Array, name: string): BookPackage {
+  if (!isPdfBytes(bytes)) throw new Error('That file is not a PDF');
+  return parsePdf(bytes, name, name);
+}
+function fileNameOf(url: string): string {
+  try {
+    return decodeURIComponent(
+      new URL(url).pathname.split('/').filter(Boolean).pop() ?? '');
+  } catch { return ''; }
+}
+/** Import a shared/picked book file by sniffing its bytes —
+ * extension is a hint, never the verdict (Files share-in,
+ * build 20). Augmentation packages are not books; the shell
+ * routes those by hint/JSON shape before calling this. */
+export function importBookBytes(
+  bytes: Uint8Array, name: string,
+): BookPackage {
+  if (isEpubBytes(bytes)) return parseEpub(bytes, name);
+  if (isPdfBytes(bytes)) return parsePdf(bytes, name, name);
+  throw new Error(
+    'That file is neither an EPUB nor a PDF — Threadbound ' +
+    'imports EPUB and text-PDF books');
+}
+/** Fetch a decoupled augmentation package by URL (build 20):
+ * paste's remote sibling. Capped like a pasted view; the caller
+ * validates it against its target book and gets consent before
+ * anything attaches (deep-link lane passes its redirect policy). */
+export async function fetchAugmentationText(
+  url: string, opts?: FetchPackageOpts,
+): Promise<{text: string; finalUrl?: string}> {
+  const clean = httpUrlOf(url);
+  if (!clean)
+    throw new Error('Augmentation URL must be an http(s) URL');
+  const res = await fetchCappedText(clean,
+    MAX_AGENT_VIEW_CHARS * 2, 'Augmentation package',
+    {finalUrlCheck: opts?.finalUrlCheck});
+  if (!res.ok)
+    throw httpDownloadError('Augmentation package', res.status,
+      res.finalUrl);
+  if (res.text.length > MAX_AGENT_VIEW_CHARS)
+    throw new Error(
+      `Augmentation package: too large (${res.text.length} ` +
+      `characters, cap ${MAX_AGENT_VIEW_CHARS})`);
+  return {text: res.text, finalUrl: res.finalUrl};
+}
 
 /** Install/update a book from a URL. Three shapes:
  * - a direct .epub URL (or extensionless EPUB, sniffed) — imported
@@ -219,7 +287,7 @@ export function importEpubBytes(bytes: Uint8Array, name: string): BookPackage {
  * Progress/practice/notes are keyed by slug+passageId, so updating a
  * package in place preserves them (passage IDs are stable). */
 export async function fetchPackage(
-  url: string, hint?: 'epub' | 'package',
+  url: string, hint?: 'epub' | 'pdf' | 'package',
   opts?: FetchPackageOpts,
 ): Promise<BookPackage> {
   const clean = httpUrlOf(url);
@@ -227,11 +295,14 @@ export async function fetchPackage(
   const finalUrlCheck = opts?.finalUrlCheck;
   if (hint === 'epub' || /\.epub($|[?#])/i.test(clean))
     return fetchEpub(clean, opts);
+  if (hint === 'pdf' || /\.pdf($|[?#])/i.test(clean))
+    return fetchPdf(clean, opts);
   // Extensionless non-folder URL: could be an OPDS acquisition or a
   // bare file. Sniff it instead of guessing meta.json beside it.
   if (hint !== 'package' && !clean.endsWith('/') &&
       !/\.json($|[?#])/i.test(clean)) {
-    const res = await fetchCapped(clean, MAX_EPUB_BYTES, 'Book URL',
+    const res = await fetchCapped(clean,
+      Math.max(MAX_EPUB_BYTES, MAX_PDF_BYTES), 'Book URL',
       {finalUrlCheck})
       .catch((e: Error) => {
         // Cap/timeout/aborted/redirect verdicts are named, not
@@ -247,7 +318,11 @@ export async function fetchPackage(
       if (isEpubBytes(res.bytes))
         return {...parseEpub(res.bytes, clean),
           finalUrl: res.finalUrl};
-      throw new Error('That URL is neither a book package nor an EPUB');
+      if (isPdfBytes(res.bytes))
+        return {...parsePdf(res.bytes, clean, fileNameOf(clean)),
+          finalUrl: res.finalUrl};
+      throw new Error(
+        'That URL is neither a book package, an EPUB, nor a PDF');
     }
     if (res) throw httpDownloadError('Book URL', res.status,
       res.finalUrl);
@@ -559,7 +634,8 @@ const checksInFlight = new Map<string,
 export function checkUpdate(
   pkg: BookPackage,
 ): Promise<PackageUpdate | null> {
-  if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub')
+  if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub' ||
+      pkg.sourceKind === 'pdf')
     return Promise.resolve(null);
   const flightKey = `${pkg.meta.slug}|${pkg.source}|` +
     `${pkg.installGeneration ?? ''}`;
@@ -597,7 +673,8 @@ export function checkUpdate(
 export async function forceUpdatePackage(
   pkg: BookPackage,
 ): Promise<PackageUpdate> {
-  if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub')
+  if (!pkg.source.startsWith('http') || pkg.sourceKind === 'epub' ||
+      pkg.sourceKind === 'pdf')
     throw new Error('This book has no package source to update from');
   const fresh = await fetchPackage(pkg.source, 'package');
   const refusal = manualUpdateRefusal(pkg, fresh);
@@ -611,9 +688,9 @@ export async function forceUpdatePackage(
 export interface CatalogEntry {
   slug: string; title: string; subtitle?: string; url: string;
   sourceUrl?: string;
-  /** 'package' folder install, 'epub' direct EPUB import, 'opds'
-   * sub-feed to browse (build 12). */
-  kind?: 'package' | 'epub' | 'opds';
+  /** 'package' folder install, 'epub'/'pdf' direct file import,
+   * 'opds' sub-feed to browse (build 12; pdf build 20). */
+  kind?: 'package' | 'epub' | 'pdf' | 'opds';
   coverUrl?: string;
 }
 export interface CatalogResult {
@@ -657,9 +734,10 @@ export async function fetchCatalog(
     return {opds, entries: opds.entries.map(e => ({
       slug: e.id, title: e.title,
       subtitle: e.author ?? e.summary,
-      url: e.epubUrl ?? e.navigationUrl ?? '',
+      url: e.epubUrl ?? e.pdfUrl ?? e.navigationUrl ?? '',
       sourceUrl: catalogUrl,
-      kind: e.epubUrl ? 'epub' as const : 'opds' as const,
+      kind: e.epubUrl ? 'epub' as const
+        : e.pdfUrl ? 'pdf' as const : 'opds' as const,
       coverUrl: e.coverUrl,
     }))};
   }
@@ -1043,5 +1121,34 @@ export function importSyncBundle(
         `Sync import failed and was rolled back: ${msg}`);
     }
     return {summary, catalogs: bundle.catalogs};
+  });
+}
+
+/* Pending augmentations (build 20): packages that arrived
+ * before their book. Stored raw (guarded on load, re-validated
+ * at attach); serialized through one queue so a share-in and a
+ * deep link cannot clobber each other. */
+const pendingQueue = createSerialQueue();
+export function loadPendingAugmentations():
+    Promise<PendingAugmentation[]> {
+  return getJSON<unknown>(key.pendingAugmentations, [])
+    .then(guardPendingAugmentations);
+}
+export function queuePendingAugmentation(
+  text: string, source: string,
+): Promise<PendingAugmentation> {
+  const entry = makePendingAugmentation(text, source, Date.now());
+  return pendingQueue.enqueue(async () => {
+    const list = await loadPendingAugmentations();
+    await setJSON(key.pendingAugmentations,
+      addPendingAugmentation(list, entry));
+    return entry;
+  });
+}
+export function removePendingAugmentation(id: string): Promise<void> {
+  return pendingQueue.enqueue(async () => {
+    const list = await loadPendingAugmentations();
+    await setJSON(key.pendingAugmentations,
+      list.filter(p => p.id !== id));
   });
 }

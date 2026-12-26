@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Guardrail checks (AGENTS.md). Exit 1 on any failure."""
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile
 ROOT = os.path.join(os.path.dirname(__file__), '..', '..')
 NATIVE = os.path.join(ROOT, 'native')
 fails = []
@@ -137,7 +137,9 @@ check('no ghost buttons', "variant=\"ghost\"" not in app and "variant='ghost'" n
 # practice Got-it, save phrase highlight (build 12), sync Import and
 # merge, install agent view, picture-book Next (build 15)
 # +1 build 17 NO-GO: deep-link install consent sheet primary.
-check('one primary max per surface (<=10 total)', app.count('variant="primary"') <= 10, str(app.count('variant="primary"')))
+# +1 build 20 NO-GO: augmentation fetch-consent sheet primary
+# (attach sheet primary was already counted in the 12).
+check('one primary max per surface (<=13 total)', app.count('variant="primary"') <= 13, str(app.count('variant="primary"')))
 check('AppHeader nav frame', 'AppHeader' in app and 'TopBar' in app)
 check('refresh top-right', 'icon="refresh"' in app)
 check('EmptyState not card', 'EmptyState' in app)
@@ -416,7 +418,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 19', _appjson['expo']['ios']['buildNumber'] == '19')
+check('build 20', _appjson['expo']['ios']['buildNumber'] == '20')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -646,11 +648,16 @@ def _sim_shots_case(reader_pixel, drop=None, reopen_pixel=None):
                 b'\x89PNG\r\n\x1a\n' + b'\0' * 20000)
             _write_bmp(os.path.join(td, name + '.bmp'),
                        1200, 1500, pixel)
-    r = subprocess.run(
-        [sys.executable,
-         os.path.join(ROOT, 'scripts/check-sim-shots.py'), td],
-        capture_output=True, text=True)
-    return r.returncode
+    try:
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, 'scripts/check-sim-shots.py'), td],
+            capture_output=True, text=True)
+        return r.returncode
+    finally:
+        # ~190MB of synthetic BMPs per validate run leaked into
+        # /tmp (512MB tmpfs) until validate itself died ENOSPC.
+        shutil.rmtree(td, ignore_errors=True)
 _reader_px = lambda x, y: ((x * 7 + y * 13) % 256,
                            (x * 3 + y * 29) % 256,
                            (x * 11 + y * 5) % 256) \
@@ -702,8 +709,9 @@ check('epub import pure TS (zip+inflate+OPF/spine/XHTML)',
 check('epub install paths (URL/QR sniff, folder book.epub, OPDS, file)',
       'isEpubBytes' in store and "base + 'book.epub'" in store
       and 'EPUB-only install not yet supported' not in store
-      and 'FileInput' in app and 'accept=".epub,application/epub+zip"' in app
-      and 'importEpubBytes' in app and 'onPickFailure' in app)
+      and 'FileInput' in app
+      and 'accept=".epub,.pdf,application/epub+zip,application/pdf"' in app
+      and 'importBookBytes' in app and 'onPickFailure' in app)
 check('epub update check skips re-download',
       "pkg.sourceKind === 'epub'" in store)
 check('opds catalogs (atom+json sniff, browse stack, next page)',
@@ -732,7 +740,7 @@ check('streaming download caps + catalog cap (build 12 NO-GO)',
       and 'fetchCapped' in store and 'MAX_CATALOG_BYTES' in store
       and 'MAX_CATALOG_ENTRIES' in store
       and 'await fetch(' not in store and '.arrayBuffer()' not in store
-      and 'fetchCapped(file.uri, MAX_EPUB_BYTES' in app)
+      and 'MAX_PDF_BYTES, \'Book file\'' in app)
 check('encryption.xml DRM check, font obfuscation allowed',
       'META-INF/encryption.xml' in _epub
       and 'META-INF/rights.xml' in _epub
@@ -819,8 +827,8 @@ check('round 6: indexes, memo, probe, timeouts, concurrency, '
       and 'rangeInChunk' in app and 'indexOf(h.text)' not in app
       and 'tail.offsets[f]' in pag)
 check('FileInput maxSize + aggregate views cap (NO-GO round 2)',
-      'maxSize={MAX_EPUB_BYTES}' in app
-      and 'file.size > MAX_EPUB_BYTES' in app
+      'maxSize={MAX_PDF_BYTES}' in app
+      and 'file.size > MAX_PDF_BYTES' in app
       and 'MAX_VIEWS_TOTAL_BYTES = 32 * 1024 * 1024' in _dl
       and 'MAX_VIEWS_TOTAL_BYTES' in store
       and 'total size past aggregate cap' in store)
@@ -949,6 +957,107 @@ check('agent UI rail/panel + merge into aug/settings pipeline',
       and 'Install log' in app
       and 'enabledAgentViews(agentStore, passageIds)' in app
       and 'books.agentViews.' in store)
+# Build 20: Files share-in (Open In), PDF import, decoupled
+# augmentation packages. Document types in app.json are the iOS
+# contract; the shell routes file:// through Linking, books by
+# byte sniff, packages through a consent sheet; a package for a
+# not-yet-imported book waits in the pending store.
+_pdf = open(os.path.join(NATIVE, 'src/pdf.ts')).read()
+_info = _appjson['expo']['ios']['infoPlist']
+_doc_types = [t for d in _info.get('CFBundleDocumentTypes', [])
+              for t in d.get('LSItemContentTypes', [])]
+check('build20 iOS document types (epub/pdf/augmentation Open In)',
+      _doc_types == ['org.idpf.epub-container', 'com.adobe.pdf',
+                     'com.cixzhang.threadbound.augmentation']
+      and _info.get('LSSupportsOpeningDocumentsInPlace') is False
+      and _info['UTExportedTypeDeclarations'][0][
+          'UTTypeTagSpecification']['public.filename-extension'] ==
+          ['threadbound', 'tbview'])
+check('build20 pdf import pure TS (objects/filters/ToUnicode/outline)',
+      all(x in _pdf for x in ['export function parsePdf',
+          'expandObjectStreams', 'parseToUnicode',
+          'outlineChapters', 'scanned/image-only',
+          'MAX_PDF_PAGES'])
+      and 'react-native' not in _pdf
+      and 'fetchPdf' in store and 'importBookBytes' in store
+      and "sourceKind: 'pdf'" in _pdf)
+check('build20 share-in routing (file:// sniff, consent, pending)',
+      'parseIncomingFileUrl' in app
+      and 'handleIncomingFile' in app
+      and 'pendingAugment' in app
+      and 'queuePendingAugmentation' in store
+      and 'books.pendingAugmentations.v1' in store
+      and 'loadPendingAugmentations' in app)
+check('build20 augmentation package lanes (paste/URL/file/deep link)',
+      'threadbound-augmentation' in _agent
+      and 'parseAugmentationPackage' in app
+      and 'fetchAugmentationText' in app
+      and 'Augmentation package URL' in app
+      and 'Share package' in app
+      and "kind: 'augment'" in open(
+          os.path.join(NATIVE, 'src/reader-tools.ts')).read()
+      and 'augmentationTarget' in _agent)
+check('build20 opds pdf acquisition (epub preferred)',
+      'pdfUrl' in _opds and 'isPdfLink' in _opds
+      and "'pdf' as const" in store)
+# Build-20 validator NO-GO round: pending-augmentation UI,
+# visible notices, consent/fetch guards (pure units below
+# fixture the pdf/agent/reader-tools halves).
+check('build20 NO-GO pending augmentation list/delete + notices',
+      'Waiting augmentations' in app
+      and 'deletePendingAugment(entry)' in app
+      and 'attaches when that book is imported' in app
+      and 'Agent notices are visible in the reader' in app
+      and app.count('label="Dismiss notice"') >= 2
+      and 'Shell notices are visible over library AND reader' in app)
+check('build20 NO-GO augment consent/drift/fetch guards',
+      'Fetch augmentation from' in app
+      and 'augmentFetchRefusal(target)' in app
+      and 'pendingAugment.warnings.map' in app
+      and 'Your library changed while that prompt was up' in app
+      and 'Finish the current prompt first.' in app
+      and 'augmentFinalUrlCheck(agentUrl.trim())' in app
+      and 'Edition drift is shown BEFORE attaching' in app)
+check('build20 residual share-in mutual exclusion + '
+      'indirect-Length stream/private local hosts',
+      'findStreamEnd' in _pdf and 'streamTailOk' in _pdf
+      and 'intObjects' in _pdf
+      and all(x in tools for x in ['localhost.localdomain',
+          'broadcasthost', 'ip6-localhost', '0xfec0',
+          '0xff9b', 'home.arpa', '.internal', '0xff00',
+          '0x2001'])
+      and 'postBoundary' in _pdf
+      and 'GapCache' in _pdf and 'IntervalSet' in _pdf
+      and 'noEndstreamFrom' in _pdf
+      and 'gapScanBytesLeft' in _pdf
+      and 'streamEndScanBytesLeft' in _pdf
+      and 'MAX_DIFFERENCES_ENTRIES' in _pdf
+      and 'pageFontCache' in _pdf
+      and 'fontDictCache' in _pdf
+      and 'encodingCache' in _pdf
+      and 'differencesCache' in _pdf
+      and 'intCache' in _pdf
+      and 'cacheDependents' in _pdf
+      and 'invalidateCaches' in _pdf
+      and 'resolveIntValue' in _pdf
+      and 'loadEncoding' in _pdf
+      and 'wsRuns' in _pdf
+      and 'streamEndBudgetExhausted' in _pdf
+      and 'resourceTokens' in _pdf
+      and 'MAX_OBJSTM_PAIRS' in _pdf
+      and 'MAX_CMAP_ASSIGNMENTS' in _pdf
+      and 'xmpField' in _pdf
+      and 'parseObjectHeaderAt' in _pdf
+      and 'isPdfWhitespace' in _pdf
+      and 'gapRe' not in _pdf and 'tokenRe' not in _pdf
+      and 'bodyRe' not in _pdf
+      and 'shareInBusyRef' in app
+      and 'linkBusyRef' in app
+      and app.count('shareInBusyRef.current') >= 5
+      and 'shareInBusyRef.current = true;' in app
+      and app.index('shareInBusyRef.current = true;') <
+          app.index('await fetchCapped(file.uri,')
+      and 'if (augmentPromptOpen())' in app)
 check('viewer declarative (no WebView dep, host escape, hotspots)',
       'guardViewer' in _viewer and 'hotspotDestination' in _viewer
       and 'variant="fullscreen"' in app
@@ -1014,7 +1123,7 @@ check('ledger statuses present', all(w in led for w in ['done', 'partial', 'miss
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
     r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', 'src/ruby.ts',
-          'src/package-hash.ts', '--outDir', td,
+          'src/package-hash.ts', 'src/pdf.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -1541,7 +1650,8 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
   // OPDS 1.x Atom: navigation + epub acquisition + pdf-only dropped
   const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog"><title>Library</title><link rel="next" href="/opds?page=2"/><entry><title>Fiction</title><id>urn:1</id><link rel="subsection" href="fiction" type="application/atom+xml;profile=opds-catalog"/></entry><entry><title>A Novel</title><id>urn:2</id><author><name>Bob</name></author><summary>Great.</summary><link rel="http://opds-spec.org/image" href="/covers/2.jpg" type="image/jpeg"/><link rel="http://opds-spec.org/acquisition" href="/books/2.epub" type="application/epub+zip"/></entry><entry><title>PDF Only</title><id>urn:3</id><link rel="http://opds-spec.org/acquisition" href="/books/3.pdf" type="application/pdf"/></entry></feed>`;
   const feed = opds.parseOpds(atom, 'https://example.com/opds');
-  if (!(feed && feed.title === 'Library' && feed.entries.length === 2 &&
+  if (!(feed && feed.title === 'Library' && feed.entries.length === 3 &&
+        feed.entries[2].pdfUrl === 'https://example.com/books/3.pdf' &&
         feed.entries[0].navigationUrl === 'https://example.com/fiction' &&
         feed.entries[1].epubUrl === 'https://example.com/books/2.epub' &&
         feed.entries[1].author === 'Bob' &&
@@ -2390,11 +2500,13 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
       '<link rel="http://opds-spec.org/acquisition" href="/e" ' +
       'type="APPLICATION/EPUB+ZIP"/></entry></feed>',
       'https://e.com/opds'),
-      r => r.entries.length === 4 &&
+      r => r.entries.length === 6 &&
         r.entries[0].epubUrl === 'https://e.com/a.epub' &&
         r.entries[1].epubUrl === 'https://e.com/b.epub' &&
-        r.entries[2].navigationUrl === 'https://e.com/fiction' &&
-        r.entries[3].epubUrl === 'https://e.com/e');
+        r.entries[2].pdfUrl === 'https://e.com/c.pdf' &&
+        r.entries[3].pdfUrl === 'https://e.com/d' &&
+        r.entries[4].navigationUrl === 'https://e.com/fiction' &&
+        r.entries[5].epubUrl === 'https://e.com/e');
     fastOk('opds2 typeless links', () => opds.parseOpds(JSON.stringify({
       metadata: {title: 'F'},
       publications: [
@@ -2408,11 +2520,12 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
         {title: 'TypelessNav', links: [{href: 'fiction'}]},
         {title: 'RelNav', links: [{rel: 'subsection', href: 'more'}]},
       ]}), 'https://e.com/opds/'),
-      r => r.entries.length === 4 &&
+      r => r.entries.length === 5 &&
         r.entries[0].epubUrl === 'https://e.com/opds/a.epub' &&
         r.entries[1].epubUrl === 'https://e.com/opds/b.epub' &&
-        r.entries[2].navigationUrl === 'https://e.com/opds/fiction' &&
-        r.entries[3].navigationUrl === 'https://e.com/opds/more');
+        r.entries[2].pdfUrl === 'https://e.com/opds/c.pdf' &&
+        r.entries[3].navigationUrl === 'https://e.com/opds/fiction' &&
+        r.entries[4].navigationUrl === 'https://e.com/opds/more');
     // NO-GO round 6: phrase continuation offsets — chunks carry
     // exact field offsets; a repeated phrase tints the picked
     // occurrence and a boundary-spanning phrase tints both parts.
@@ -5111,6 +5224,3309 @@ const expectCap = async (label, promise) => {
         console.log('FAIL aligned split drift', worst17,
           enP90_17, enWorst17);
         fail++; }
+
+      // Build 20: PDF import + decoupled augmentation packages.
+      const pdf20 = require(process.argv[1] + '/pdf.js');
+      const zlib20 = require('zlib');
+      const mkPdf20 = (objects, trailerExtra) => {
+        let out = '%PDF-1.7\n';
+        for (const [num, body] of objects)
+          out += num + ' 0 obj\n' + body + '\nendobj\n';
+        out += 'trailer\n<< /Root 1 0 R /Info 8 0 R ' +
+          (trailerExtra || '') + ' >>\n%%EOF';
+        return Buffer.from(out, 'latin1');
+      };
+      const stream20 = (dict, data) =>
+        '<< ' + dict + ' /Length ' + Buffer.byteLength(data) +
+        ' >>\nstream\n' + data + '\nendstream';
+      const page20 = contents =>
+        '<< /Type /Page /Parent 2 0 R /Contents ' + contents +
+        ' 0 R /Resources << /Font << /F1 7 0 R >> >> >>';
+      const base20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>'],
+        [3, page20(5)], [4, page20(6)],
+        [5, stream20('', 'BT /F1 12 Tf 72 720 Td [(Hello) -250 (world)] TJ ' +
+          '0 -28 Td (Second para-) Tj ' +
+          '0 -14 Td (graph continues.) Tj ET')],
+        [6, stream20('', 'BT /F1 12 Tf 72 720 Td ' +
+          '(Chapter two text here.) Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ' +
+          '/Encoding /WinAnsiEncoding >>'],
+        [8, '<< /Title (A Shared Book) /Author (Some Author) >>'],
+        [9, '<< /Type /Outlines /First 10 0 R /Count 2 >>'],
+        [10, '<< /Title (Chapter One) /Parent 9 0 R ' +
+          '/Dest [3 0 R /XYZ] /Next 11 0 R >>'],
+        [11, '<< /Title (Chapter Two) /Parent 9 0 R ' +
+          '/Dest [4 0 R /XYZ] >>'],
+      ];
+      const book20 = pdf20.parsePdf(
+        mkPdf20(base20), 'shared.pdf', 'shared.pdf');
+      const text20 = book20.passages.map(x => x.en || '').join('|');
+      if (book20.meta.title !== 'A Shared Book' ||
+          book20.meta.author !== 'Some Author' ||
+          book20.sourceKind !== 'pdf' ||
+          !book20.meta.slug.startsWith('pdf-') ||
+          book20.passages[0].id !== 'pdf-p000001' ||
+          !text20.includes('Hello world') ||
+          !text20.includes('Second paragraph continues.') ||
+          book20.meta.chapters.length !== 2 ||
+          book20.meta.chapters[1].title !== 'Chapter Two') {
+        console.log('FAIL pdf basic', book20.meta, text20); fail++; }
+      const book20b = pdf20.parsePdf(
+        mkPdf20(base20), 'elsewhere.pdf', 'elsewhere.pdf');
+      if (book20b.meta.slug !== book20.meta.slug) {
+        console.log('FAIL pdf slug stability'); fail++; }
+      // FlateDecode content stream.
+      const flate20 = base20.map(([n, b]) => n === 5
+        ? [n, '<< /Filter /FlateDecode /Length ' +
+            zlib20.deflateSync(Buffer.from(
+              'BT /F1 12 Tf (Flated text) Tj ET')).length +
+            ' >>\nstream\n' + zlib20.deflateSync(Buffer.from(
+              'BT /F1 12 Tf (Flated text) Tj ET'))
+              .toString('latin1') + '\nendstream']
+        : [n, b]);
+      if (!pdf20.parsePdf(mkPdf20(flate20), 'f.pdf')
+          .passages.some(x => (x.en || '').includes('Flated'))) {
+        console.log('FAIL pdf flate'); fail++; }
+      // ToUnicode CID font -> zh field.
+      const cmap20 = '/CIDInit /ProcSet findresource begin ' +
+        '12 dict begin begincmap 1 begincodespacerange ' +
+        '<0000> <FFFF> endcodespacerange 2 beginbfchar ' +
+        '<0001> <4E2D> <0002> <6587> endbfchar endcmap ' +
+        'CMapName currentdict /CMap defineresource pop end end';
+      const cid20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, stream20('', 'BT /F1 12 Tf <00010002> Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type0 /BaseFont /Fake ' +
+          '/Encoding /Identity-H /ToUnicode 12 0 R >>'],
+        [8, '<< /Title (CID Book) >>'],
+        [12, stream20('', cmap20)],
+      ];
+      const cidBook20 = pdf20.parsePdf(mkPdf20(cid20), 'cid.pdf');
+      if (cidBook20.passages[0].zh !== '中文') {
+        console.log('FAIL pdf tounicode', cidBook20.passages);
+        fail++; }
+      // Object stream hiding the page dict.
+      const pageDict20 = page20(5);
+      const objStmData20 = zlib20.deflateSync(Buffer.from(
+        '3 0 ' + pageDict20));
+      const objStm20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica >>'],
+        [8, '<< /Title (ObjStm Book) >>'],
+        [20, '<< /Type /ObjStm /N 1 /First 4 ' +
+          '/Filter /FlateDecode /Length ' + objStmData20.length +
+          ' >>\nstream\n' + objStmData20.toString('latin1') +
+          '\nendstream'],
+      ];
+      if (!pdf20.parsePdf(mkPdf20(objStm20), 'o.pdf')
+          .passages.some(x =>
+            (x.en || '').includes('Compressed page'))) {
+        console.log('FAIL pdf objstm'); fail++; }
+      const expectPdfThrow20 = (name, bytes, want) => {
+        try {
+          pdf20.parsePdf(bytes, 'x.pdf');
+          console.log('FAIL pdf ' + name + ' accepted'); fail++;
+        } catch (e) {
+          if (!String(e.message).includes(want)) {
+            console.log('FAIL pdf ' + name, e.message); fail++; }
+        }
+      };
+      expectPdfThrow20('scanned', mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, stream20('', 'q 612 0 0 792 0 0 cm /Im1 Do Q')],
+        [7, '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica >>'],
+        [8, '<< /Title (Scan) >>'],
+      ]), 'scanned/image-only');
+      expectPdfThrow20('encrypted',
+        mkPdf20(base20, '/Encrypt 30 0 R'), 'encrypted');
+      expectPdfThrow20('not-pdf',
+        Buffer.from('hello'), 'not a PDF');
+      // Augmentation envelope: packet target, multi-view attach,
+      // slug mismatch, fingerprint warning, atomic install,
+      // pending round-trip.
+      const agent20 = require(process.argv[1] + '/agent.js');
+      const packet20 = agent20.buildBookPacket(book20, 1, []);
+      const pkg20 = JSON.stringify({
+        format: 'threadbound-augmentation', version: 1,
+        target: packet20.augmentationTarget,
+        views: [
+          {id: 'gloss', title: 'Glosses', version: 2,
+           augmentations: [{passageId: 'pdf-p000001',
+             py: 'hello gloss'}]},
+          {id: 'cast', title: 'Cast',
+           entities: [{name: 'Hello', detail: 'a greeting'}]},
+        ]});
+      const parsed20 = agent20.parseAugmentationPackage(
+        pkg20, book20);
+      if (parsed20.views.length !== 2 || parsed20.warnings.length) {
+        console.log('FAIL augmentation parse', parsed20); fail++; }
+      const store20 = agent20.installAgentViews(
+        agent20.EMPTY_AGENT_STORE, parsed20.views, 100,
+        agent20.agentBookTotals(book20));
+      if (Object.keys(store20.views).length !== 2) {
+        console.log('FAIL augmentation install'); fail++; }
+      try {
+        agent20.parseAugmentationPackage(JSON.stringify({
+          format: 'threadbound-augmentation', version: 1,
+          target: {slug: 'some-other-book'},
+          view: {id: 'v', title: 'V', entities: [
+            {name: 'X', detail: 'y'}]}}), book20);
+        console.log('FAIL augmentation slug mismatch accepted');
+        fail++;
+      } catch (e) {
+        if (!String(e.message).includes('some-other-book')) {
+          console.log('FAIL augmentation slug msg', e.message);
+          fail++; }
+      }
+      const drift20 = agent20.parseAugmentationPackage(
+        JSON.stringify({format: 'threadbound-augmentation',
+          version: 1,
+          target: {...packet20.augmentationTarget,
+            fingerprint: 'stale', passageCount: 999},
+          view: {id: 'v', title: 'V', entities: [
+            {name: 'X', detail: 'y'}]}}), book20);
+      if (drift20.warnings.length !== 2) {
+        console.log('FAIL augmentation drift warnings', drift20);
+        fail++; }
+      // Bare view still attaches in-book (build 15 compat).
+      if (agent20.parseAugmentationPackage(JSON.stringify(
+          {id: 'bare', title: 'Bare', entities: [
+            {name: 'X', detail: 'y'}]}), book20)
+          .views.length !== 1) {
+        console.log('FAIL augmentation bare view'); fail++; }
+      // Atomic: a failing second view leaves the store untouched.
+      try {
+        agent20.installAgentViews(agent20.EMPTY_AGENT_STORE, [
+          parsed20.views[0],
+          {view: {id: 'bad', title: 'Bad', settings: [
+            {id: 'textSize', label: 'Hijack', type: 'toggle'}]},
+           version: 1},
+        ], 100);
+        console.log('FAIL augmentation atomic accepted'); fail++;
+      } catch (e) { /* expected; EMPTY store is immutable */ }
+      const pending20 = agent20.makePendingAugmentation(
+        pkg20, 'shared.threadbound', 42);
+      const guarded20 = agent20.guardPendingAugmentations(
+        JSON.parse(JSON.stringify([pending20,
+          {text: '{"nope":true}'}, null])));
+      if (guarded20.length !== 1 ||
+          guarded20[0].targetSlug !== book20.meta.slug ||
+          guarded20[0].titles.length !== 2) {
+        console.log('FAIL pending augmentation', guarded20);
+        fail++; }
+      try {
+        agent20.augmentationPackageSummary(JSON.stringify(
+          {id: 'bare', title: 'Bare', entities: [
+            {name: 'X', detail: 'y'}]}));
+        console.log('FAIL pending bare accepted'); fail++;
+      } catch (e) {
+        if (!String(e.message).includes('target.slug')) {
+          console.log('FAIL pending bare msg', e.message); fail++; }
+      }
+      const shared20 = agent20.serializeAugmentationPackage(
+        book20, store20.views.gloss.current.view, 2);
+      if (agent20.parseAugmentationPackage(shared20, book20)
+          .views[0].version !== 2) {
+        console.log('FAIL augmentation share round-trip'); fail++; }
+      // Share-in classification + augment deep link.
+      const rt20 = require(process.argv[1] + '/reader-tools.js');
+      const incoming20 = rt20.parseIncomingFileUrl(
+        'file:///var/mobile/Containers/Data/Application/X/' +
+        'Documents/Inbox/My%20Book.pdf');
+      if (!incoming20 || incoming20.hint !== 'pdf' ||
+          incoming20.name !== 'My Book.pdf' ||
+          rt20.parseIncomingFileUrl('https://x/y.pdf') !== null ||
+          rt20.parseIncomingFileUrl(
+            'file:///Inbox/pack.threadbound').hint !==
+            'augmentation') {
+        console.log('FAIL incoming file classify', incoming20);
+        fail++; }
+      const augLink20 = rt20.parseDeepLink(
+        'books://augment?url=' +
+        encodeURIComponent('https://example.com/pack.threadbound'));
+      if (!augLink20 || augLink20.kind !== 'augment') {
+        console.log('FAIL augment deep link', augLink20); fail++; }
+      // OPDS PDF acquisition; EPUB preferred when both offered.
+      const opds20 = require(process.argv[1] + '/opds.js');
+      const feed20 = opds20.parseOpdsAtom(
+        '<feed><title>T</title>' +
+        '<entry><title>Pdf Only</title><id>1</id>' +
+        '<link rel="http://opds-spec.org/acquisition" ' +
+        'type="application/pdf" href="/a.pdf"/></entry>' +
+        '<entry><title>Both</title><id>2</id>' +
+        '<link rel="http://opds-spec.org/acquisition" ' +
+        'type="application/pdf" href="/b.pdf"/>' +
+        '<link rel="http://opds-spec.org/acquisition" ' +
+        'type="application/epub+zip" href="/b.epub"/></entry>' +
+        '</feed>', 'https://example.com/feed.xml');
+      if (feed20.entries.length !== 2 ||
+          !feed20.entries[0].pdfUrl ||
+          !feed20.entries[1].epubUrl || feed20.entries[1].pdfUrl) {
+        console.log('FAIL opds pdf', feed20.entries); fail++; }
+
+      // ---- Build-20 validator NO-GO round fixtures ----
+      // 1. Slug is content-addressed: a renamed file (title
+      // from the filename) and a retitled metadata copy keep
+      // the same slug.
+      const noInfo20 = base20.filter(([n]) => n !== 8);
+      const renamedA20 = pdf20.parsePdf(mkPdf20(noInfo20),
+        'First Name.pdf', 'First Name.pdf');
+      const renamedB20 = pdf20.parsePdf(mkPdf20(noInfo20),
+        'Renamed Copy.pdf', 'Renamed Copy.pdf');
+      const retitled20 = pdf20.parsePdf(mkPdf20(base20.map(
+        ([n, b]) => n === 8
+          ? [n, '<< /Title (A Different Title) >>'] : [n, b])),
+        'x.pdf', 'x.pdf');
+      if (renamedA20.meta.title === renamedB20.meta.title ||
+          renamedA20.meta.slug !== renamedB20.meta.slug ||
+          retitled20.meta.slug !== book20.meta.slug ||
+          !/^pdf-[a-z0-9]+$/.test(book20.meta.slug)) {
+        console.log('FAIL pdf slug content-addressed',
+          renamedA20.meta.slug, renamedB20.meta.slug,
+          retitled20.meta.slug, book20.meta.slug); fail++; }
+      // 2. Incremental updates: last trailer Root/Info win,
+      // omitted keys inherit; ObjStm/direct revision order.
+      const revision20 = (trailer) =>
+        '\n30 0 obj\n<< /Type /Catalog /Pages 32 0 R >>\nendobj\n' +
+        '32 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\n' +
+        'endobj\n31 0 obj\n<< /Title (Revised Title) ' +
+        '/Author (New Author) >>\nendobj\ntrailer\n<< ' +
+        trailer + ' >>\n%%EOF';
+      const incr20 = pdf20.parsePdf(Buffer.concat([
+        mkPdf20(base20),
+        Buffer.from(revision20('/Root 30 0 R /Info 31 0 R'),
+          'latin1')]), 'i.pdf', 'i.pdf');
+      const incrText20 = incr20.passages
+        .map(x => x.en || '').join('|');
+      if (incr20.meta.title !== 'Revised Title' ||
+          incr20.meta.author !== 'New Author' ||
+          !incrText20.includes('Chapter two') ||
+          incrText20.includes('Hello world')) {
+        console.log('FAIL pdf incremental trailer',
+          incr20.meta, incrText20); fail++; }
+      const incrInherit20 = pdf20.parsePdf(Buffer.concat([
+        mkPdf20(base20),
+        Buffer.from(revision20('/Root 30 0 R'), 'latin1')]),
+        'i2.pdf', 'i2.pdf');
+      if (incrInherit20.meta.title !== 'A Shared Book' ||
+          !incrInherit20.passages.some(x =>
+            (x.en || '').includes('Chapter two'))) {
+        console.log('FAIL pdf incremental inherit Info',
+          incrInherit20.meta); fail++; }
+      const objStmOf20 = (pageDict) => {
+        const data = zlib20.deflateSync(
+          Buffer.from('3 0 ' + pageDict));
+        return [20, '<< /Type /ObjStm /N 1 /First 4 ' +
+          '/Filter /FlateDecode /Length ' + data.length +
+          ' >>\nstream\n' + data.toString('latin1') +
+          '\nendstream'];
+      };
+      const orderBase20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [5, stream20('', 'BT /F1 12 Tf (Old direct text.) Tj ET')],
+        [6, stream20('', 'BT /F1 12 Tf (New compressed text.) Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
+        [8, '<< /Title (Order Book) >>'],
+      ];
+      const laterObjStm20 = pdf20.parsePdf(mkPdf20([
+        ...orderBase20, [3, page20(5)], objStmOf20(page20(6))]),
+        'o1.pdf');
+      const laterDirect20 = pdf20.parsePdf(mkPdf20([
+        ...orderBase20, objStmOf20(page20(6)), [3, page20(5)]]),
+        'o2.pdf');
+      if (!laterObjStm20.passages.some(x =>
+            (x.en || '').includes('New compressed')) ||
+          !laterDirect20.passages.some(x =>
+            (x.en || '').includes('Old direct'))) {
+        console.log('FAIL pdf objstm revision order',
+          laterObjStm20.passages, laterDirect20.passages);
+        fail++; }
+      // 3. Outline destinations: /A GoTo inline + indirect,
+      // named dests (name tree + /Dests dict), indirect
+      // dest array + dict.
+      const outlineObjs20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R ' +
+          '/Names << /Dests 40 0 R >> ' +
+          '/Dests << /DictDest [25 0 R /XYZ] >> >>'],
+        [2, '<< /Type /Pages /Kids [21 0 R 22 0 R 23 0 R ' +
+          '24 0 R 25 0 R 26 0 R] /Count 6 >>'],
+        [7, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
+        [8, '<< /Title (Outline Book) >>'],
+        [9, '<< /Type /Outlines /First 10 0 R /Count 6 >>'],
+        [10, '<< /Title (Ch A) /Parent 9 0 R ' +
+          '/A << /S /GoTo /D [21 0 R /XYZ] >> /Next 11 0 R >>'],
+        [11, '<< /Title (Ch B) /Parent 9 0 R /A 60 0 R ' +
+          '/Next 12 0 R >>'],
+        [12, '<< /Title (Ch C) /Parent 9 0 R ' +
+          '/Dest (named-c) /Next 13 0 R >>'],
+        [13, '<< /Title (Ch D) /Parent 9 0 R /Dest 61 0 R ' +
+          '/Next 14 0 R >>'],
+        [14, '<< /Title (Ch E) /Parent 9 0 R ' +
+          '/Dest /DictDest /Next 15 0 R >>'],
+        [15, '<< /Title (Ch F) /Parent 9 0 R /Dest 62 0 R >>'],
+        [40, '<< /Kids [41 0 R] >>'],
+        [41, '<< /Names [(named-b) [22 0 R /XYZ] ' +
+          '(named-c) << /D [23 0 R /XYZ] >>] >>'],
+        [60, '<< /S /GoTo /D (named-b) >>'],
+        [61, '[24 0 R /XYZ]'],
+        [62, '<< /D [26 0 R /XYZ] >>'],
+      ];
+      for (let i = 1; i <= 6; i++) {
+        outlineObjs20.push([20 + i, page20(50 + i)]);
+        outlineObjs20.push([50 + i, stream20('',
+          'BT /F1 12 Tf (Page ' + i + ' body text.) Tj ET')]);
+      }
+      const outlineBook20 = pdf20.parsePdf(
+        mkPdf20(outlineObjs20), 'ol.pdf');
+      const chapterTitles20 = outlineBook20.meta.chapters
+        .map(c => c.title).join(',');
+      if (chapterTitles20 !== 'Ch A,Ch B,Ch C,Ch D,Ch E,Ch F') {
+        console.log('FAIL pdf outline dests', chapterTitles20);
+        fail++; }
+      // 4. Mojibake: unresolved font, control bytes, symbol
+      // + differences, DecodeParms array, dropped-page note.
+      const helv20 = '<< /Type /Font /Subtype /Type1 ' +
+        '/BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+      const onePage20 = (content, font, extra) => mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, stream20('', content)],
+        [7, font],
+        [8, '<< /Title (Mojibake Book) >>'],
+        ...(extra || []),
+      ]);
+      const unresolved20 = pdf20.parsePdf(onePage20(
+        'BT /F9 12 Tf (Zqxjkvb) Tj /F1 12 Tf ' +
+        '(Resolved readable text here.) Tj ET', helv20), 'u.pdf');
+      const unresolvedText20 = unresolved20.passages
+        .map(x => x.en || '').join('|');
+      if (!unresolvedText20.includes('Resolved readable') ||
+          unresolvedText20.includes('Zqxjkvb') ||
+          !unresolved20.meta.note.includes('glyphs')) {
+        console.log('FAIL pdf unresolved font',
+          unresolvedText20, unresolved20.meta.note); fail++; }
+      expectPdfThrow20('unresolved-only', onePage20(
+        'BT /F9 12 Tf (Entirely unresolved font text) Tj ET',
+        helv20), 'mojibake');
+      const control20 = pdf20.parsePdf(onePage20(
+        'BT /F1 12 Tf (Good\\001\\002 text continues here.) ' +
+        'Tj ET', helv20), 'c.pdf');
+      const controlText20 = control20.passages
+        .map(x => x.en || '').join('|');
+      if (!controlText20.includes('Good') ||
+          /[\u0000-\u001f]/.test(controlText20) ||
+          !control20.meta.note.includes('glyphs')) {
+        console.log('FAIL pdf control bytes',
+          JSON.stringify(controlText20),
+          control20.meta.note); fail++; }
+      expectPdfThrow20('mostly-control', onePage20(
+        'BT /F1 12 Tf (A\\001\\002\\003\\004\\005\\006\\007' +
+        '\\010\\011) Tj ET', helv20), 'mojibake');
+      const symbolDiff20 = pdf20.parsePdf(onePage20(
+        'BT /F1 12 Tf (abc) Tj ET',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol ' +
+        '/Encoding << /Type /Encoding ' +
+        '/Differences [97 /alpha /beta /gamma] >> >>'), 's.pdf');
+      if (!symbolDiff20.passages.some(x =>
+            (x.en || '').includes('αβγ'))) {
+        console.log('FAIL pdf symbol differences',
+          symbolDiff20.passages); fail++; }
+      const symbolBare20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, '<< /Type /Page /Parent 2 0 R /Contents 5 0 R ' +
+          '/Resources << /Font << /F1 7 0 R /F2 12 0 R >> >> >>'],
+        [5, stream20('', 'BT /F1 12 Tf (abc) Tj ' +
+          '/F2 12 Tf (Readable symbol test text.) Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>'],
+        [12, helv20],
+        [8, '<< /Title (Symbol Book) >>'],
+      ]), 's2.pdf');
+      const symbolBareText20 = symbolBare20.passages
+        .map(x => x.en || '').join('|');
+      if (!symbolBareText20.includes('Readable symbol') ||
+          symbolBareText20.includes('abc') ||
+          !symbolBare20.meta.note.includes('glyphs')) {
+        console.log('FAIL pdf symbol bare', symbolBareText20,
+          symbolBare20.meta.note); fail++; }
+      const unknownDiff20 = pdf20.parsePdf(onePage20(
+        'BT /F1 12 Tf (abc readable words here) Tj ET',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ' +
+        '/Encoding << /Type /Encoding /Differences ' +
+        '[97 /nosuchglyph /beta] >> >>'), 'd.pdf');
+      if (!unknownDiff20.passages.some(x =>
+            (x.en || '').includes('β')) ||
+          !unknownDiff20.meta.note.includes('glyphs')) {
+        console.log('FAIL pdf unknown difference',
+          unknownDiff20.passages, unknownDiff20.meta.note);
+        fail++; }
+      // Indirect name objects: /Encoding, /BaseEncoding,
+      // /Subtype, and /BaseFont may each be a reference to
+      // a bare name object (/Encoding 9 0 R, 9 holding
+      // /MacRomanEncoding). Unresolved, a MacRoman/Symbol
+      // encoding read as WinAnsi, a /Type0 subtype as a
+      // simple font, and a /Symbol BaseFont as Latin —
+      // mojibake stored as text. F1 shows abc + byte 0x80;
+      // F2 stays readable so the book imports and the
+      // glyph note counts F1's undecodable glyphs.
+      const indirectName20 = (font, extra) => pdf20.parsePdf(
+        mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [3, '<< /Type /Page /Parent 2 0 R /Contents 5 0 R ' +
+            '/Resources << /Font << /F1 7 0 R /F2 12 0 R >> >> >>'],
+          [5, stream20('', 'BT /F1 12 Tf (abc\\200) Tj ' +
+            '/F2 12 Tf (Readable text here.) Tj ET')],
+          [7, font],
+          [12, helv20],
+          [8, '<< /Title (Indirect Names) >>'],
+          ...(extra || []),
+        ]), 'in.pdf');
+      const indirectText20 = book =>
+        book.passages.map(x => x.en || '').join('|');
+      const helvEnc20 = enc =>
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ' +
+        '/Encoding ' + enc + ' >>';
+      // /Encoding -> /MacRomanEncoding name object: ASCII
+      // decodes, the high byte is undecodable (not the
+      // WinAnsi euro). /Encoding -> /WinAnsiEncoding name
+      // object: the euro decodes. /BaseEncoding -> name
+      // object, inline and inside an indirect Encoding
+      // dict: the same MacRoman result.
+      if (indirectText20(indirectName20(helvEnc20('9 0 R'),
+            [[9, '/MacRomanEncoding']])) !==
+            'abcReadable text here.' ||
+          indirectText20(indirectName20(helvEnc20('9 0 R'),
+            [[9, '/WinAnsiEncoding']])) !==
+            'abc€Readable text here.' ||
+          indirectText20(indirectName20(
+            helvEnc20('<< /BaseEncoding 9 0 R >>'),
+            [[9, '/MacRomanEncoding']])) !==
+            'abcReadable text here.' ||
+          indirectText20(indirectName20(helvEnc20('9 0 R'),
+            [[9, '<< /BaseEncoding 10 0 R >>'],
+             [10, '/MacRomanEncoding']])) !==
+            'abcReadable text here.') {
+        console.log('FAIL pdf indirect encoding names');
+        fail++; }
+      // /Subtype -> /Type0 and /BaseFont -> /Symbol name
+      // objects (the latter subset-prefixed, between gaps
+      // and comments): F1's glyphs are undecodable and
+      // counted in the note, never Latin text. A string
+      // body or a reference cycle spelling /Symbol is not
+      // a name object and leaves the font plain Helvetica.
+      const indirectSubtype20 = indirectName20(
+        '<< /Type /Font /Subtype 9 0 R /BaseFont /Fake ' +
+        '/Encoding /Identity-H >>', [[9, '/Type0']]);
+      const indirectBaseFont20 = indirectName20(
+        '<< /Type /Font /Subtype /Type1 /BaseFont 9 0 R >>',
+        [[9, '%c\n /ABCDEF+Symbol %tail\n']]);
+      if (indirectText20(indirectSubtype20) !==
+            'Readable text here.' ||
+          !indirectSubtype20.meta.note.includes('glyphs') ||
+          indirectText20(indirectBaseFont20) !==
+            'Readable text here.' ||
+          !indirectBaseFont20.meta.note.includes('glyphs') ||
+          !indirectText20(indirectName20(
+            '<< /Type /Font /Subtype /Type1 /BaseFont 9 0 R >>',
+            [[9, '(/Symbol)']])).includes('abc') ||
+          !indirectText20(indirectName20(
+            '<< /Type /Font /Subtype /Type1 /BaseFont 9 0 R >>',
+            [[9, '10 0 R'], [10, '9 0 R']])).includes('abc')) {
+        console.log('FAIL pdf indirect subtype/basefont names',
+          indirectSubtype20.passages,
+          indirectBaseFont20.passages); fail++; }
+      // Indirect names beyond font dicts: /Differences
+      // glyph names, stream /Type (/ObjStm, /XRef), and
+      // outline action /S. A Differences reference
+      // occupies its code (code advances past it whether
+      // it resolves or not); skipping it shifted every
+      // later glyph name onto the wrong byte.
+      const diffIndirect20 = pdf20.parsePdf(onePage20(
+        'BT /F1 12 Tf (abc xyz) Tj ET',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ' +
+        '/Encoding << /Differences [97 9 0 R /beta 10 0 R] ' +
+        '>> >>',
+        [[9, '/alpha'], [10, '11 0 R'], [11, '/gamma']]),
+        'dg.pdf');
+      const diffDangling20 = pdf20.parsePdf(onePage20(
+        'BT /F1 12 Tf (abcd xyz) Tj ET',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ' +
+        '/Encoding << /Differences ' +
+        '[97 99 0 R /beta 12 0 R /delta] >> >>',
+        [[12, '(/gamma)']]), 'dd.pdf');
+      if (!diffIndirect20.passages.some(x =>
+            (x.en || '').includes('αβγ')) ||
+          !diffDangling20.passages.some(x =>
+            (x.en || '').includes('βδ')) ||
+          !diffDangling20.meta.note.includes('glyphs')) {
+        console.log('FAIL pdf indirect differences glyphs',
+          diffIndirect20.passages, diffDangling20.passages);
+        fail++; }
+      // /Type naming /ObjStm through a name-object chain
+      // written after the container: the compressed page
+      // dict must still expand.
+      const objStmIndirect20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+        [7, helv20],
+        [8, '<< /Title (ObjStm Indirect) >>'],
+        [20, '<< /Type 21 0 R /N 1 /First 4 ' +
+          '/Filter /FlateDecode /Length ' + objStmData20.length +
+          ' >>\nstream\n' + objStmData20.toString('latin1') +
+          '\nendstream'],
+        [21, '22 0 R'], [22, '/ObjStm'],
+      ]), 'oi.pdf');
+      if (!objStmIndirect20.passages.some(x =>
+            (x.en || '').includes('Compressed page'))) {
+        console.log('FAIL pdf objstm indirect type',
+          objStmIndirect20.passages); fail++; }
+      // /Type naming /XRef indirectly: the xref stream
+      // dict is the only trailer (no classic trailer), so
+      // /Root + /Info — and /Encrypt — ride on resolving
+      // it. A string body spelling /XRef mints no trailer.
+      const xrefPdf20 = (typeObj, trailerExtra) => Buffer.from(
+        '%PDF-1.7\n' +
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n' +
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n' +
+        'endobj\n3 0 obj\n' + page20(5) + '\nendobj\n' +
+        '5 0 obj\n' + stream20('',
+          'BT /F1 12 Tf (Xref trailer text) Tj ET') +
+        '\nendobj\n7 0 obj\n' + helv20 + '\nendobj\n' +
+        '8 0 obj\n<< /Title (Xref Title) >>\nendobj\n' +
+        '30 0 obj\n<< /Type 31 0 R /Root 1 0 R /Info 8 0 R ' +
+        (trailerExtra || '') + ' /Length 4 >>\nstream\njunk\n' +
+        'endstream\nendobj\n31 0 obj\n' + typeObj + '\nendobj\n' +
+        '32 0 obj\n/XRef\nendobj\n%%EOF', 'latin1');
+      const xrefIndirect20 = pdf20.parsePdf(
+        xrefPdf20('32 0 R'), 'x.pdf');
+      const xrefFake20 = pdf20.parsePdf(
+        xrefPdf20('(/XRef)', '/Encrypt 9 0 R'), 'xf.pdf');
+      if (xrefIndirect20.meta.title !== 'Xref Title' ||
+          !xrefIndirect20.passages.some(x =>
+            (x.en || '').includes('Xref trailer')) ||
+          xrefFake20.meta.title === 'Xref Title') {
+        console.log('FAIL pdf xref indirect type',
+          xrefIndirect20.meta, xrefFake20.meta); fail++; }
+      expectPdfThrow20('xref indirect encrypt',
+        xrefPdf20('/XRef', '/Encrypt 9 0 R'), 'encrypted');
+      // Outline action /S indirect: /GoTo chapters, an
+      // indirect /GoToR (or a string spelling /GoTo)
+      // skips instead of reading as an internal chapter.
+      const outlineS20 = (action, extra) => pdf20.parsePdf(
+        mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>'],
+          [3, page20(5)], [4, page20(6)],
+          [5, stream20('', 'BT /F1 12 Tf (First page text) Tj ET')],
+          [6, stream20('',
+            'BT /F1 12 Tf (Second page text) Tj ET')],
+          [7, helv20],
+          [8, '<< /Title (Outline S) >>'],
+          [9, '<< /Type /Outlines /First 10 0 R /Count 1 >>'],
+          [10, '<< /Title (Chapter Two) /Parent 9 0 R /A ' +
+            action + ' >>'],
+          ...(extra || []),
+        ]), 'os.pdf').meta.chapters.map(c => c.title).join(',');
+      const gotoAction20 = '<< /S 20 0 R /D [4 0 R /XYZ] >>';
+      if (outlineS20(gotoAction20, [[20, '/GoTo']]) !==
+            'Outline S,Chapter Two' ||
+          outlineS20(gotoAction20, [[20, '/GoToR']]) !==
+            'Outline S' ||
+          outlineS20(gotoAction20, [[20, '(/GoTo)']]) !==
+            'Outline S' ||
+          outlineS20('22 0 R',
+            [[22, '23 0 R'],
+             [23, '<< /S 20 0 R /D [4 0 R /XYZ] >>'],
+             [20, '21 0 R'], [21, '/GoTo']]) !==
+            'Outline S,Chapter Two') {
+        console.log('FAIL pdf outline indirect S'); fail++; }
+      const a85encode20 = (buf) => {
+        let out = '';
+        for (let i = 0; i < buf.length; i += 4) {
+          const chunk = buf.subarray(i, i + 4);
+          const padded = Buffer.concat(
+            [chunk, Buffer.alloc(4 - chunk.length)]);
+          let v = padded.readUInt32BE(0);
+          const chars = [];
+          for (let k = 0; k < 5; k++) {
+            chars.unshift(String.fromCharCode(33 + (v % 85)));
+            v = Math.floor(v / 85);
+          }
+          out += chars.join('').slice(0, chunk.length + 1);
+        }
+        return out;
+      };
+      const parmsContent20 =
+        'BT /F1 12 Tf (Parmed predictor text.) Tj ET';
+      const parmsPadded20 = parmsContent20 +
+        ' '.repeat((16 - parmsContent20.length % 16) % 16);
+      const parmsRows20 = [];
+      for (let i = 0; i < parmsPadded20.length; i += 16)
+        parmsRows20.push(Buffer.concat([Buffer.from([0]),
+          Buffer.from(parmsPadded20.slice(i, i + 16))]));
+      const parmsData20 = a85encode20(zlib20.deflateSync(
+        Buffer.concat(parmsRows20)));
+      const parmsBook20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, '<< /Filter [/ASCII85Decode /FlateDecode] ' +
+          '/DecodeParms [null << /Predictor 12 /Columns 16 >>] ' +
+          '/Length ' + parmsData20.length + ' >>\nstream\n' +
+          parmsData20 + '\nendstream'],
+        [7, helv20],
+        [8, '<< /Title (Parms Book) >>'],
+      ]), 'p.pdf');
+      if (!parmsBook20.passages.some(x =>
+            (x.en || '').includes('Parmed predictor'))) {
+        console.log('FAIL pdf decodeparms array',
+          parmsBook20.passages); fail++; }
+      // Filter chains through indirect references: the
+      // /Filter value, its array entries, /DecodeParms,
+      // and its entries may each be a reference or a
+      // reference chain to the name/array/dict. A null
+      // filter slot keeps DecodeParms alignment; an
+      // unresolved entry is a named unsupported filter,
+      // never a dropped slot shifting later parms.
+      const filterChainBytes20 = (dict, extra, data) =>
+        mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [3, page20(5)],
+          [5, '<< ' + dict + ' /Length ' +
+            (data || parmsData20).length + ' >>\nstream\n' +
+            (data || parmsData20) + '\nendstream'],
+          [7, helv20],
+          [8, '<< /Title (Filter Chain) >>'],
+          ...(extra || []),
+        ]);
+      const filterChainText20 = (dict, extra, data) =>
+        pdf20.parsePdf(filterChainBytes20(dict, extra, data),
+          'fc.pdf').passages.map(x => x.en || '').join('|');
+      const flateOnly20 = zlib20.deflateSync(Buffer.from(
+        'BT /F1 12 Tf (Parmed predictor text.) Tj ET'))
+        .toString('latin1');
+      if (!filterChainText20(
+            '/Filter [9 0 R 10 0 R] /DecodeParms 11 0 R',
+            [[9, '/ASCII85Decode'], [10, '12 0 R'],
+             [12, '/FlateDecode'], [11, '13 0 R'],
+             [13, '[null 14 0 R]'],
+             [14, '<< /Predictor 12 /Columns 16 >>']])
+            .includes('Parmed predictor') ||
+          !filterChainText20(
+            '/Filter 9 0 R /DecodeParms ' +
+            '[null << /Predictor 12 /Columns 16 >>]',
+            [[9, '10 0 R'],
+             [10, '[/ASCII85Decode /FlateDecode]']])
+            .includes('Parmed predictor') ||
+          !filterChainText20(
+            '/Filter [/ASCII85Decode null /FlateDecode] ' +
+            '/DecodeParms [null null ' +
+            '<< /Predictor 12 /Columns 16 >>]')
+            .includes('Parmed predictor') ||
+          !filterChainText20('/Filter 9 0 R',
+            [[9, '10 0 R'], [10, '/FlateDecode']], flateOnly20)
+            .includes('Parmed predictor')) {
+        console.log('FAIL pdf filter chain indirect'); fail++; }
+      expectPdfThrow20('filter unresolved entry',
+        filterChainBytes20('/Filter [9 0 R]'),
+        'unsupported stream filter');
+      // Later-ObjStm fixpoint + cache poisoning: a
+      // container's /Type name, /Filter chain, /DecodeParms
+      // chain, and /N + /First integers may be compressed
+      // inside a LATER object stream (or revised by one).
+      // A single file-order pass skipped the earlier
+      // container forever, and the chain predecessors it
+      // resolved on the way cached a premature undefined
+      // that poisoned post-expansion lookups (font
+      // /BaseFont, content /Filter) even after the
+      // terminal object expanded.
+      const objStmEntries20 = (num, entries, type, filter) => {
+        let head = '', body = '';
+        for (const [n, b] of entries) {
+          head += n + ' ' + body.length + ' ';
+          body += b + ' ';
+        }
+        const data = zlib20.deflateSync(Buffer.from(head + body));
+        return [num, '<< /Type ' + (type || '/ObjStm') +
+          ' /N ' + entries.length + ' /First ' + head.length +
+          ' /Filter ' + (filter || '/FlateDecode') +
+          ' /Length ' + data.length + ' >>\nstream\n' +
+          data.toString('latin1') + '\nendstream'];
+      };
+      const fixpointText20 = objs => pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+        [7, helv20],
+        [8, '<< /Title (Fixpoint Book) >>'],
+        ...objs,
+      ]), 'fx.pdf').passages.map(x => x.en || '').join('|');
+      const earlyPageStm20 = (type, filter) =>
+        objStmEntries20(20, [[3, page20(5)]], type, filter);
+      if (!fixpointText20([
+            earlyPageStm20('21 0 R'),
+            objStmEntries20(30, [[21, '/ObjStm']]),
+          ]).includes('Compressed page') ||
+          !fixpointText20([
+            [21, '22 0 R'], earlyPageStm20('21 0 R'),
+            objStmEntries20(30, [[22, '/ObjStm']]),
+          ]).includes('Compressed page') ||
+          !fixpointText20([
+            [21, '/Foo'], earlyPageStm20('21 0 R'),
+            objStmEntries20(30, [[21, '/ObjStm']]),
+          ]).includes('Compressed page') ||
+          !fixpointText20([
+            [21, '22 0 R'],
+            earlyPageStm20('/ObjStm', '21 0 R'),
+            objStmEntries20(30, [[22, '/FlateDecode']]),
+          ]).includes('Compressed page') ||
+          !fixpointText20([
+            [21, '22 0 R'],
+            earlyPageStm20('/ObjStm', '21 0 R'),
+            objStmEntries20(30, [[22, '[/FlateDecode]']]),
+          ]).includes('Compressed page')) {
+        console.log('FAIL pdf later objstm fixpoint');
+        fail++; }
+      // Deep dependency chain: each container's /Type
+      // name sits in the next container, twelve deep;
+      // the page dict in the first must still expand.
+      {
+        const objs20 = [earlyPageStm20('200 0 R')];
+        for (let i = 0; i < 12; i++)
+          objs20.push(objStmEntries20(101 + i,
+            [[200 + i, '/ObjStm']],
+            i === 11 ? '/ObjStm' : (201 + i) + ' 0 R'));
+        if (!fixpointText20(objs20)
+            .includes('Compressed page')) {
+          console.log('FAIL pdf objstm fixpoint chain');
+          fail++; }
+      }
+      // Cache poisoning past expansion: a junk container
+      // resolving /Type 21 0 R (21 -> 22, 22 still
+      // compressed) must not leave 21 cached undefined
+      // for the font's /BaseFont 21 0 R once 22 expands
+      // to /Symbol; likewise a junk /Filter 21 0 R must
+      // not poison the content stream's /Filter 21 0 R
+      // once 22 expands to [/FlateDecode].
+      const namePoison20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, '<< /Type /Page /Parent 2 0 R /Contents 5 0 R ' +
+          '/Resources << /Font << /F1 7 0 R /F2 12 0 R >> >> >>'],
+        [5, stream20('', 'BT /F1 12 Tf (abc) Tj ' +
+          '/F2 12 Tf (Readable text here.) Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont 21 0 R >>'],
+        [12, helv20],
+        [8, '<< /Title (Name Poison) >>'],
+        [21, '22 0 R'],
+        objStmEntries20(20, [[40, '<< /X 1 >>']], '21 0 R'),
+        objStmEntries20(30, [[22, '/Symbol']]),
+      ]), 'np.pdf');
+      const derefPoison20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, '<< /Filter 21 0 R /Length ' + flateOnly20.length +
+          ' >>\nstream\n' + flateOnly20 + '\nendstream'],
+        [7, helv20],
+        [8, '<< /Title (Deref Poison) >>'],
+        [21, '22 0 R'],
+        objStmEntries20(20, [[40, '<< /X 1 >>']],
+          '/ObjStm', '21 0 R'),
+        objStmEntries20(30, [[22, '[/FlateDecode]']]),
+      ]), 'dp.pdf');
+      if (!indirectText20(namePoison20)
+            .includes('Readable text here.') ||
+          indirectText20(namePoison20).includes('abc') ||
+          !namePoison20.meta.note.includes('glyphs') ||
+          !indirectText20(derefPoison20)
+            .includes('Parmed predictor')) {
+        console.log('FAIL pdf name/deref cache poisoning',
+          namePoison20.passages, derefPoison20.passages);
+        fail++; }
+      // ObjStm /N + /First as indirect integers: direct
+      // objects, a reference chain, and integers
+      // compressed in a later container. A direct-only
+      // read took them as 0 and skipped the container.
+      const nFirstStm20 = [20,
+        '<< /Type /ObjStm /N 21 0 R /First 22 0 R ' +
+        '/Filter /FlateDecode /Length ' +
+        objStmData20.length + ' >>\nstream\n' +
+        objStmData20.toString('latin1') + '\nendstream'];
+      if (!fixpointText20([
+            nFirstStm20, [21, '23 0 R'], [23, '1'],
+            [22, '4'],
+          ]).includes('Compressed page') ||
+          !fixpointText20([
+            nFirstStm20,
+            objStmEntries20(30, [[21, '1'], [22, '4']]),
+          ]).includes('Compressed page')) {
+        console.log('FAIL pdf objstm N/First indirect ints');
+        fail++; }
+      // /DecodeParms integers indirect: Predictor /
+      // Columns / Colors / BitsPerComponent as integer
+      // objects (Columns through a chain), over PNG-Sub
+      // rows that garble if Predictor defaults to none
+      // or Columns to 1; and an ObjStm whose DecodeParms
+      // dict chain lands in a later container (the first
+      // decode garbles the head, the retry must
+      // re-decode, not serve the garbled bytes cached).
+      const predictorRows20 = (text, cols) => {
+        const padded = text +
+          ' '.repeat((cols - text.length % cols) % cols);
+        const rows = [];
+        for (let i = 0; i < padded.length; i += cols) {
+          const row = Buffer.from(padded.slice(i, i + cols));
+          const enc = Buffer.alloc(cols + 1);
+          enc[0] = 1; // PNG Sub
+          for (let k = 0; k < cols; k++)
+            enc[k + 1] = (row[k] - (k ? row[k - 1] : 0)) & 0xff;
+          rows.push(enc);
+        }
+        return Buffer.concat(rows);
+      };
+      const parmsIntData20 = zlib20.deflateSync(
+        predictorRows20(parmsContent20, 16)).toString('latin1');
+      const parmsIntBook20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, '<< /Filter /FlateDecode /DecodeParms ' +
+          '<< /Predictor 21 0 R /Columns 22 0 R ' +
+          '/Colors 23 0 R /BitsPerComponent 24 0 R >> ' +
+          '/Length ' + parmsIntData20.length +
+          ' >>\nstream\n' + parmsIntData20 + '\nendstream'],
+        [7, helv20],
+        [8, '<< /Title (Parms Ints) >>'],
+        [21, '12'], [22, '25 0 R'], [25, '16'],
+        [23, '1'], [24, '8'],
+      ]), 'pi.pdf');
+      const objStmParmsData20 = zlib20.deflateSync(
+        predictorRows20('3 0 ' + page20(5), 16))
+        .toString('latin1');
+      if (!parmsIntBook20.passages.some(x =>
+            (x.en || '').includes('Parmed predictor')) ||
+          !fixpointText20([
+            [21, '22 0 R'],
+            [20, '<< /Type /ObjStm /N 1 /First 4 ' +
+              '/Filter /FlateDecode /DecodeParms 21 0 R ' +
+              '/Length ' + objStmParmsData20.length +
+              ' >>\nstream\n' + objStmParmsData20 +
+              '\nendstream'],
+            objStmEntries20(30,
+              [[22, '<< /Predictor 12 /Columns 16 >>']]),
+          ]).includes('Compressed page')) {
+        console.log('FAIL pdf decodeparms indirect ints',
+          parmsIntBook20.passages);
+        fail++; }
+      // Stale-success revision (validator NO-GO build
+      // 20): a container that expanded PARTIALLY on a
+      // stale dependency value must re-expand when a
+      // later ObjStm revises it — /N 1 -> 2 (font was
+      // lost), /First pointing into the body -> head
+      // length (page was lost) — and a dependency
+      // revised AWAY (/Type -> /Foo, /Filter ->
+      // /ASCII85Decode, /First -> into the body) must
+      // remove its contributions, falling back to any
+      // earlier direct revision. Controls carry the
+      // correct value from the start.
+      const staleText20 = objs => {
+        try {
+          return pdf20.parsePdf(mkPdf20([
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            [5, stream20('',
+              'BT /F1 12 Tf (Compressed page) Tj ET')],
+            [8, '<< /Title (Stale Success) >>'],
+            ...objs,
+          ]), 'ss.pdf').passages.map(x => x.en || '').join('|');
+        } catch (e) { return 'THROW: ' + e.message; }
+      };
+      const staleStm20 = (num, fields, entries) => {
+        let head = '', body = '';
+        for (const [n, b] of entries ||
+            [[3, page20(5)], [7, helv20]]) {
+          head += n + ' ' + body.length + ' ';
+          body += b + ' ';
+        }
+        const data = zlib20.deflateSync(
+          Buffer.from(head + body));
+        return [num, '<< ' + fields(head.length) +
+          ' /Length ' + data.length + ' >>\nstream\n' +
+          data.toString('latin1') + '\nendstream'];
+      };
+      const nStale20 = staleStm20(20, first =>
+        '/Type /ObjStm /N 21 0 R /First ' + first +
+        ' /Filter /FlateDecode');
+      const firstStale20 = staleStm20(20, () =>
+        '/Type /ObjStm /N 2 /First 22 0 R ' +
+        '/Filter /FlateDecode');
+      const headLen20 = (() => {
+        let head = '', body = '';
+        for (const [n, b] of [[3, page20(5)], [7, helv20]]) {
+          head += n + ' ' + body.length + ' ';
+          body += b + ' ';
+        }
+        return head.length;
+      })();
+      const typeStale20 = staleStm20(20, first =>
+        '/Type 21 0 R /N 2 /First ' + first +
+        ' /Filter /FlateDecode');
+      const filterStale20 = staleStm20(20, first =>
+        '/Type /ObjStm /N 2 /First ' + first +
+        ' /Filter 21 0 R');
+      if (!staleText20([[21, '1'], nStale20,
+            objStmEntries20(30, [[21, '2']])])
+            .includes('Compressed page') ||
+          !staleText20([[21, '2'], nStale20])
+            .includes('Compressed page') ||
+          !staleText20([[22, String(headLen20 + 30)],
+            firstStale20,
+            objStmEntries20(30, [[22, String(headLen20)]])])
+            .includes('Compressed page') ||
+          !staleText20([[22, String(headLen20)], firstStale20])
+            .includes('Compressed page') ||
+          staleText20([[22, String(headLen20)], firstStale20,
+            objStmEntries20(30,
+              [[22, String(headLen20 + 30)]])])
+            .includes('Compressed page') ||
+          staleText20([[21, '/ObjStm'], typeStale20,
+            objStmEntries20(30, [[21, '/Foo']])])
+            .includes('Compressed page') ||
+          staleText20([[21, '/FlateDecode'], filterStale20,
+            objStmEntries20(30, [[21, '/ASCII85Decode']])])
+            .includes('Compressed page') ||
+          staleText20([[21, '/ObjStm'], typeStale20,
+            objStmEntries20(30, [[21, '<< /X 1 >>']])])
+            .includes('Compressed page')) {
+        console.log('FAIL pdf stale-success revision');
+        fail++; }
+      // Removal falls back to the earlier direct
+      // revision, not to a hole: direct page text
+      // returns when the overriding container's /Type
+      // revises away.
+      const fallback20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)], [7, helv20],
+        [5, stream20('', 'BT /F1 12 Tf (Direct page) Tj ET')],
+        [6, stream20('',
+          'BT /F1 12 Tf (Compressed page) Tj ET')],
+        [8, '<< /Title (Fallback) >>'],
+        [21, '/ObjStm'],
+        staleStm20(20, first =>
+          '/Type 21 0 R /N 2 /First ' + first +
+          ' /Filter /FlateDecode',
+          [[3, page20(6)], [7, helv20]]),
+        objStmEntries20(30, [[21, '/Foo']]),
+      ]), 'fb.pdf');
+      if (!fallback20.passages.some(x =>
+            (x.en || '').includes('Direct page')) ||
+          fallback20.passages.some(x =>
+            (x.en || '').includes('Compressed page'))) {
+        console.log('FAIL pdf contribution fallback',
+          fallback20.passages);
+        fail++; }
+      // Junk-retry budget starvation (validator NO-GO
+      // build 20): retry work must not re-spend the
+      // aggregate pair / decoded-stream budgets. A
+      // legit container pending on /Type 31 sits ahead
+      // of two junk ObjStms; one wake revising the
+      // junk's DecodeParms Predictor retries them
+      // before the final container supplies 31.
+      // Controls omit the wake. Pairs: junk /N 150000
+      // invalid head pairs each (2x150k of the 400k
+      // aggregate; re-charging retries starved the
+      // legit container). Streams: junk decoding to
+      // 50MiB each (100MiB of the 192MiB aggregate;
+      // re-charging the re-decode poisoned the cap).
+      const legitStale20 = staleStm20(20, first =>
+        '/Type 31 0 R /N 2 /First ' + first +
+        ' /Filter /FlateDecode');
+      const junkPairs20 = num => {
+        const head = 'x y '.repeat(150000);
+        const data = zlib20.deflateSync(
+          Buffer.from(head + '<< /X 1 >>'));
+        return [num, '<< /Type /ObjStm /N 150000 /First ' +
+          head.length + ' /Filter /FlateDecode ' +
+          '/DecodeParms << /Predictor 21 0 R /Columns 16 >>' +
+          ' /Length ' + data.length + ' >>\nstream\n' +
+          data.toString('latin1') + '\nendstream'];
+      };
+      const junkStream20 = num => {
+        const data = zlib20.deflateSync(Buffer.concat([
+          Buffer.from('x y '),
+          Buffer.alloc(50 * 1024 * 1024, 0x20)]), {level: 1});
+        return [num, '<< /Type /ObjStm /N 1 /First 4 ' +
+          '/Filter /FlateDecode /DecodeParms ' +
+          '<< /Predictor 21 0 R /Columns 16 >> /Length ' +
+          data.length + ' >>\nstream\n' +
+          data.toString('latin1') + '\nendstream'];
+      };
+      const starveObjs20 = junk => [[21, '1'], legitStale20,
+        junk(40), junk(41)];
+      if (!staleText20([...starveObjs20(junkPairs20),
+            objStmEntries20(50, [[31, '/ObjStm']])])
+            .includes('Compressed page') ||
+          !staleText20([...starveObjs20(junkPairs20),
+            objStmEntries20(45, [[21, '12']]),
+            objStmEntries20(50, [[31, '/ObjStm']])])
+            .includes('Compressed page') ||
+          !staleText20([...starveObjs20(junkStream20),
+            objStmEntries20(50, [[31, '/ObjStm']])])
+            .includes('Compressed page') ||
+          !staleText20([...starveObjs20(junkStream20),
+            objStmEntries20(45, [[21, '12']]),
+            objStmEntries20(50, [[31, '/ObjStm']])])
+            .includes('Compressed page')) {
+        console.log('FAIL pdf junk-retry starvation');
+        fail++; }
+      // Dependency-cycle oscillation (validator NO-GO
+      // build 20): two containers whose /Type names
+      // revise each other (A installs 22=/ObjStm, B
+      // installs 21=/Foo, direct 21=/ObjStm, 22=/Foo)
+      // oscillate expanded<->empty, re-applying A's
+      // whole contribution set per cycle. Pairs-cache
+      // hits made attempt work ~0, so application /
+      // invalidation / wake scans must charge the wake
+      // budget per number touched or a 9KB file with
+      // 2000 junk entries hangs ~44s. Timed: must
+      // degrade (frozen containers, readable or named
+      // throw) fast.
+      {
+        const cycleEntries20 = [[3, page20(5)], [7, helv20],
+          [22, '/ObjStm']];
+        for (let i = 0; i < 2000; i++)
+          cycleEntries20.push([1000 + i, '1']);
+        const cycleBytes20 = mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [5, stream20('',
+            'BT /F1 12 Tf (Compressed page) Tj ET')],
+          [8, '<< /Title (Cycle) >>'],
+          [21, '/ObjStm'], [22, '/Foo'],
+          staleStm20(20, first =>
+            '/Type 21 0 R /N ' + cycleEntries20.length +
+            ' /First ' + first + ' /Filter /FlateDecode',
+            cycleEntries20),
+          staleStm20(30, first =>
+            '/Type 22 0 R /N 1 /First ' + first +
+            ' /Filter /FlateDecode', [[21, '/Foo']]),
+        ]);
+        const cycleT0 = Date.now();
+        try { pdf20.parsePdf(cycleBytes20, 'cy.pdf'); }
+        catch (e) { /* frozen parity: named throw is fine */ }
+        const cycleMs = Date.now() - cycleT0;
+        if (cycleMs > 2000) {
+          console.log('FAIL pdf objstm cycle oscillation',
+            cycleMs + 'ms');
+          fail++; }
+      }
+      // DecodeParms plan quadratic + distinct-stream
+      // aggregate evasion (validator NO-GO build 20):
+      // plan resolution was entries x parms-dict-size
+      // uncharged (2000 null filter slots + 2000-entry
+      // parms array naming one junk-key dict: 6.7s
+      // single attempt, amplified per cycle when a
+      // dependency revision forced plan re-resolution);
+      // and distinct junk containers each inflating
+      // 60MiB evaded the aggregate cap (charged only
+      // after successful decode, cap throw after the
+      // inflate, next container repeated it: 10
+      // containers 4.1s, 30 containers 11.6s, book
+      // readable throughout). Plan is now linear
+      // (32-entry cap, memoized one-pass parms ints,
+      // plan work charged) and decode work charges
+      // the aggregate cap once per revision including
+      // failures, remaining aggregate bounding the
+      // inflate budget (expansion/post-expansion pools
+      // separate so junk containers cannot starve
+      // content). Timed, direct page must stay readable.
+      {
+        const parmsJunk20 = e => {
+          let junk = '';
+          for (let i = 0; i < e; i++)
+            junk += '/J' + i + ' ' + i + ' ';
+          return '<< ' + junk +
+            '/Predictor 1 /Columns 16 >>';
+        };
+        const directObjs20 = [
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [3, page20(5)], [7, helv20],
+          [5, stream20('',
+            'BT /F1 12 Tf (Readable page) Tj ET')],
+          [8, '<< /Title (Plan Flood) >>'],
+        ];
+        const timedReadable20 = (label, bytes, capMs) => {
+          const t0 = Date.now();
+          let ok = false;
+          try {
+            ok = pdf20.parsePdf(bytes, 'pf.pdf').passages
+              .some(x => (x.en || '').includes('Readable page'));
+          } catch (e) { ok = false; }
+          const ms = Date.now() - t0;
+          if (!ok || ms > capMs) {
+            console.log('FAIL pdf ' + label, ms + 'ms',
+              ok ? '' : 'unreadable');
+            fail++; }
+        };
+        // Single attempt, e=2000 null slots.
+        {
+          const e = 2000;
+          const data = zlib20.deflateSync(
+            Buffer.from('x y << /X 1 >>'));
+          timedReadable20('parms plan single', mkPdf20([
+            ...directObjs20,
+            [11, parmsJunk20(e)],
+            [20, '<< /Type /ObjStm /N 1 /First 4 /Filter [' +
+              'null '.repeat(e) + '/FlateDecode] ' +
+              '/DecodeParms [' + '11 0 R '.repeat(e) +
+              'null] /Length ' + data.length +
+              ' >>\nstream\n' + data.toString('latin1') +
+              '\nendstream'],
+          ]), 2000);
+        }
+        // Parms-flip cycle, e=20 slots under the cap:
+        // B revises the parms object (identical text)
+        // each cycle, forcing A plan re-resolution.
+        {
+          const e = 20;
+          const parms = parmsJunk20(e);
+          timedReadable20('parms plan cycle', mkPdf20([
+            ...directObjs20,
+            [21, '/ObjStm'], [22, '/Foo'], [23, parms],
+            staleStm20(20, first =>
+              '/Type 21 0 R /N 1 /First ' + first +
+              ' /Filter [' + 'null '.repeat(e) +
+              '/FlateDecode] /DecodeParms [' +
+              '23 0 R '.repeat(e) + 'null]',
+              [[22, '/ObjStm']]),
+            staleStm20(30, first =>
+              '/Type 22 0 R /N 2 /First ' + first +
+              ' /Filter /FlateDecode',
+              [[21, '/Foo'], [23, parms]]),
+          ]), 2000);
+        }
+        // Distinct large streams, success + failure.
+        for (const [label, filter] of [
+            ['distinct stream success', '/FlateDecode'],
+            ['distinct stream failure',
+              '[/FlateDecode /FooDecode]']]) {
+          const data = zlib20.deflateSync(
+            Buffer.alloc(60 * 1024 * 1024, 0), {level: 1});
+          const objs = [...directObjs20];
+          for (let i = 0; i < 10; i++)
+            objs.push([100 + i,
+              '<< /Type /ObjStm /N 1 /First 4 /Filter ' +
+              filter + ' /Length ' + data.length +
+              ' >>\nstream\n' + data.toString('latin1') +
+              '\nendstream']);
+          timedReadable20(label, mkPdf20(objs), 2500);
+        }
+        // Non-Flate decoders + chain sum + downstream
+        // parse floods (validator NO-GO build 20):
+        // LZW/ASCII85/RunLength decoded into number[]
+        // ignoring the aggregate budget (~4s and
+        // >1.3GB RSS per 60MiB, ASCII85 'z' bypassing
+        // the per-stream cap, chain work charging only
+        // the largest intermediate); paragraph joining
+        // quadratic (2MiB dense content 20s); downstream
+        // latin1+tokenize of the decoded aggregate
+        // ~70ns/B (10x60MiB content pages 13.7s).
+        // Decoders are now budget-bounded typed-array
+        // sinks with summed stage work, joining is
+        // parts-accumulated, latin1 is apply-chunked,
+        // long gaps regex-skipped, and downstream
+        // parsing charges a 32MB aggregate budget
+        // (pages past it drop by name). Timed, readable
+        // direct page asserted.
+        const rlJunk20 = num => {
+          const rl = Buffer.alloc(491520 * 2);
+          for (let i = 0; i < 491520; i++) {
+            rl[2 * i] = 129; rl[2 * i + 1] = 0;
+          }
+          return [num, '<< /Type /ObjStm /N 1 /First 4 ' +
+            '/Filter /RunLengthDecode /Length ' + rl.length +
+            ' >>\nstream\n' + rl.toString('latin1') +
+            '\nendstream'];
+        };
+        timedReadable20('runlength distinct x10', mkPdf20([
+          ...directObjs20,
+          ...Array.from({length: 10}, (_, i) =>
+            rlJunk20(100 + i)),
+        ]), 2500);
+        {
+          const zData = zlib20.deflateSync(
+            Buffer.alloc(20 * 1024 * 1024, 0x7a));
+          timedReadable20('ascii85 z chain cap', mkPdf20([
+            ...directObjs20,
+            [20, '<< /Type /ObjStm /N 1 /First 4 /Filter ' +
+              '[/FlateDecode /ASCII85Decode] /Length ' +
+              zData.length + ' >>\nstream\n' +
+              zData.toString('latin1') + '\nendstream'],
+          ]), 2500);
+          const unit = Buffer.concat([Buffer.from([127]),
+            Buffer.alloc(128, 0x41)]);
+          const chainData = zlib20.deflateSync(Buffer.concat(
+            Array.from({length: 465000}, () => unit)));
+          timedReadable20('runlength chain x5 summed', mkPdf20([
+            ...directObjs20,
+            [20, '<< /Type /ObjStm /N 1 /First 4 /Filter ' +
+              '[/FlateDecode /RunLengthDecode ' +
+              '/RunLengthDecode /RunLengthDecode ' +
+              '/RunLengthDecode /RunLengthDecode] /Length ' +
+              chainData.length + ' >>\nstream\n' +
+              chainData.toString('latin1') + '\nendstream'],
+          ]), 2500);
+        }
+        {
+          const line = 'BT /F1 12 Tf (word word word) Tj ET\n';
+          const content = line.repeat(
+            Math.floor(2 * 1024 * 1024 / line.length));
+          const data = zlib20.deflateSync(Buffer.from(content));
+          const t0 = Date.now();
+          const dense = pdf20.parsePdf(mkPdf20([
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            [3, page20(5)], [7, helv20],
+            [5, '<< /Filter /FlateDecode /Length ' +
+              data.length + ' >>\nstream\n' +
+              data.toString('latin1') + '\nendstream'],
+            [8, '<< /Title (Dense) >>'],
+          ]), 'dense.pdf');
+          if (Date.now() - t0 > 2500 ||
+              !dense.passages.some(x =>
+                (x.en || '').includes('word word'))) {
+            console.log('FAIL pdf dense paragraph join',
+              (Date.now() - t0) + 'ms');
+            fail++; }
+        }
+        {
+          const zeros = zlib20.deflateSync(
+            Buffer.alloc(60 * 1024 * 1024, 0), {level: 1});
+          const objs = [
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [7, helv20],
+            [8, '<< /Title (Flood) >>'],
+            [3, page20(5)],
+            [5, stream20('',
+              'BT /F1 12 Tf (Readable page) Tj ET')],
+          ];
+          const kids = ['3 0 R'];
+          for (let i = 0; i < 10; i++) {
+            kids.push((10 + i) + ' 0 R');
+            objs.push([10 + i, page20(100 + i)]);
+            objs.push([100 + i,
+              '<< /Filter /FlateDecode /Length ' +
+              zeros.length + ' >>\nstream\n' +
+              zeros.toString('latin1') + '\nendstream']);
+          }
+          objs.push([2, '<< /Type /Pages /Kids [' +
+            kids.join(' ') + '] /Count 11 >>']);
+          timedReadable20('content parse flood',
+            mkPdf20(objs), 2500);
+          timedReadable20('xmp parse flood', mkPdf20([
+            [1, '<< /Type /Catalog /Pages 2 0 R ' +
+              '/Metadata 9 0 R >>'],
+            [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            [3, page20(5)], [7, helv20],
+            [5, stream20('',
+              'BT /F1 12 Tf (Readable page) Tj ET')],
+            [8, '<< /Title (Probe) >>'],
+            [9, '<< /Type /Metadata /Subtype /XML ' +
+              '/Filter /FlateDecode /Length ' + zeros.length +
+              ' >>\nstream\n' + zeros.toString('latin1') +
+              '\nendstream'],
+          ]), 2500);
+        }
+        // Adjacent floods (validator NO-GO build 20):
+        // TJ kern endsWith rope-flatten quadratic;
+        // ASCII85 non-'z' groups ~10x charged work;
+        // predictor Columns=1 row allocation;
+        // token/string-dense content inside the parse
+        // budget; ASCIIHex output-only charging;
+        // metadata strings decoded in full before
+        // slicing. Line parts + tracked last char,
+        // inline A85 groups + input work charge,
+        // index-based predictor + per-row charge,
+        // 32MB parse budget + 24M shown-text budget
+        // with oversize-token rejection, typed
+        // literal/hex range decoders, capped metadata
+        // decode. Timed, readable asserted.
+        {
+          const floodPage20 = content => {
+            const data = zlib20.deflateSync(
+              Buffer.from(content));
+            return mkPdf20([
+              [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+              [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] ' +
+                '/Count 2 >>'],
+              [3, page20(5)], [4, page20(6)], [7, helv20],
+              [5, stream20('',
+                'BT /F1 12 Tf (Readable page) Tj ET')],
+              [6, '<< /Filter /FlateDecode /Length ' +
+                data.length + ' >>\nstream\n' +
+                data.toString('latin1') + '\nendstream'],
+              [8, '<< /Title (Probe) >>'],
+            ]);
+          };
+          timedReadable20('tj kern flood', floodPage20(
+            'BT /F1 12 Tf ' + '[(a)-200]TJ '.repeat(100000) +
+            'ET'), 2500);
+          timedReadable20('literal string flood',
+            floodPage20('BT /F1 12 Tf (' +
+              'a'.repeat(60 * 1024 * 1024) + ') Tj ET'), 2500);
+          timedReadable20('hex string flood', floodPage20(
+            'BT /F1 12 Tf <' + '61'.repeat(30 * 1024 * 1024) +
+            '> Tj ET'), 2500);
+          timedReadable20('tj token flood', floodPage20(
+            'BT /F1 12 Tf ' + '(a)Tj '.repeat(10000000) +
+            'ET'), 2500);
+          timedReadable20('name token flood', floodPage20(
+            '/F1 '.repeat(15000000)), 2500);
+          timedReadable20('operator token flood',
+            floodPage20('a '.repeat(30000000)), 2500);
+          const junkChain20 = (num, filter, payload) =>
+            [num, '<< /Type /ObjStm /N 1 /First 4 /Filter ' +
+              filter + ' /Length ' + payload.length +
+              ' >>\nstream\n' + payload.toString('latin1') +
+              '\nendstream'];
+          const a85Data = zlib20.deflateSync(
+            Buffer.alloc(64 * 1024 * 1024, 0x21));
+          timedReadable20('ascii85 group flood', mkPdf20([
+            ...directObjs20,
+            junkChain20(20,
+              '[/FlateDecode /ASCII85Decode]', a85Data),
+          ]), 2500);
+          timedReadable20('ascii85 group distinct x3',
+            mkPdf20([
+              ...directObjs20,
+              junkChain20(20,
+                '[/FlateDecode /ASCII85Decode]', a85Data),
+              junkChain20(21,
+                '[/FlateDecode /ASCII85Decode]', a85Data),
+              junkChain20(22,
+                '[/FlateDecode /ASCII85Decode]', a85Data),
+            ]), 2500);
+          const hexData = zlib20.deflateSync(
+            Buffer.alloc(60 * 1024 * 1024, 0x61));
+          timedReadable20('asciihex distinct x6', mkPdf20([
+            ...directObjs20,
+            ...[20, 21, 22, 23, 24, 25].map(num =>
+              junkChain20(num,
+                '[/FlateDecode /ASCIIHexDecode]', hexData)),
+          ]), 2500);
+          const predRows = Buffer.alloc(60 * 1024 * 1024);
+          for (let i = 0; i < 30 * 1024 * 1024; i++)
+            predRows[2 * i] = 2;
+          const predData = zlib20.deflateSync(predRows);
+          const predJunk20 = num => [num,
+            '<< /Type /ObjStm /N 1 /First 4 /Filter ' +
+            '/FlateDecode /DecodeParms << /Predictor 12 ' +
+            '/Columns 1 >> /Length ' + predData.length +
+            ' >>\nstream\n' + predData.toString('latin1') +
+            '\nendstream'];
+          timedReadable20('predictor cols1 x3', mkPdf20([
+            ...directObjs20,
+            predJunk20(20), predJunk20(21), predJunk20(22),
+          ]), 2500);
+          timedReadable20('metadata title flood', mkPdf20([
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            [3, page20(5)], [7, helv20],
+            [5, stream20('',
+              'BT /F1 12 Tf (Readable page) Tj ET')],
+            [8, '<< /Title (' + 'a'.repeat(20 * 1024 * 1024) +
+              ') >>'],
+          ]), 2500);
+        }
+        // Comment/LZW/RL/predictor-f0 floods
+        // (validator NO-GO build 20): comment skip
+        // searched LF and CR separately (EOF scan per
+        // comment when one terminator absent); LZW
+        // CLEAR reset looped 256 entries with input
+        // work charged zero; RunLength 1-byte literal
+        // runs allocated a subarray per byte with
+        // input uncharged; predictor filter-0 rows
+        // allocated a subarray per row. Single-scan
+        // comment skip, O(1) CLEAR reset, LZW/RL
+        // input-scanned work charged, inline RL
+        // literal copy, index-based filter-0 rows,
+        // per-page shown-text cap drops the page by
+        // name instead of rejecting the book.
+        {
+          const floodPage20 = content => {
+            const data = zlib20.deflateSync(
+              Buffer.from(content));
+            return mkPdf20([
+              [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+              [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] ' +
+                '/Count 2 >>'],
+              [3, page20(5)], [4, page20(6)], [7, helv20],
+              [5, stream20('',
+                'BT /F1 12 Tf (Readable page) Tj ET')],
+              [6, '<< /Filter /FlateDecode /Length ' +
+                data.length + ' >>\nstream\n' +
+                data.toString('latin1') + '\nendstream'],
+              [8, '<< /Title (Probe) >>'],
+            ]);
+          };
+          timedReadable20('lf comment flood', floodPage20(
+            'BT %x\n'.repeat(1000000)), 2500);
+          timedReadable20('cr comment flood', floodPage20(
+            'BT %x\r'.repeat(1000000)), 2500);
+          timedReadable20('literal 23MiB page drop',
+            floodPage20('BT /F1 12 Tf (' +
+              'a'.repeat(23 * 1024 * 1024) + ') Tj ET'), 2500);
+          const junkChain20 = (num, filter, payload, extra) =>
+            [num, '<< /Type /ObjStm /N 1 /First 4 /Filter ' +
+              filter + (extra || '') + ' /Length ' +
+              payload.length + ' >>\nstream\n' +
+              payload.toString('latin1') + '\nendstream'];
+          {
+            const codes = Math.floor(
+              64 * 1024 * 1024 * 8 / 9);
+            const buf = Buffer.alloc(Math.ceil(codes * 9 / 8));
+            let bitPos = 0;
+            for (let i = 0; i < codes; i++) {
+              for (let k = 8; k >= 0; k--) {
+                if ((256 >> k) & 1)
+                  buf[bitPos >> 3] |= 1 << (7 - (bitPos & 7));
+                bitPos++;
+              }
+            }
+            const payload = zlib20.deflateSync(buf);
+            timedReadable20('lzw clear flood x3', mkPdf20([
+              ...directObjs20,
+              ...[20, 21, 22].map(num => junkChain20(num,
+                '[/FlateDecode /LZWDecode]', payload)),
+            ]), 2500);
+          }
+          {
+            const rl = Buffer.alloc(64 * 1024 * 1024);
+            for (let i = 0; i < rl.length; i += 2) {
+              rl[i] = 0; rl[i + 1] = 0x78;
+            }
+            const payload = zlib20.deflateSync(rl);
+            timedReadable20('runlength literal pairs x3',
+              mkPdf20([
+                ...directObjs20,
+                ...[20, 21, 22].map(num => junkChain20(num,
+                  '[/FlateDecode /RunLengthDecode]', payload)),
+              ]), 2500);
+          }
+          {
+            const payload = zlib20.deflateSync(
+              Buffer.alloc(60 * 1024 * 1024));
+            timedReadable20('predictor filter0 cols1 x3',
+              mkPdf20([
+                ...directObjs20,
+                ...[20, 21, 22].map(num => junkChain20(num,
+                  '/FlateDecode', payload,
+                  ' /DecodeParms << /Predictor 12 ' +
+                  '/Columns 1 >>')),
+              ]), 2500);
+          }
+        }
+      }
+      // /EarlyChange indirect: LZW literal streams whose
+      // code-width timing distinguishes EarlyChange 0
+      // from 1 (a direct-only read defaulted 0 to on).
+      const lzwEncode20 = (text, early) => {
+        const codes = [256];
+        for (const ch of text) codes.push(ch.charCodeAt(0));
+        codes.push(257);
+        let tableLen = 258, codeBits = 9, prev = false;
+        const bits = [];
+        for (const code of codes) {
+          for (let k = codeBits - 1; k >= 0; k--)
+            bits.push((code >> k) & 1);
+          if (code === 256) {
+            tableLen = 258; codeBits = 9; prev = false;
+            continue;
+          }
+          if (code === 257) break;
+          if (prev) {
+            tableLen++;
+            if (tableLen >= (early
+                  ? (1 << codeBits) - 1 : 1 << codeBits) &&
+                codeBits < 12)
+              codeBits++;
+          }
+          prev = true;
+        }
+        while (bits.length % 8) bits.push(0);
+        const out = Buffer.alloc(bits.length / 8);
+        bits.forEach((b, i) => {
+          if (b) out[i >> 3] |= 1 << (7 - (i & 7));
+        });
+        return out.toString('latin1');
+      };
+      const lzwContent20 = 'BT /F1 12 Tf (' +
+        'Lzw early change text. '.repeat(40) + ') Tj ET';
+      const lzwBook20 = early => {
+        const data = lzwEncode20(lzwContent20, early);
+        return pdf20.parsePdf(mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [3, page20(5)],
+          [5, '<< /Filter /LZWDecode /DecodeParms ' +
+            '<< /EarlyChange 21 0 R >> /Length ' +
+            data.length + ' >>\nstream\n' + data +
+            '\nendstream'],
+          [7, helv20],
+          [8, '<< /Title (LZW Early) >>'],
+          [21, early ? '1' : '0'],
+        ]), 'lzw.pdf');
+      };
+      if (!lzwBook20(false).passages.some(x =>
+            (x.en || '').includes('Lzw early change')) ||
+          !lzwBook20(true).passages.some(x =>
+            (x.en || '').includes('Lzw early change'))) {
+        console.log('FAIL pdf EarlyChange indirect int');
+        fail++; }
+      // /Differences indirect integer reset: a reference
+      // to a bare-integer object (or a chain to one, or
+      // a signed integer object) resets the code for the
+      // following name instead of occupying a code as an
+      // undecodable glyph — including a reset back into
+      // range after codes past 255.
+      const diffResetFont20 = diffs =>
+        '<< /Type /Font /Subtype /Type1 ' +
+        '/BaseFont /Helvetica /Encoding << ' +
+        '/Differences [' + diffs + '] >> >>';
+      const diffResetText20 = (diffs, extra) =>
+        indirectText20(pdf20.parsePdf(onePage20(
+          'BT /F1 12 Tf (ac xyz) Tj ET',
+          diffResetFont20(diffs), extra), 'dr2.pdf'));
+      if (diffResetText20('97 /alpha 9 0 R /gamma',
+            [[9, '10 0 R'], [10, '99']]) !== 'αγ xyz' ||
+          diffResetText20('97 /alpha 9 0 R /gamma',
+            [[9, '+99']]) !== 'αγ xyz' ||
+          diffResetText20(
+            '97 /alpha 300 /beta 9 0 R /gamma',
+            [[9, '99']]) !== 'αγ xyz') {
+        console.log('FAIL pdf differences indirect int reset',
+          diffResetText20('97 /alpha 9 0 R /gamma',
+            [[9, '10 0 R'], [10, '99']]));
+        fail++; }
+      const dropped20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>'],
+        [3, page20(5)], [4, page20(6)],
+        [5, stream20('', 'BT /F1 12 Tf (Kept page text.) Tj ET')],
+        [6, '<< /Filter /JBIG2Decode /Length 4 >>\n' +
+          'stream\njunk\nendstream'],
+        [7, helv20],
+        [8, '<< /Title (Dropped Book) >>'],
+      ]), 'dr.pdf');
+      if (!dropped20.passages.some(x =>
+            (x.en || '').includes('Kept page')) ||
+          !dropped20.meta.note.includes(
+            '1 page could not be extracted') ||
+          !dropped20.meta.note.includes('JBIG2Decode')) {
+        console.log('FAIL pdf dropped page note',
+          dropped20.meta.note); fail++; }
+      // 5. Recursion depth caps throw named errors.
+      const deepTreeObjs20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [100 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, stream20('', 'BT /F1 12 Tf (Deep text.) Tj ET')],
+        [7, helv20],
+        [8, '<< /Title (Deep Book) >>'],
+      ];
+      for (let n = 100; n < 200; n++)
+        deepTreeObjs20.push([n, '<< /Type /Pages /Kids [' +
+          (n === 199 ? 3 : n + 1) + ' 0 R] /Count 1 >>']);
+      expectPdfThrow20('deep page tree',
+        mkPdf20(deepTreeObjs20), 'page tree nested too deeply');
+      expectPdfThrow20('nested content array', onePage20(
+        'BT /F1 12 Tf ' + '['.repeat(100) + '(x)' +
+        ']'.repeat(100) + ' TJ ET', helv20),
+        'content stream nested too deeply');
+      const deepOutlineObjs20 = [
+        [1, '<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [3, page20(5)],
+        [5, stream20('', 'BT /F1 12 Tf (Outline text.) Tj ET')],
+        [7, helv20],
+        [8, '<< /Title (Deep Outline) >>'],
+        [9, '<< /Type /Outlines /First 10 0 R >>'],
+      ];
+      for (let n = 10; n < 50; n++)
+        deepOutlineObjs20.push([n, '<< /Title (L' + n + ') ' +
+          '/Dest [3 0 R /XYZ]' +
+          (n < 49 ? ' /First ' + (n + 1) + ' 0 R' : '') + ' >>']);
+      expectPdfThrow20('deep outline',
+        mkPdf20(deepOutlineObjs20), 'outline nested too deeply');
+      try {
+        agent20.parseAugmentationPackage(
+          '{"a":'.repeat(150) + '1' + '}'.repeat(150), book20);
+        console.log('FAIL agent json depth accepted'); fail++;
+      } catch (e) {
+        if (!String(e.message).includes('nested too deeply')) {
+          console.log('FAIL agent json depth', e.message);
+          fail++; }
+      }
+      // 7. Fetch consent / private-URL guard (pure half).
+      const privateTargets20 = [
+        'http://127.0.0.1/pack', 'http://192.168.1.1/pack',
+        'http://10.0.0.5/pack', 'http://172.16.0.1/pack',
+        'http://[::1]/pack', 'http://localhost:8080/pack',
+        'http://printer.local/pack', 'https://169.254.1.1/pack',
+        'http://[::ffff:127.0.0.1]/pack',
+        'ftp://example.com/pack',
+      ];
+      if (privateTargets20.some(t =>
+            !rt20.augmentFetchRefusal(t)) ||
+          rt20.augmentFetchRefusal(
+            'https://example.com/pack.threadbound') !== null ||
+          !rt20.isPrivateUrl('http://100.64.1.1/pack') ||
+          rt20.isPrivateUrl('https://fc.example.com/pack')) {
+        console.log('FAIL augment private guard'); fail++; }
+      const finalCheck20 = rt20.augmentFinalUrlCheck(
+        'https://example.com/pack');
+      if (!finalCheck20('https://192.168.1.1/pack') ||
+          finalCheck20('https://cdn.example.com/pack') !== null ||
+          !finalCheck20('http://example.com/pack') ||
+          rt20.augmentFinalUrlCheck('http://127.0.0.1:9/pack')(
+            'http://127.0.0.1:9/other') !== null) {
+        console.log('FAIL augment final url check'); fail++; }
+      // ---- Build-20 residual NO-GO fixtures ----
+      // 8. Trailer/object headers ignore string/comment
+      // spellings: a fake trailer/header/Encrypt inside an
+      // Info title string, a comment, a trailer /ID string,
+      // or a bare string object must not hijack /Root, mint
+      // a trailer, or fake encryption; 'endobj'/'stream'
+      // spellings inside a string must not cut a dict short.
+      const evilInfo20 = '<< /Title (trailer << /Root 30 0 R ' +
+        '/Encrypt 30 0 R >> 1 0 obj << /Type /Catalog ' +
+        '/Pages 32 0 R >> endobj stream\nfake) ' +
+        '/Author (Some Author) >>';
+      const evil20 = pdf20.parsePdf(mkPdf20([
+        [8, evilInfo20],
+        [40, '<< /X 1 >>\n% 1 0 obj << /Type /Catalog ' +
+          '/Pages 32 0 R >> endobj trailer << /Root 30 0 R ' +
+          '/Encrypt 30 0 R >>'],
+        [1, '<< /Type /Catalog % /Pages 32 0 R\n' +
+          ' /Pages 2 0 R /Outlines 9 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R 4 0 R % 32 0 R\n' +
+          '] /Count 2 >>'],
+        [3, page20(5)], [4, page20(6)],
+        [5, stream20('', 'BT /F1 12 Tf 72 720 Td ' +
+          '[(Hello) -250 (world)] TJ 0 -28 Td ' +
+          '(Second para-) Tj 0 -14 Td ' +
+          '(graph continues.) Tj ET')],
+        [6, stream20('', 'BT /F1 12 Tf 72 720 Td ' +
+          '(Chapter two text here.) Tj ET')],
+        [7, '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'],
+        [9, '<< /Type /Outlines /First 10 0 R /Count 2 >>'],
+        [10, '<< /Title (Chapter One) /Parent 9 0 R ' +
+          '/Dest [3 0 R /XYZ] /Next 11 0 R >>'],
+        [11, '<< /Title (Chapter Two) /Parent 9 0 R ' +
+          '/Dest [4 0 R /XYZ] >>'],
+        [30, '<< /Type /Catalog /Pages 32 0 R >>'],
+        [32, '<< /Type /Pages /Kids [] /Count 0 >>'],
+        [41, '(<< /Type /XRef /Root 30 0 R /Encrypt 30 0 R >>)'],
+        [42, '<< /Note (/Type /ObjStm) /Length 4 >>\n' +
+          'stream\njunk\nendstream'],
+      ], '/ID [(trailer << /Root 30 0 R >>)] ' +
+        '% /Encrypt 30 0 R\n'), 'evil.pdf', 'evil.pdf');
+      const evilText20 = evil20.passages
+        .map(x => x.en || '').join('|');
+      if (evil20.meta.slug !== book20.meta.slug ||
+          evil20.meta.author !== 'Some Author' ||
+          !evilText20.includes('Hello world') ||
+          !evilText20.includes('Chapter two') ||
+          evil20.meta.chapters.length !== 2) {
+        console.log('FAIL pdf string/comment spellings',
+          evil20.meta, evilText20); fail++; }
+      // A fake trailer in a comment before the real one, and
+      // a comment between 'trailer' and its dict.
+      const commentTrailer20 = Buffer.from(
+        mkPdf20(base20).toString('latin1').replace(
+          'trailer\n',
+          '% trailer << /Root 30 0 R /Encrypt 30 0 R >>\n' +
+          'trailer % the real one\n'), 'latin1');
+      if (pdf20.parsePdf(commentTrailer20, 'c.pdf')
+            .meta.slug !== book20.meta.slug) {
+        console.log('FAIL pdf comment trailer'); fail++; }
+      // Hex-string metadata value parses as a unit (it used
+      // to swallow the rest of the Info dict).
+      const hexInfo20 = pdf20.parsePdf(mkPdf20(base20.map(
+        ([n, b]) => n === 8
+          ? [n, '<< /Title <412053686172656420426f6f6b> ' +
+              '/Author (Some Author) /X /trailer /Y /endobj ' +
+              '/Z /stream >>']
+          : [n, b])), 'h.pdf', 'h.pdf');
+      if (hexInfo20.meta.title !== 'A Shared Book' ||
+          hexInfo20.meta.author !== 'Some Author' ||
+          hexInfo20.meta.slug !== book20.meta.slug) {
+        console.log('FAIL pdf hex title', hexInfo20.meta);
+        fail++; }
+      // 8b. Indirect /Length stream hijack (A3/A4/A5/X1):
+      // binary stream data carrying 'endstream' spellings
+      // plus a fake catalog/trailer must not mint structure.
+      // The fake trailer names /Encrypt (any recorded
+      // trailer fakes encryption) and the fake catalog
+      // points at an empty page tree, so a hijack either
+      // rejects as encrypted or loses the book; slug
+      // equality with book20 proves neither happened.
+      const hijack20 = '\nendstream\n' +
+        '1 0 obj\n<< /Type /Catalog /Pages 32 0 R >>\n' +
+        'endobj\ntrailer\n<< /Root 30 0 R /Encrypt 30 0 R >>\n';
+      const fakeTargets20 = [
+        [30, '<< /Type /Catalog /Pages 32 0 R >>'],
+        [32, '<< /Type /Pages /Kids [] /Count 0 >>'],
+      ];
+      const indirectStream20 = (data, lengthObj) =>
+        '<< /Length ' + lengthObj + ' 0 R >>\nstream\n' +
+        data + '\nendstream';
+      // A3: length object BEFORE the stream resolves it.
+      const dataA3 = 'binaryjunk' + hijack20 + 'moredata';
+      const bookA3 = pdf20.parsePdf(mkPdf20([
+        ...base20, ...fakeTargets20,
+        [43, String(dataA3.length)],
+        [42, indirectStream20(dataA3, 43)],
+      ]), 'a3.pdf', 'a3.pdf');
+      if (bookA3.meta.slug !== book20.meta.slug) {
+        console.log('FAIL pdf A3 indirect length before',
+          bookA3.meta); fail++; }
+      // A4: length object AFTER its content stream (the
+      // usual producer layout); text after the fake
+      // endstream spelling is still in the stream.
+      const dataA4 = 'BT /F1 12 Tf (Before fake.) Tj ET' +
+        hijack20 +
+        'BT /F1 12 Tf (After fake text.) Tj ET';
+      const bookA4 = pdf20.parsePdf(mkPdf20([
+        ...base20.map(([n, b]) => n === 5
+          ? [n, indirectStream20(dataA4, 43)] : [n, b]),
+        ...fakeTargets20,
+        [43, String(dataA4.length)],
+      ]), 'a4.pdf', 'a4.pdf');
+      const textA4 = bookA4.passages
+        .map(x => x.en || '').join('|');
+      if (!textA4.includes('Before fake.') ||
+          !textA4.includes('After fake text.') ||
+          bookA4.meta.title !== 'A Shared Book' ||
+          bookA4.meta.chapters.length !== 2) {
+        console.log('FAIL pdf A4 indirect length after',
+          bookA4.meta, textA4); fail++; }
+      // A5: indirect length dangling / wrong / absent —
+      // the endstream-followed-by-endobj search bounds
+      // the stream, skipping the bare fake endstream.
+      for (const [labelA5, streamA5, extraA5] of [
+          ['dangling', indirectStream20(dataA3, 43),
+            [[43, '<< /NotALength 1 >>']]],
+          ['wrong-value', indirectStream20(dataA3, 43),
+            [[43, '7']]],
+          ['missing-length',
+            '<< >>\nstream\n' + dataA3 + '\nendstream', []],
+          ['lying-direct',
+            '<< /Length 10 >>\nstream\n' + dataA3 +
+              '\nendstream', []],
+        ]) {
+        const bookA5 = pdf20.parsePdf(mkPdf20([
+          ...base20, ...fakeTargets20, ...extraA5,
+          [42, streamA5],
+        ]), 'a5.pdf', 'a5.pdf');
+        if (bookA5.meta.slug !== book20.meta.slug) {
+          console.log('FAIL pdf A5', labelA5, bookA5.meta);
+          fail++; }
+      }
+      // X1: fake endstream+endobj AND a fake length object
+      // inside the data, its value landing exactly on the
+      // fake endstream; the real length object after the
+      // stream outvotes it and the rescan never sees the
+      // interior structure.
+      const prefixX1 = 'binaryjunk';
+      const dataX1 = prefixX1 + '\nendstream\nendobj\n' +
+        '1 0 obj\n<< /Type /Catalog /Pages 32 0 R >>\n' +
+        'endobj\ntrailer\n<< /Root 30 0 R ' +
+        '/Encrypt 30 0 R >>\n43 0 obj\n' +
+        prefixX1.length + '\nendobj\ntrailingjunk';
+      const bookX1 = pdf20.parsePdf(mkPdf20([
+        ...base20, ...fakeTargets20,
+        [42, indirectStream20(dataX1, 43)],
+        [43, String(dataX1.length)],
+      ]), 'x1.pdf', 'x1.pdf');
+      if (bookX1.meta.slug !== book20.meta.slug) {
+        console.log('FAIL pdf X1 fake endstream+endobj',
+          bookX1.meta); fail++; }
+      // Incremental stale length-before vs real after: the
+      // original length object (43, before the stream) holds
+      // the old, shorter length, which validates against a
+      // fake endstream+endobj inside the revised stream
+      // data; the update appends the revised stream and
+      // then the real length object after it. The
+      // post-boundary candidate must win over the stale
+      // before candidate, or the stream truncates at the
+      // fake boundary and the interior trailer hijacks.
+      const prefixIncr20 =
+        'BT /F1 12 Tf (Before stale.) Tj ET';
+      const dataIncr20 = prefixIncr20 +
+        '\nendstream\nendobj\n' +
+        'trailer\n<< /Root 30 0 R /Encrypt 30 0 R >>\n' +
+        'BT /F1 12 Tf (After stale text.) Tj ET';
+      const bookIncrLen20 = pdf20.parsePdf(Buffer.concat([
+        mkPdf20([
+          [43, String(prefixIncr20.length)],
+          ...base20.map(([n, b]) => n === 5
+            ? [n, indirectStream20(prefixIncr20, 43)]
+            : [n, b]),
+          ...fakeTargets20,
+        ]),
+        Buffer.from(
+          '\n5 0 obj\n' + indirectStream20(dataIncr20, 43) +
+          '\nendobj\n43 0 obj\n' + dataIncr20.length +
+          '\nendobj\ntrailer\n' +
+          '<< /Root 1 0 R /Info 8 0 R >>\n%%EOF', 'latin1'),
+      ]), 'incr-len.pdf', 'incr-len.pdf');
+      const textIncrLen20 = bookIncrLen20.passages
+        .map(x => x.en || '').join('|');
+      if (!textIncrLen20.includes('Before stale.') ||
+          !textIncrLen20.includes('After stale text.') ||
+          bookIncrLen20.meta.title !== 'A Shared Book' ||
+          bookIncrLen20.meta.chapters.length !== 2) {
+        console.log('FAIL pdf incremental stale length',
+          bookIncrLen20.meta, textIncrLen20); fail++; }
+      // Signed length: /Length +123 (direct) and a length
+      // object spelled '+123' (indirect) are the length.
+      // The 123 data bytes carry a fake endstream+endobj
+      // and a fake /Encrypt trailer, so a parser that
+      // drops the sign falls back to the fake boundary
+      // and rejects/hijacks instead of keeping book20.
+      const signedHead20 = 'binaryjunk\nendstream\nendobj\n' +
+        'trailer\n<< /Encrypt 30 0 R >>\n';
+      const dataSigned20 = signedHead20 +
+        'x'.repeat(123 - signedHead20.length);
+      for (const [labelSigned20, objsSigned20] of [
+          ['direct', [
+            [42, '<< /Length +123 >>\nstream\n' +
+              dataSigned20 + '\nendstream']]],
+          ['indirect', [
+            [42, indirectStream20(dataSigned20, 43)],
+            [43, '+123']]],
+        ]) {
+        const bookSigned20 = pdf20.parsePdf(mkPdf20([
+          ...base20, ...fakeTargets20, ...objsSigned20,
+        ]), 'signed.pdf', 'signed.pdf');
+        if (bookSigned20.meta.slug !== book20.meta.slug) {
+          console.log('FAIL pdf +123 length', labelSigned20,
+            bookSigned20.meta); fail++; }
+      }
+      // Commented bare-integer length object: comments are
+      // whitespace around the integer (leading, trailing,
+      // adjacent, repeated), signed or not. The comments
+      // carry fake /Encrypt + /Info trailer spellings: if
+      // the length is dropped the stream truncates at the
+      // fake boundary inside dataSigned20 and the interior
+      // trailer rejects/hijacks; if a comment spelling is
+      // read as structure it fakes encryption or steals
+      // /Info from object 8 (the title check).
+      const fakeComment20 =
+        'trailer << /Root 30 0 R /Encrypt 30 0 R ' +
+        '/Info 30 0 R >>';
+      for (const [labelComment20, bodyComment20] of [
+          ['leading', '% ' + fakeComment20 + '\n123'],
+          ['trailing', '123 % ' + fakeComment20],
+          ['adjacent-trailing', '123%' + fakeComment20],
+          ['leading+trailing signed',
+            '% ' + fakeComment20 + '\n+123 % ' +
+            fakeComment20],
+          ['repeated', '% one\n% ' + fakeComment20 +
+            '\n 123 \n% ' + fakeComment20 + '\n% last'],
+        ]) {
+        const bookComment20 = pdf20.parsePdf(mkPdf20([
+          ...base20, ...fakeTargets20,
+          [42, indirectStream20(dataSigned20, 43)],
+          [43, bodyComment20],
+        ]), 'comment-len.pdf', 'comment-len.pdf');
+        if (bookComment20.meta.slug !== book20.meta.slug ||
+            bookComment20.meta.title !== 'A Shared Book') {
+          console.log('FAIL pdf commented length',
+            labelComment20, bookComment20.meta); fail++; }
+      }
+      // Incremental: revised stream + revised length object
+      // appended after it, the length signed and wrapped in
+      // fake-Encrypt/Info comments; the stale length before
+      // the stream validates against the fake boundary
+      // inside the revised data and must not win.
+      const prefixCommentIncr20 =
+        'BT /F1 12 Tf (Before comment.) Tj ET';
+      const dataCommentIncr20 = prefixCommentIncr20 +
+        '\nendstream\nendobj\n' +
+        'trailer\n<< /Root 30 0 R /Encrypt 30 0 R >>\n' +
+        'BT /F1 12 Tf (After comment text.) Tj ET';
+      const bookCommentIncr20 = pdf20.parsePdf(Buffer.concat([
+        mkPdf20([
+          [43, String(prefixCommentIncr20.length)],
+          ...base20.map(([n, b]) => n === 5
+            ? [n, indirectStream20(prefixCommentIncr20, 43)]
+            : [n, b]),
+          ...fakeTargets20,
+        ]),
+        Buffer.from(
+          '\n5 0 obj\n' +
+          indirectStream20(dataCommentIncr20, 43) +
+          '\nendobj\n43 0 obj\n% ' + fakeComment20 +
+          '\n+' + dataCommentIncr20.length + ' % ' +
+          fakeComment20 +
+          '\nendobj\ntrailer\n' +
+          '<< /Root 1 0 R /Info 8 0 R >>\n%%EOF', 'latin1'),
+      ]), 'comment-incr.pdf', 'comment-incr.pdf');
+      const textCommentIncr20 = bookCommentIncr20.passages
+        .map(x => x.en || '').join('|');
+      if (!textCommentIncr20.includes('Before comment.') ||
+          !textCommentIncr20.includes('After comment text.') ||
+          bookCommentIncr20.meta.title !== 'A Shared Book' ||
+          bookCommentIncr20.meta.chapters.length !== 2) {
+        console.log('FAIL pdf incremental commented length',
+          bookCommentIncr20.meta, textCommentIncr20);
+        fail++; }
+      // Comment+NUL separator gaps between the components
+      // of indirect references and object headers, and
+      // around bare-integer length objects: PDF whitespace
+      // includes NUL and a comment counts as whitespace, so
+      // '5 %c\n 0\0R', '5\0 0\0obj', and '\0%c\n\0+123\0'
+      // are the same structure as their plain spellings.
+      // Fake trailer/Encrypt/header spellings inside the
+      // gap comments must stay inert (slug/title/chapters
+      // equality with book20 proves no hijack), and the
+      // Contents reference is spelled every way: comment
+      // gaps, NUL gaps, adjacent comments, mixed/repeated
+      // gaps, and an array of gap-spelled refs.
+      const gapPage20 = contents =>
+        '<< /Type /Page /Parent 2 0 R /Contents ' + contents +
+        ' /Resources << /Font << /F1 7 % font\n 0\0R >> >> >>';
+      for (const [labelGapRef20, contentsGap20] of [
+          ['comment gaps',
+            '5 % ' + fakeComment20 + '\n 0 % x\n R'],
+          ['NUL gaps', '5\0 0\0R'],
+          ['adjacent comments', '5% c\n0% c\nR% c\n'],
+          ['mixed repeated gaps',
+            '5 \0% c\n\0 0 \0% c\n\0R'],
+          ['CR-terminated comments', '5 % c\r0 % c\rR'],
+        ]) {
+        const bookGapRef20 = pdf20.parsePdf(mkPdf20(
+          base20.map(([n, b]) => n === 3
+            ? [n, gapPage20(contentsGap20)] : [n, b])),
+          'gap-ref.pdf', 'gap-ref.pdf');
+        if (bookGapRef20.meta.slug !== book20.meta.slug ||
+            bookGapRef20.meta.title !== 'A Shared Book' ||
+            bookGapRef20.meta.chapters.length !== 2) {
+          console.log('FAIL pdf Contents gap ref',
+            labelGapRef20, bookGapRef20.meta); fail++; }
+      }
+      const bookGapArray20 = pdf20.parsePdf(mkPdf20(
+        base20.map(([n, b]) => n === 3
+          ? [n, gapPage20('[5 % c\n 0 R 6\0 0\0R]')]
+          : [n, b])), 'gap-array.pdf', 'gap-array.pdf');
+      const textGapArray20 = bookGapArray20.passages
+        .map(x => x.en || '').join('|');
+      if (!textGapArray20.includes('Hello world') ||
+          !textGapArray20.includes('Chapter two text')) {
+        console.log('FAIL pdf Contents gap ref array',
+          textGapArray20); fail++; }
+      // One book with gap spellings everywhere at once:
+      // Kids/Dest array refs, Contents/font refs, trailer
+      // /Root + /Info refs, and object headers (comment
+      // gaps, NUL gaps, adjacent comments, mixed gaps).
+      const gapBook20 = Buffer.from(mkPdf20(base20.map(
+        ([n, b]) => n === 2
+          ? [n, '<< /Type /Pages /Kids [3 % c\n 0 R ' +
+              '4\0 0\0R] /Count 2 >>']
+          : n === 3 ? [n, gapPage20('5 % c\n 0\0R')]
+          : n === 10
+            ? [n, '<< /Title (Chapter One) /Parent 9 0 R ' +
+                '/Dest [3 % c\n 0 R /XYZ] /Next 11 0 R >>']
+            : [n, b])).toString('latin1')
+        .replace('3 0 obj',
+          '3 % 99 0 obj trailer << /Encrypt 30 0 R >>\n' +
+          ' 0 % also fake\n obj')
+        .replace('4 0 obj', '4\0 0\0obj')
+        .replace('5 0 obj', '5% c\n0% c\nobj')
+        .replace('6 0 obj', '6 \0% c\n\0 0 \0% c\n obj')
+        .replace('trailer\n<< /Root 1 0 R /Info 8 0 R',
+          'trailer\0<< /Root\0 1 % c\n 0\0R ' +
+          '/Info 8\0 0 % c\n R'), 'latin1');
+      const bookGap20 = pdf20.parsePdf(
+        gapBook20, 'gap.pdf', 'gap.pdf');
+      if (bookGap20.meta.slug !== book20.meta.slug ||
+          bookGap20.meta.title !== 'A Shared Book' ||
+          bookGap20.meta.chapters.length !== 2 ||
+          bookGap20.meta.chapters[1].title !== 'Chapter Two') {
+        console.log('FAIL pdf comment/NUL gaps',
+          bookGap20.meta); fail++; }
+      // Bare-integer length objects with NUL/comment gaps
+      // around the integer, and a gap-spelled /Length
+      // reference naming them: if either is dropped the
+      // stream truncates at the fake boundary inside
+      // dataSigned20 and the interior trailer hijacks.
+      const gapLengthStream20 =
+        '<< /Length\0 43 % c\n 0\0R >>\nstream\n' +
+        dataSigned20 + '\nendstream';
+      for (const [labelGapInt20, bodyGapInt20] of [
+          ['NUL around', '\0 123 \0'],
+          ['mixed signed fake comment',
+            '\0% ' + fakeComment20 + '\n\0+123\0% ' +
+            fakeComment20],
+          ['adjacent NUL+comment trailing',
+            '123\0% ' + fakeComment20],
+          ['comment then NULs',
+            '% ' + fakeComment20 + '\n\0 123\0\0'],
+          ['repeated mixed',
+            '\0\0% one\n% ' + fakeComment20 +
+            '\n\0 123 \0 % last'],
+        ]) {
+        const bookGapInt20 = pdf20.parsePdf(mkPdf20([
+          ...base20, ...fakeTargets20,
+          [42, gapLengthStream20],
+          [43, bodyGapInt20],
+        ]), 'gap-int.pdf', 'gap-int.pdf');
+        if (bookGapInt20.meta.slug !== book20.meta.slug ||
+            bookGapInt20.meta.title !== 'A Shared Book') {
+          console.log('FAIL pdf gap bare integer',
+            labelGapInt20, bookGapInt20.meta); fail++; }
+      }
+      // A truncated bare-integer object (no endobj) closed
+      // by the next, gap-spelled header: the body scan must
+      // recognize that header or the integer body swallows
+      // it and the length is lost to the fake boundary.
+      const bookGapTrunc20 = pdf20.parsePdf(Buffer.concat([
+        mkPdf20([...base20, ...fakeTargets20,
+          [42, gapLengthStream20]]),
+        Buffer.from('\n43\0 0 % c\n obj\0% c\n 123 \0\n' +
+          '44 % c\n 0\0obj\n<< /Z 1 >>\nendobj\n' +
+          'trailer\n<< /Root 1 0 R /Info 8 0 R >>\n%%EOF',
+          'latin1'),
+      ]), 'gap-trunc.pdf', 'gap-trunc.pdf');
+      if (bookGapTrunc20.meta.slug !== book20.meta.slug ||
+          bookGapTrunc20.meta.title !== 'A Shared Book') {
+        console.log('FAIL pdf gap truncated integer',
+          bookGapTrunc20.meta); fail++; }
+      // Gaps inside a token are not separators within it:
+      // a sign or digits split by a comment/NUL gap is not
+      // a bare integer (the length stays unresolved and
+      // the fake interior trailer wins, as in A5), and
+      // '5 %c\n 5 0 R' is three numbers, not a reference
+      // to object 5 (page one loses its contents).
+      for (const bodySplitInt20 of [
+          '+% c\n123', '+\0 123', '12\0 3', '12% c\n3']) {
+        let splitIntOk20 = false;
+        try {
+          splitIntOk20 = pdf20.parsePdf(mkPdf20([
+            ...base20, ...fakeTargets20,
+            [42, indirectStream20(dataSigned20, 43)],
+            [43, bodySplitInt20],
+          ]), 'split-int.pdf').meta.slug !== book20.meta.slug;
+        } catch (e) { splitIntOk20 = true; }
+        if (!splitIntOk20) {
+          console.log('FAIL pdf split bare integer accepted',
+            JSON.stringify(bodySplitInt20)); fail++; }
+      }
+      const bookSplitRef20 = pdf20.parsePdf(mkPdf20(
+        base20.map(([n, b]) => n === 3
+          ? [n, gapPage20('5 % c\n 5 0 R')] : [n, b])),
+        'split-ref.pdf', 'split-ref.pdf');
+      const textSplitRef20 = bookSplitRef20.passages
+        .map(x => x.en || '').join('|');
+      if (textSplitRef20.includes('Hello world') ||
+          !textSplitRef20.includes('Chapter two text')) {
+        console.log('FAIL pdf split ref digits',
+          textSplitRef20); fail++; }
+      // Gap-regex backtracking (timed): a failed object
+      // header after a long whitespace/comment gap used to
+      // backtrack exponentially through partitions of the
+      // gap (28 spaces ~1.4 s, doubling per space). The
+      // manual header scan is linear: every input below is
+      // far past the old hang point and must still parse
+      // to book20 well inside the budget.
+      const timedPdf20 = (label, bytes) => {
+        const t0 = Date.now();
+        const book = pdf20.parsePdf(bytes, 'timed.pdf',
+          'timed.pdf');
+        const ms = Date.now() - t0;
+        if (ms > 2000 || book.meta.slug !== book20.meta.slug) {
+          console.log('FAIL pdf timed', label, ms + 'ms',
+            book.meta); fail++; }
+      };
+      const junkBefore20 = junk => Buffer.from(
+        mkPdf20(base20).toString('latin1')
+          .replace('%PDF-1.7\n', '%PDF-1.7\n' + junk), 'latin1');
+      timedPdf20('failed header space gap',
+        junkBefore20('1' + ' '.repeat(200000) + 'x\n'));
+      timedPdf20('failed header comment gap',
+        junkBefore20('1 2' + ' %c\n'.repeat(50000) + 'x\n'));
+      timedPdf20('failed header mixed gap',
+        junkBefore20('1' + ' \0\f\t%c\r'.repeat(50000) + 'x\n'));
+      timedPdf20('digit flood',
+        junkBefore20('9'.repeat(200000) + ' 0 obj\n' +
+          '<< /Title (Fake) >>\nendobj\n'));
+      timedPdf20('many failed headers',
+        junkBefore20('1 2 x\n'.repeat(50000)));
+      timedPdf20('body failed header space gap', mkPdf20([
+        ...base20,
+        [40, '<< /X 1 >> 9' + ' '.repeat(200000) + 'x']]));
+      timedPdf20('body failed header comment gap', mkPdf20([
+        ...base20,
+        [40, '<< /X 1 >> 9 2' + ' %c\n'.repeat(50000) + 'x']]));
+      // Legit headers with huge gaps still parse (the
+      // revision applies), also timed.
+      for (const [labelGapHead20, gapHead20] of [
+          ['space', ' '.repeat(200000)],
+          ['comments', ' %c\n'.repeat(50000)]]) {
+        const t0 = Date.now();
+        const bookGapHead20 = pdf20.parsePdf(Buffer.concat([
+          mkPdf20(base20),
+          Buffer.from('\n8' + gapHead20 + '0 obj\n' +
+            '<< /Title (Gap Title) >>\nendobj\n', 'latin1'),
+        ]), 'gap-head.pdf', 'gap-head.pdf');
+        if (Date.now() - t0 > 2000 ||
+            bookGapHead20.meta.title !== 'Gap Title') {
+          console.log('FAIL pdf legit gap header',
+            labelGapHead20, Date.now() - t0 + 'ms'); fail++; }
+      }
+      // Content tokenizer separators: NUL is PDF whitespace
+      // between name/number/operator/array elements, a
+      // comment ends at CR (not only LF), FF separates,
+      // and a '>>' inside an inline-dict comment/string
+      // does not close the dict.
+      for (const [labelContent20, contentGap20, wantContent20] of [
+          ['NUL separators',
+            'BT\0/F1\0 12\0Tf\0[(Hello)\0-250\0(world)]\0TJ\0ET',
+            'Hello world'],
+          ['CR comment',
+            'BT /F1 12 Tf % fake (Nope) Tj\r(Hello CR) Tj ' +
+              '% tail\r(More CR) Tj ET', 'Hello CR'],
+          ['CRLF comment',
+            'BT /F1 12 Tf % fake\r\n(Hello CRLF) Tj ET',
+            'Hello CRLF'],
+          ['FF separators',
+            'BT\f/F1\f12\fTf\f(Hello FF) Tj ET', 'Hello FF'],
+          ['array comment before close',
+            'BT /F1 12 Tf [(Hello) % c\r] TJ ET', 'Hello'],
+          ['inline dict CR comment',
+            'BT /F1 12 Tf /Span << /K % >> (Nope) Tj\r >> BDC ' +
+              '(Dict text) Tj EMC ET', 'Dict text'],
+          ['inline dict string close',
+            'BT /F1 12 Tf /Span << /K (>>) >> BDC ' +
+              '(Dict text) Tj EMC ET', 'Dict text'],
+          ['signed numbers',
+            'BT /F1 +12 Tf +72 +720 Td (Signed nums) Tj ET',
+            'Signed nums'],
+          ['inline image NUL EI',
+            'q BI /W 1 /H 1 ID \x01\x02\0EI\0' +
+              'BT /F1 12 Tf (After image) Tj ET Q',
+            'After image'],
+        ]) {
+        const bookContent20 = pdf20.parsePdf(
+          onePage20(contentGap20, helv20), 'content.pdf');
+        const textContent20 = bookContent20.passages
+          .map(x => x.en || '').join('|');
+        if (!textContent20.includes(wantContent20) ||
+            textContent20.includes('Nope')) {
+          console.log('FAIL pdf content tokenizer',
+            labelContent20, textContent20); fail++; }
+      }
+      // Timed content floods: comment/NUL/word floods stay
+      // linear (token scans do not slice the rest of the
+      // stream per token).
+      for (const [labelFlood20, flood20] of [
+          ['comments', '%c\n'.repeat(50000)],
+          ['NULs', '\0'.repeat(200000)],
+          ['words', 'abcd '.repeat(50000)]]) {
+        const t0 = Date.now();
+        const bookFlood20 = pdf20.parsePdf(onePage20(
+          flood20 + 'BT /F1 12 Tf (After flood) Tj ET',
+          helv20), 'flood.pdf');
+        if (Date.now() - t0 > 2000 || !bookFlood20.passages
+            .some(x => (x.en || '').includes('After flood'))) {
+          console.log('FAIL pdf content flood', labelFlood20,
+            Date.now() - t0 + 'ms'); fail++; }
+      }
+      // ObjStm head gaps: pairs separated by comment/NUL/FF
+      // gaps (leading/trailing included) expand like the
+      // plain head; VT/NBSP and non-integer tokens do not.
+      const objStmGap20 = head => {
+        const data = head + pageDict20;
+        const comp = zlib20.deflateSync(
+          Buffer.from(data, 'latin1'));
+        return mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+          [7, helv20],
+          [8, '<< /Title (ObjStm Gap) >>'],
+          [20, '<< /Type /ObjStm /N 1 /First ' +
+            Buffer.byteLength(head, 'latin1') +
+            ' /Filter /FlateDecode /Length ' + comp.length +
+            ' >>\nstream\n' + comp.toString('latin1') +
+            '\nendstream'],
+        ]);
+      };
+      for (const [labelHead20, head20] of [
+          ['plain', '3 0 '],
+          ['NUL', '3\0 0\0'],
+          ['comment LF', '3 % c\n 0 % d\n '],
+          ['comment CR', '3 % c\r0 % d\r'],
+          ['adjacent comments', '3%c\n0%c\n'],
+          ['leading gap', '\0% lead\n 3\0 0 '],
+          ['FF', '3\f0\f'],
+          ['mixed repeated', ' \0% c\n\0 3 \0% c\n\0 0 \0 '],
+          ['signed', '+3 +0 '],
+          ['fake spellings in comment',
+            '3 % 99 0 trailer << /Encrypt 30 0 R >>\n 0 '],
+        ]) {
+        const bookHead20 = pdf20.parsePdf(
+          objStmGap20(head20), 'objstm-gap.pdf');
+        if (!bookHead20.passages.some(x =>
+            (x.en || '').includes('Compressed page'))) {
+          console.log('FAIL pdf ObjStm head gap', labelHead20,
+            bookHead20.passages); fail++; }
+      }
+      for (const headBad20 of ['3\x0b0 ', '3\xa00 ', '3.0 0 ',
+          'x 0 ', '-3 0 ']) {
+        expectPdfThrow20(
+          'ObjStm head ' + JSON.stringify(headBad20),
+          objStmGap20(headBad20), 'no pages found');
+      }
+      // Two compressed objects (page + font) behind a gap
+      // head: pair alignment survives the gaps.
+      const headTwo20 = '3 % c\n 0 7\0 ' +
+        (pageDict20.length + 1) + ' ';
+      const dataTwo20 = headTwo20 + pageDict20 + '\n' + helv20;
+      const compTwo20 = zlib20.deflateSync(
+        Buffer.from(dataTwo20, 'latin1'));
+      const bookTwo20 = pdf20.parsePdf(mkPdf20([
+        [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+        [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+        [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+        [8, '<< /Title (ObjStm Two) >>'],
+        [20, '<< /Type /ObjStm /N 2 /First ' +
+          Buffer.byteLength(headTwo20, 'latin1') +
+          ' /Filter /FlateDecode /Length ' + compTwo20.length +
+          ' >>\nstream\n' + compTwo20.toString('latin1') +
+          '\nendstream'],
+      ]), 'objstm-two.pdf');
+      if (!bookTwo20.passages.some(x =>
+          (x.en || '').includes('Compressed page'))) {
+        console.log('FAIL pdf ObjStm two-object gap head',
+          bookTwo20.passages); fail++; }
+      // Explicit PDF whitespace: FF/NUL separate everywhere
+      // (above); VT/NBSP are token characters, not
+      // separators — a header/ref/dict/trailer/content/
+      // length spelling glued with them is not that
+      // structure. JS \s accepted both as whitespace.
+      for (const [labelSep20, sep20] of [
+          ['VT', '\x0b'], ['NBSP', '\xa0']]) {
+        const bookSepHead20 = pdf20.parsePdf(Buffer.concat([
+          mkPdf20(base20),
+          Buffer.from('\n8' + sep20 + '0' + sep20 + 'obj\n' +
+            '<< /Title (Fake Title) >>\nendobj\n', 'latin1'),
+        ]), 'sep.pdf', 'sep.pdf');
+        if (bookSepHead20.meta.title !== 'A Shared Book') {
+          console.log('FAIL pdf explicit ws header', labelSep20,
+            bookSepHead20.meta.title); fail++; }
+        const bookSepRef20 = pdf20.parsePdf(mkPdf20(
+          base20.map(([n, b]) => n === 3
+            ? [n, gapPage20('5' + sep20 + '0' + sep20 + 'R')]
+            : [n, b])), 'sep-ref.pdf', 'sep-ref.pdf');
+        const textSepRef20 = bookSepRef20.passages
+          .map(x => x.en || '').join('|');
+        if (textSepRef20.includes('Hello world') ||
+            !textSepRef20.includes('Chapter two text')) {
+          console.log('FAIL pdf explicit ws ref', labelSep20,
+            textSepRef20); fail++; }
+        const bookSepDict20 = pdf20.parsePdf(mkPdf20(
+          base20.map(([n, b]) => n === 8
+            ? [n, '<< /Title' + sep20 + '(Sep Title) >>']
+            : [n, b])), 'sep-dict.pdf', 'sep-dict.pdf');
+        if (bookSepDict20.meta.title !== 'sep-dict') {
+          console.log('FAIL pdf explicit ws dict', labelSep20,
+            bookSepDict20.meta.title); fail++; }
+        const bookSepTrailer20 = pdf20.parsePdf(Buffer.from(
+          mkPdf20(base20).toString('latin1')
+            .replace('trailer\n', 'trailer' + sep20), 'latin1'),
+          'sep-trailer.pdf', 'sep-trailer.pdf');
+        if (bookSepTrailer20.meta.title !== 'sep-trailer' ||
+            !bookSepTrailer20.passages.some(x =>
+              (x.en || '').includes('Hello world'))) {
+          console.log('FAIL pdf explicit ws trailer', labelSep20,
+            bookSepTrailer20.meta); fail++; }
+        const bookSepContent20 = pdf20.parsePdf(mkPdf20(
+          base20.map(([n, b]) => n === 5
+            ? [n, stream20('', 'BT /F1' + sep20 +
+                '12 Tf (Hidden page) Tj ET')]
+            : [n, b])), 'sep-content.pdf', 'sep-content.pdf');
+        const textSepContent20 = bookSepContent20.passages
+          .map(x => x.en || '').join('|');
+        if (textSepContent20.includes('Hidden page') ||
+            !textSepContent20.includes('Chapter two text')) {
+          console.log('FAIL pdf explicit ws content', labelSep20,
+            textSepContent20); fail++; }
+        // /Length glued: length unresolved, the fake
+        // interior boundary wins (slug differs or the fake
+        // Encrypt trailer rejects), as with split bare
+        // integers above.
+        let sepLengthOk20 = false;
+        try {
+          sepLengthOk20 = pdf20.parsePdf(mkPdf20([
+            ...base20, ...fakeTargets20,
+            [42, '<< /Length' + sep20 + '123 >>\nstream\n' +
+              dataSigned20 + '\nendstream'],
+          ]), 'sep-length.pdf').meta.slug !== book20.meta.slug;
+        } catch (e) { sepLengthOk20 = true; }
+        if (!sepLengthOk20) {
+          console.log('FAIL pdf explicit ws length', labelSep20);
+          fail++; }
+      }
+      // FF positive controls for the same spellings: the
+      // header revision applies and the length resolves.
+      const bookFfHead20 = pdf20.parsePdf(Buffer.concat([
+        mkPdf20(base20),
+        Buffer.from('\n8\f0\fobj\n' +
+          '<< /Title (FF Title) >>\nendobj\n', 'latin1'),
+      ]), 'ff.pdf', 'ff.pdf');
+      const bookFfLength20 = pdf20.parsePdf(mkPdf20([
+        ...base20, ...fakeTargets20,
+        [42, '<< /Length\f123 >>\nstream\n' +
+          dataSigned20 + '\nendstream'],
+      ]), 'ff-length.pdf', 'ff-length.pdf');
+      if (bookFfHead20.meta.title !== 'FF Title' ||
+          bookFfLength20.meta.slug !== book20.meta.slug) {
+        console.log('FAIL pdf FF separator controls',
+          bookFfHead20.meta.title, bookFfLength20.meta);
+        fail++; }
+      // ToUnicode gaps: NUL/FF between bfchar pairs and
+      // CR-terminated bfrange lines still map.
+      const cmapGap20 = '/CIDInit /ProcSet findresource begin ' +
+        '12 dict begin begincmap 1 begincodespacerange ' +
+        '<0000> <FFFF> endcodespacerange 2 beginbfchar ' +
+        '<0001>\0<4E2D> <0002>\f<6587> endbfchar ' +
+        '2 beginbfrange <0003> <0003> <4E2D>\r' +
+        '<0004> <0004> <6587> endbfrange endcmap ' +
+        'CMapName currentdict /CMap defineresource pop end end';
+      const bookCmapGap20 = pdf20.parsePdf(mkPdf20(
+        cid20.map(([n, b]) => n === 5
+          ? [n, stream20('', 'BT /F1 12 Tf <0001000200030004> Tj ET')]
+          : n === 12 ? [n, stream20('', cmapGap20)] : [n, b])),
+        'cmap-gap.pdf');
+      if (bookCmapGap20.passages[0].zh !== '中文中文') {
+        console.log('FAIL pdf ToUnicode gaps',
+          bookCmapGap20.passages); fail++; }
+      // PDF blocker round: ObjStm bounds, comment/tail
+      // memoization, ToUnicode/XMP linearity, arbitrary
+      // tail gaps. Every flood below is timed and, where
+      // the passages are book20's, slug-checked: hardening
+      // must not change the content-addressed slug.
+      const timedBook20 = (label, bytes, wantSlug) => {
+        const t0 = Date.now();
+        const book = pdf20.parsePdf(bytes, 'timed.pdf',
+          'timed.pdf');
+        const ms = Date.now() - t0;
+        if (ms > 2000 ||
+            (wantSlug && book.meta.slug !== wantSlug)) {
+          console.log('FAIL pdf timed', label, ms + 'ms',
+            book.meta.slug, wantSlug); fail++; }
+        return book;
+      };
+      const objStmPlainSlug20 = pdf20.parsePdf(
+        objStmGap20('3 0 '), 'objstm-plain.pdf').meta.slug;
+      // ObjStm monotonic offsets: alternating 0/large
+      // offsets used to copy the whole body per pair
+      // (20000 pairs x 200KB). Monotonic filtering keeps
+      // the partition; the page still expands.
+      {
+        const bodyLen20 = 200000;
+        const body20 = pageDict20 +
+          ' '.repeat(bodyLen20 - pageDict20.length);
+        let head20 = '3 0 ';
+        for (let i = 0; i < 19999; i++)
+          head20 += (1000 + i) + ' ' +
+            (i % 2 ? '0 ' : bodyLen20 + ' ');
+        const data20 = head20 + body20;
+        const comp20 = zlib20.deflateSync(
+          Buffer.from(data20, 'latin1'));
+        timedBook20('ObjStm non-monotonic offsets', mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+          [7, helv20],
+          [8, '<< /Title (ObjStm Gap) >>'],
+          [20, '<< /Type /ObjStm /N 20000 /First ' +
+            Buffer.byteLength(head20, 'latin1') +
+            ' /Filter /FlateDecode /Length ' + comp20.length +
+            ' >>\nstream\n' + comp20.toString('latin1') +
+            '\nendstream'],
+        ]), objStmPlainSlug20);
+      }
+      // ObjStm head token cap (2N): a head padded with
+      // millions of extra pairs is not tokenized whole.
+      {
+        const head20 = '3 0 ' + '1 0 '.repeat(2000000);
+        const comp20 = zlib20.deflateSync(Buffer.from(
+          head20 + pageDict20, 'latin1'));
+        timedBook20('ObjStm head token flood', mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [5, stream20('', 'BT /F1 12 Tf (Compressed page) Tj ET')],
+          [7, helv20],
+          [8, '<< /Title (ObjStm Gap) >>'],
+          [20, '<< /Type /ObjStm /N 1 /First ' +
+            Buffer.byteLength(head20, 'latin1') +
+            ' /Filter /FlateDecode /Length ' + comp20.length +
+            ' >>\nstream\n' + comp20.toString('latin1') +
+            '\nendstream'],
+        ]), objStmPlainSlug20);
+      }
+      // ObjStm aggregate pair budget: junk containers
+      // cannot each re-spend the object cap in head pairs.
+      {
+        const junkHead20 = '1000 0 '.repeat(200000);
+        const junkComp20 = zlib20.deflateSync(Buffer.from(
+          junkHead20 + '<< >>', 'latin1'));
+        const junkObjs20 = [...base20];
+        for (let i = 0; i < 10; i++)
+          junkObjs20.push([50 + i,
+            '<< /Type /ObjStm /N 200000 /First ' +
+            Buffer.byteLength(junkHead20, 'latin1') +
+            ' /Filter /FlateDecode /Length ' +
+            junkComp20.length + ' >>\nstream\n' +
+            junkComp20.toString('latin1') + '\nendstream']);
+        timedPdf20('ObjStm aggregate pairs', mkPdf20(junkObjs20));
+      }
+      // Comment tail flood: fake 'endstream' spellings
+      // inside one long comment line each used to rescan
+      // the line to its end (quadratic). The comment scan
+      // is memoized per line; the real tail still wins.
+      timedPdf20('endstream comment flood', mkPdf20([
+        ...base20,
+        [42, '<< >>\nstream\n' +
+          'endstream %'.repeat(20000) +
+          '\nxyz\nendstream'],
+      ]));
+      // Tail-gap length candidates: 20000 indirect-length
+      // revisions landing at distinct offsets inside one
+      // 200KB whitespace gap before 'endstream'. Exact
+      // memoization alone would still rescan the gap
+      // remainder per candidate; the interval cache
+      // resolves each in O(log n).
+      {
+        const data42 = 'x'.repeat(100);
+        const objs20 = [...base20,
+          [42, '<< /Length 43 0 R >>\nstream\n' + data42 +
+            ' '.repeat(200000) + '\nendstream']];
+        for (let i = 0; i < 20000; i++)
+          objs20.push([43, String(data42.length + i * 10)]);
+        timedPdf20('tail gap length candidates',
+          mkPdf20(objs20));
+      }
+      // Tail candidates in decreasing file order across
+      // distinct gaps: recording each gap interval must
+      // not shift a flat sorted array per insert.
+      {
+        const unit20 = ' '.repeat(100) + 'endstream\nendobj\n';
+        const objs20 = [...base20,
+          [42, '<< /Length 43 0 R >>\nstream\n' +
+            unit20.repeat(50000) + '\nendstream']];
+        for (let i = 49999; i >= 0; i--)
+          objs20.push([43, String(unit20.length * i + 50)]);
+        timedPdf20('tail gap decreasing candidates',
+          mkPdf20(objs20));
+      }
+      // Indirect-length candidate aggregate: many streams
+      // naming one much-revised length object must not
+      // multiply streams x revisions tail checks.
+      {
+        const objs20 = [...base20];
+        for (let i = 0; i < 2000; i++)
+          objs20.push([100 + i,
+            '<< /Length 43 0 R >>\nstream\n' +
+            'x'.repeat(50) + '\nendstream']);
+        for (let i = 0; i < 20000; i++)
+          objs20.push([43, '1']);
+        timedPdf20('length candidate aggregate',
+          mkPdf20(objs20));
+      }
+      // Fallback stream-end search: many streams with a
+      // stated length but no 'endstream' after them must
+      // not each rescan to EOF.
+      {
+        const objs20 = [...base20];
+        for (let i = 0; i < 10000; i++)
+          objs20.push([100 + i,
+            '<< /Length 10 >>\nstream\n' + 'x'.repeat(50)]);
+        timedPdf20('no-endstream stream flood',
+          mkPdf20(objs20));
+      }
+      // Arbitrary tail gap, legit: a validated indirect
+      // length landing before a multi-KB whitespace/
+      // comment gap (and another after 'endstream') is
+      // trusted, so the fake endstream+endobj+trailer
+      // inside the data never scans as structure. The
+      // old 1024-byte bound rejected this tail.
+      {
+        const data42 = 'x\nendstream\nendobj\ntrailer\n' +
+          '<< /Root 1 0 R /Encrypt 30 0 R >>\n' +
+          'y'.repeat(100);
+        const bookTailGap20 = pdf20.parsePdf(mkPdf20([
+          ...base20,
+          [42, '<< /Length 43 0 R >>\nstream\n' + data42 +
+            ' \n% tail gap\n'.repeat(1000) + 'endstream' +
+            ' % after endstream\n'.repeat(1000)],
+          [43, String(data42.length)],
+        ]), 'tail-gap.pdf', 'tail-gap.pdf');
+        if (bookTailGap20.meta.slug !== book20.meta.slug) {
+          console.log('FAIL pdf arbitrary tail gap',
+            bookTailGap20.meta); fail++; }
+      }
+      // ToUnicode linearity: unclosed section floods used
+      // to rescan to end-of-stream per header.
+      {
+        const cmapFlood20 = cmap20 + ' beginbfchar'.repeat(50000) +
+          ' beginbfrange'.repeat(50000);
+        const bookFloodCmap20 = timedBook20(
+          'ToUnicode section flood', mkPdf20(cid20.map(
+            ([n, b]) => n === 12
+              ? [n, stream20('', cmapFlood20)] : [n, b])),
+          cidBook20.meta.slug);
+        if (bookFloodCmap20.passages[0].zh !== '中文') {
+          console.log('FAIL pdf ToUnicode flood text',
+            bookFloodCmap20.passages); fail++; }
+      }
+      // ToUnicode aggregate assignments: ranges
+      // re-expanding over already-mapped codes are
+      // budgeted, not multiplied per line.
+      timedBook20('ToUnicode range re-expansion', mkPdf20(
+        cid20.map(([n, b]) => n === 12
+          ? [n, stream20('', cmap20 +
+              ' 1 beginbfrange <0003> <EFFF> <4E2D> ' +
+              'endbfrange'.repeat(2000))]
+          : [n, b])), cidBook20.meta.slug);
+      // CMap gaps + order + codespace: comment gaps
+      // between every token, a destination array spanning
+      // lines/comments, a later bfchar overriding an
+      // earlier bfrange, and a 2-byte codespace mapping
+      // only low codes on a simple font (code width from
+      // the codespace, not the largest mapped code).
+      {
+        const cmapOrder20 =
+          'begincmap 1 begincodespacerange <0000> % cs\n' +
+          '<FFFF> endcodespacerange ' +
+          '1 beginbfrange <0001> % lo\n<0002> [\n' +
+          '<4E2D> % first\n<6587>\n] endbfrange ' +
+          '1 beginbfchar <0002> % override\n<4E2D> ' +
+          'endbfchar endcmap';
+        const bookOrder20 = pdf20.parsePdf(mkPdf20([
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+          [3, page20(5)],
+          [5, stream20('',
+            'BT /F1 12 Tf <00010002> Tj ET')],
+          [7, '<< /Type /Font /Subtype /Type1 ' +
+            '/BaseFont /Helvetica /ToUnicode 12 0 R >>'],
+          [8, '<< /Title (CMap Order) >>'],
+          [12, stream20('', cmapOrder20)],
+        ]), 'cmap-order.pdf');
+        if (bookOrder20.passages[0].zh !== '中中' ||
+            bookOrder20.meta.note.includes('glyphs')) {
+          console.log('FAIL pdf CMap gaps/order/codespace',
+            bookOrder20.passages, bookOrder20.meta.note);
+          fail++; }
+      }
+      // CMap astral destination increment: a surrogate-
+      // pair destination increments to the next code
+      // point, not a corrupted pair.
+      {
+        const cmapAstral20 = 'begincmap ' +
+          '1 begincodespacerange <0000> <FFFF> ' +
+          'endcodespacerange 1 beginbfrange ' +
+          '<0001> <0002> <D83DDE00> endbfrange endcmap';
+        const bookAstral20 = pdf20.parsePdf(mkPdf20(
+          cid20.map(([n, b]) => n === 12
+            ? [n, stream20('', cmapAstral20)] : [n, b])),
+          'cmap-astral.pdf');
+        const textAstral20 = bookAstral20.passages
+          .map(x => x.en || x.zh || '').join('|');
+        if (!textAstral20.includes('\u{1F600}\u{1F601}')) {
+          console.log('FAIL pdf CMap astral range',
+            textAstral20); fail++; }
+      }
+      // Shared font/CMap across many pages parses once.
+      {
+        let cmapShared20 = 'begincmap ' +
+          '1 begincodespacerange <0000> <FFFF> ' +
+          'endcodespacerange 20000 beginbfchar ';
+        for (let i = 1; i <= 20000; i++)
+          cmapShared20 += '<' +
+            i.toString(16).padStart(4, '0') + '> <' +
+            (0x4e00 + i).toString(16) + '> ';
+        cmapShared20 += 'endbfchar endcmap';
+        const sharedObjs20 = [
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [7, '<< /Type /Font /Subtype /Type0 ' +
+            '/BaseFont /Fake /Encoding /Identity-H ' +
+            '/ToUnicode 12 0 R >>'],
+          [8, '<< /Title (Shared CMap) >>'],
+          [12, stream20('', cmapShared20)],
+        ];
+        const kids20 = [];
+        for (let i = 0; i < 200; i++) {
+          kids20.push((100 + i) + ' 0 R');
+          sharedObjs20.push([100 + i, page20(1000 + i)]);
+          sharedObjs20.push([1000 + i, stream20('',
+            'BT /F1 12 Tf <' +
+            (i + 1).toString(16).padStart(4, '0') +
+            '> Tj ET')]);
+        }
+        sharedObjs20.push([2, '<< /Type /Pages /Kids [' +
+          kids20.join(' ') + '] /Count 200 >>']);
+        const bookShared20 = timedBook20(
+          'shared ToUnicode across pages',
+          mkPdf20(sharedObjs20), null);
+        if (bookShared20.passages.length !== 200) {
+          console.log('FAIL pdf shared CMap pages',
+            bookShared20.passages.length); fail++; }
+      }
+      // XMP linearity: '<dc:title>' flood with no rdf:li
+      // used to rescan to end-of-stream per title.
+      timedPdf20('XMP title flood', mkPdf20(base20.map(
+        ([n, b]) => n === 1
+          ? [n, '<< /Type /Catalog /Pages 2 0 R ' +
+              '/Outlines 9 0 R /Metadata 40 0 R >>']
+          : n === 8 ? [n, '<< >>'] : [n, b]).concat([
+        [40, stream20('', '<dc:title>'.repeat(50000))],
+      ])));
+      // XMP forms: rdf:li with entities, dc:creator
+      // CDATA, direct text, and attribute spelling fill
+      // title/author when Info is empty; slug unchanged.
+      {
+        const xmpObjs20 = xmp => mkPdf20(base20.map(
+          ([n, b]) => n === 1
+            ? [n, '<< /Type /Catalog /Pages 2 0 R ' +
+                '/Outlines 9 0 R /Metadata 40 0 R >>']
+            : n === 8 ? [n, '<< >>'] : [n, b]).concat([
+          [40, stream20('', xmp)],
+        ]));
+        const bookXmp20 = pdf20.parsePdf(xmpObjs20(
+          '<x:xmpmeta><rdf:RDF><rdf:Description>' +
+          '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">' +
+          'Tom &amp; Jerry &#8212; Tales</rdf:li></rdf:Alt>' +
+          '</dc:title><dc:creator><rdf:Seq><rdf:li>' +
+          '<![CDATA[Ann Author]]></rdf:li></rdf:Seq>' +
+          '</dc:creator></rdf:Description></rdf:RDF>' +
+          '</x:xmpmeta>'), 'xmp.pdf', 'xmp.pdf');
+        const bookXmpAttr20 = pdf20.parsePdf(xmpObjs20(
+          '<rdf:Description dc:title="Attr Title" ' +
+          'dc:creator="Attr Author"/>'),
+          'xmp-attr.pdf', 'xmp-attr.pdf');
+        const bookXmpDirect20 = pdf20.parsePdf(xmpObjs20(
+          '<dc:title>Direct Title</dc:title>'),
+          'xmp-direct.pdf', 'xmp-direct.pdf');
+        if (bookXmp20.meta.title !== 'Tom & Jerry — Tales' ||
+            bookXmp20.meta.author !== 'Ann Author' ||
+            bookXmp20.meta.slug !== book20.meta.slug ||
+            bookXmpAttr20.meta.title !== 'Attr Title' ||
+            bookXmpAttr20.meta.author !== 'Attr Author' ||
+            bookXmpDirect20.meta.title !== 'Direct Title') {
+          console.log('FAIL pdf XMP forms', bookXmp20.meta,
+            bookXmpAttr20.meta, bookXmpDirect20.meta);
+          fail++; }
+      }
+      // PDF blocker round 2: overflow EOF watermark +
+      // byte budgets, gap-cache byte budget with
+      // revisions-before candidates, XMP liGt/CDATA
+      // memoization, inline-font cache + Differences cap.
+      // Every flood is timed and slug-checked where the
+      // passages are book20's.
+      // endstreamOverflow: >1M occurrences clustered
+      // before 3000 lying-length streams with no
+      // 'endstream' after them and a 1MB tail. Discarding
+      // the recorded positions on overflow made each
+      // fallback search indexOf-scan to EOF (the
+      // examination budget never counted those bytes);
+      // keeping the prefix + the EOF watermark + the
+      // scan byte budget makes the rest O(1).
+      {
+        const objs20 = [...base20,
+          [40, '<< /X (' + 'endstream'.repeat(1010000) +
+            ') >>']];
+        for (let i = 0; i < 3000; i++)
+          objs20.push([100 + i,
+            '<< /Length 10 >>\nstream\n' + 'x'.repeat(50)]);
+        timedPdf20('endstream overflow EOF watermark',
+          Buffer.concat([mkPdf20(objs20),
+            Buffer.from(' '.repeat(1000000), 'latin1')]));
+      }
+      // Gap-cache byte budget / revisions-before: 20000
+      // length revisions BEFORE the stream, examined
+      // newest-first at decreasing offsets inside one
+      // 200KB whitespace gap (invalid tails), the oldest
+      // revision the valid length past the gap. Each
+      // candidate used to rescan its gap suffix
+      // (quadratic); interval jump-ahead scans each only
+      // to the next recorded start, and the byte budget
+      // bounds the same rescans when the interval cap
+      // refuses recording. The valid length must still
+      // win over the fake endstream+trailer in the data.
+      {
+        const data20 = 'x\nendstream\nendobj\ntrailer\n' +
+          '<< /Root 1 0 R /Encrypt 30 0 R >>\n' +
+          'y'.repeat(100);
+        const gapLen20 = 200000;
+        const objs20 = [...base20,
+          [43, String(data20.length + gapLen20 + 3)]];
+        for (let i = 1; i <= 20000; i++)
+          objs20.push([43, String(data20.length + i * 10)]);
+        objs20.push([42, '<< /Length 43 0 R >>\nstream\n' +
+          data20 + ' '.repeat(gapLen20) +
+          'xyz\nendstream']);
+        timedPdf20('gap candidates revisions-before',
+          mkPdf20(objs20));
+      }
+      // XMP liGt/CDATA memoization: a title flood sharing
+      // one unterminated '<rdf:li' (no '>' to EOF), one
+      // unterminated CDATA inside rdf:li, and direct
+      // unterminated CDATA titles each used to rescan to
+      // end-of-stream per title.
+      {
+        const xmpFlood20 = xmp => mkPdf20(base20.map(
+          ([n, b]) => n === 1
+            ? [n, '<< /Type /Catalog /Pages 2 0 R ' +
+                '/Outlines 9 0 R /Metadata 40 0 R >>']
+            : n === 8 ? [n, '<< >>'] : [n, b]).concat([
+          [40, stream20('', xmp)],
+        ]));
+        timedPdf20('XMP liGt flood', xmpFlood20(
+          '<dc:title>'.repeat(50000) + '<rdf:li' +
+          'a'.repeat(200000)));
+        timedPdf20('XMP CDATA li flood', xmpFlood20(
+          '<dc:title>'.repeat(50000) +
+          '<rdf:li><![CDATA[' + ' '.repeat(200000)));
+        timedPdf20('XMP CDATA direct flood', xmpFlood20(
+          ('<dc:title><![CDATA[' + ' '.repeat(5000))
+            .repeat(1000) + 'a'.repeat(100000)));
+      }
+      // Differences cap: a million junk entries past the
+      // byte codes are neither materialized nor mapped,
+      // and a reset past the cap is ignored (the mapping
+      // already read stands); a reset within the cap
+      // still applies.
+      {
+        const diffFont20 = diffs =>
+          '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica /Encoding << ' +
+          '/Differences [' + diffs + '] >> >>';
+        const bookDiffFlood20 = timedBook20(
+          'Differences flood cap', onePage20(
+            'BT /F1 12 Tf (a) Tj ET',
+            diffFont20('97 /alpha' +
+              ' /beta'.repeat(1000000) + ' 97 /omega')),
+          null);
+        const bookDiffReset20 = pdf20.parsePdf(onePage20(
+          'BT /F1 12 Tf (a) Tj ET',
+          diffFont20('97 /alpha' + ' /beta'.repeat(3000) +
+            ' 97 /omega')), 'diff-reset.pdf');
+        if (!bookDiffFlood20.passages.some(x =>
+              (x.en || '').includes('α')) ||
+            bookDiffFlood20.passages.some(x =>
+              (x.en || '').includes('ω')) ||
+            !bookDiffReset20.passages.some(x =>
+              (x.en || '').includes('ω'))) {
+          console.log('FAIL pdf Differences cap',
+            bookDiffFlood20.passages,
+            bookDiffReset20.passages); fail++; }
+      }
+      // Inline font cache: 3000 pages inheriting one
+      // resources dict whose inline font carries an
+      // 8000-entry Differences array. Inline fonts have
+      // no object number, so they used to re-parse per
+      // page (pages x dict size); the resources identity
+      // token parses them once.
+      {
+        const inlineFont20 =
+          '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica /Encoding << ' +
+          '/Differences [97 /alpha' +
+          ' /beta'.repeat(8000) + '] >> >>';
+        const objs20 = [
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [8, '<< /Title (Inline Font Book) >>'],
+        ];
+        const kids20 = [];
+        for (let i = 0; i < 3000; i++) {
+          kids20.push((100 + i) + ' 0 R');
+          objs20.push([100 + i,
+            '<< /Type /Page /Parent 2 0 R /Contents ' +
+            (10000 + i) + ' 0 R >>']);
+          objs20.push([10000 + i, stream20('',
+            'BT /F1 12 Tf (Page' + i + ' a) Tj ET')]);
+        }
+        objs20.push([2, '<< /Type /Pages /Kids [' +
+          kids20.join(' ') + '] /Count 3000 ' +
+          '/Resources << /Font << /F1 ' + inlineFont20 +
+          ' >> >> >>']);
+        const bookInline20 = timedBook20(
+          'inline font shared resources',
+          mkPdf20(objs20), null);
+        if (bookInline20.passages.length !== 3000 ||
+            !bookInline20.passages.some(x =>
+              (x.en || '').includes('2999 α'))) {
+          console.log('FAIL pdf inline font cache',
+            bookInline20.passages.length,
+            bookInline20.passages[2999]); fail++; }
+      }
+      // PDF blocker round 3: shared indirect Resources
+      // identity, comment-interior candidate jump-ahead,
+      // overflow examination budget + budget degrade for
+      // indirect /Length. Timed and slug-checked as above.
+      // Shared indirect Resources: every page names the
+      // same resources object (the usual producer layout)
+      // instead of inheriting an inline dict. A fresh
+      // identity token per page re-parsed the inline
+      // font's 8000-entry Differences on all 3000 pages;
+      // the token is keyed by the target object revision.
+      {
+        const sharedInlineFont20 =
+          '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica /Encoding << ' +
+          '/Differences [97 /alpha' +
+          ' /beta'.repeat(8000) + '] >> >>';
+        const objs20 = [
+          [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+          [8, '<< /Title (Shared Indirect Book) >>'],
+          [9, '<< /Font << /F1 ' + sharedInlineFont20 +
+            ' >> >>'],
+        ];
+        const kids20 = [];
+        for (let i = 0; i < 3000; i++) {
+          kids20.push((100 + i) + ' 0 R');
+          objs20.push([100 + i,
+            '<< /Type /Page /Parent 2 0 R /Contents ' +
+            (10000 + i) + ' 0 R /Resources 9 0 R >>']);
+          objs20.push([10000 + i, stream20('',
+            'BT /F1 12 Tf (Page' + i + ' a) Tj ET')]);
+        }
+        objs20.push([2, '<< /Type /Pages /Kids [' +
+          kids20.join(' ') + '] /Count 3000 >>']);
+        const bookSharedRes20 = timedBook20(
+          'shared indirect resources',
+          mkPdf20(objs20), null);
+        if (bookSharedRes20.passages.length !== 3000 ||
+            !bookSharedRes20.passages.some(x =>
+              (x.en || '').includes('2999 α'))) {
+          console.log('FAIL pdf shared indirect resources',
+            bookSharedRes20.passages.length,
+            bookSharedRes20.passages[2999]); fail++; }
+      }
+      // Comment-interior candidates: the newest length
+      // revision lands on a '%' inside the stream data,
+      // recording that comment; 20000 older revisions
+      // land at decreasing offsets in its 200KB interior
+      // whitespace, and the oldest is the valid length
+      // past a fake endstream+endobj+trailer. Interior
+      // candidates used to rescan the whitespace suffix
+      // each (the recorded region merges the run away),
+      // burning the gap byte budget so the valid length
+      // tail-checked false and the fake trailer hijacked
+      // the book as encrypted. Recorded interior
+      // whitespace runs jump instead.
+      {
+        const prefixComment20 = 'x' + hijack20 + '%';
+        const dataComment20 = prefixComment20 +
+          ' '.repeat(200000) + '\nxyz';
+        const objs20 = [...base20, ...fakeTargets20,
+          [43, String(dataComment20.length)]];
+        for (let i = 1; i <= 20000; i++)
+          objs20.push([43,
+            String(prefixComment20.length + i * 10)]);
+        objs20.push([43,
+          String(prefixComment20.length - 1)]);
+        objs20.push([42, '<< /Length 43 0 R >>\nstream\n' +
+          dataComment20 + '\nendstream']);
+        timedPdf20('comment-interior length candidates',
+          mkPdf20(objs20));
+      }
+      // Overflow examination budget: >1M 'endstream'
+      // occurrences before the stream push its fallback
+      // search into unrecorded (overflow) territory,
+      // where 500000 fake 'endstreamx' spellings precede
+      // a fake trailer and the real boundary. The
+      // examination budget (800000) was charged twice per
+      // fake, so the search gave up at 400000, the lying
+      // direct length truncated the stream, and the fake
+      // trailer scanned as structure.
+      {
+        const dataOverflow20 =
+          'endstreamx'.repeat(500000) +
+          '\ntrailer\n<< /Root 30 0 R /Encrypt 30 0 R >>\ny';
+        timedPdf20('endstream overflow examination budget',
+          mkPdf20([...base20, ...fakeTargets20,
+            [40, '<< /X (' + 'endstream'.repeat(1010000) +
+              ') >>'],
+            [42, '<< /Length 10 >>\nstream\n' +
+              dataOverflow20 + '\nendstream']]));
+      }
+      // Budget degrade, indirect /Length: a junk stream
+      // whose fallback search examines 810000 fakes
+      // spends the whole examination budget before the
+      // real content stream, whose length object sits
+      // after it. The content stream's fallback then
+      // finds no boundary — a budget cut, not proof of
+      // truncation — so it degrades (empty this pass,
+      // length object still collected) and the outer
+      // resolution pins the real boundary, instead of
+      // throwing the whole book unterminated.
+      {
+        const dataBudget20 =
+          'BT /F1 12 Tf 72 720 Td [(Hello) -250 (world)] ' +
+          'TJ 0 -28 Td (Second para-) Tj ' +
+          '0 -14 Td (graph continues.) Tj ET';
+        const objs20 = [];
+        for (const [n, b] of base20) {
+          if (n === 5)
+            objs20.push([42, '<< /Length 10 >>\nstream\n' +
+              'endstreamx'.repeat(810000) + '\nendstream']);
+          objs20.push(n === 5
+            ? [5, '<< /Length 43 0 R >>\nstream\n' +
+                dataBudget20 + '\nendstream']
+            : [n, b]);
+        }
+        objs20.push([43, String(dataBudget20.length)]);
+        timedPdf20('budget degrade indirect length',
+          mkPdf20(objs20));
+      }
+      // PDF blocker round 4: /Font dict + /Encoding
+      // object identity. The resources token (rounds
+      // 2-3) only sees sharing at the resources node;
+      // pages with distinct resources dicts may still
+      // share the /Font dict below them, and distinct
+      // font dicts may share one /Encoding object.
+      // Every flood is timed (2 s budget) and checked
+      // for its decoded text; the many-entries variant
+      // keeps book20's passages, so it is slug-checked
+      // against book20 as well.
+      {
+        const encFlood20 =
+          '<< /Type /Encoding /Differences [97 /alpha' +
+          ' /beta'.repeat(8000) + '] >>';
+        const fontEncRef20 =
+          '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica /Encoding 9 0 R >>';
+        const fontEncInline20 =
+          '<< /Type /Font /Subtype /Type1 ' +
+          '/BaseFont /Helvetica /Encoding ' +
+          encFlood20 + ' >>';
+        const cachePages20 = (resourcesFor, extra) => {
+          const objs20 = [
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [8, '<< /Title (Cache Book) >>'],
+            ...extra,
+          ];
+          const kids20 = [];
+          for (let i = 0; i < 3000; i++) {
+            kids20.push((100 + i) + ' 0 R');
+            objs20.push([100 + i,
+              '<< /Type /Page /Parent 2 0 R /Contents ' +
+              (10000 + i) + ' 0 R /Resources ' +
+              resourcesFor(i) + ' >>']);
+            objs20.push([10000 + i, stream20('',
+              'BT /F1 12 Tf (Page' + i + ' a) Tj ET')]);
+          }
+          objs20.push([2, '<< /Type /Pages /Kids [' +
+            kids20.join(' ') + '] /Count 3000 >>']);
+          return mkPdf20(objs20);
+        };
+        const checkCache20 = (label, book) => {
+          if (book.passages.length !== 3000 ||
+              !book.passages.some(x =>
+                (x.en || '').includes('2999 α'))) {
+            console.log('FAIL pdf', label,
+              book.passages.length,
+              book.passages[2999]); fail++; }
+        };
+        // R1: own inline resources per page, one shared
+        // indirect /Font dict holding an inline font
+        // with an 8000-entry Differences. Distinct
+        // resources tokens re-scanned the /Font dict and
+        // re-parsed the font on all 3000 pages; the
+        // /Font dict object revision is the cache key.
+        checkCache20('R1 shared Font dict', timedBook20(
+          'R1 shared Font dict inline resources',
+          cachePages20(() => '<< /Font 9 0 R >>',
+            [[9, '<< /F1 ' + fontEncInline20 + ' >>']]),
+          null));
+        // R1b: own indirect resources object per page,
+        // same shared /Font dict.
+        {
+          const extra20 =
+            [[9, '<< /F1 ' + fontEncInline20 + ' >>']];
+          for (let i = 0; i < 3000; i++)
+            extra20.push([20000 + i, '<< /Font 9 0 R >>']);
+          checkCache20('R1b shared Font dict',
+            timedBook20(
+              'R1b shared Font dict indirect resources',
+              cachePages20(i => (20000 + i) + ' 0 R',
+                extra20),
+              null));
+        }
+        // C1: own inline resources + inline font per
+        // page, one shared indirect /Encoding object.
+        // No shared node above the encoding, so its
+        // Differences re-parsed per page; the encoding
+        // object revision is the cache key.
+        checkCache20('C1 shared Encoding', timedBook20(
+          'C1 shared Encoding inline fonts',
+          cachePages20(
+            () => '<< /Font << /F1 ' + fontEncRef20 +
+              ' >> >>',
+            [[9, encFlood20]]),
+          null));
+        // R3: own indirect resources object per page,
+        // inline font, shared /Encoding object.
+        {
+          const extra20 = [[9, encFlood20]];
+          for (let i = 0; i < 3000; i++)
+            extra20.push([20000 + i,
+              '<< /Font << /F1 ' + fontEncRef20 +
+              ' >> >>']);
+          checkCache20('R3 shared Encoding',
+            timedBook20(
+              'R3 shared Encoding indirect resources',
+              cachePages20(i => (20000 + i) + ' 0 R',
+                extra20),
+              null));
+        }
+        // C1b: inline encoding per font naming one
+        // shared indirect /Differences array object.
+        checkCache20('C1b shared Differences',
+          timedBook20(
+            'C1b shared indirect Differences',
+            cachePages20(
+              () => '<< /Font << /F1 ' +
+                '<< /Type /Font /Subtype /Type1 ' +
+                '/BaseFont /Helvetica /Encoding ' +
+                '<< /Differences 9 0 R >> >> >> >>',
+              [[9, '[97 /alpha' +
+                ' /beta'.repeat(8000) + ']']]),
+            null));
+        // Slug: book20's pages naming one /Font dict
+        // with 3000 extra font entries, every entry
+        // naming one shared /Encoding object. Parsing
+        // the entries must not re-parse the encoding
+        // per entry, and the passages (hence the
+        // content-addressed slug) are book20's.
+        {
+          const entries20 = ['/F1 ' + helv20];
+          for (let i = 0; i < 3000; i++)
+            entries20.push('/G' + i +
+              ' << /Type /Font /Subtype /Type1 ' +
+              '/BaseFont /Helvetica ' +
+              '/Encoding 40 0 R >>');
+          timedBook20(
+            'font entries shared Encoding slug',
+            mkPdf20(base20.map(([n, b]) =>
+              n === 3 || n === 4
+                ? [n, '<< /Type /Page /Parent 2 0 R ' +
+                    '/Contents ' + (n + 2) + ' 0 R ' +
+                    '/Resources << /Font 41 0 R >> >>']
+                : [n, b]).concat([
+              [40, encFlood20],
+              [41, '<< ' + entries20.join(' ') + ' >>'],
+            ])),
+            book20.meta.slug);
+        }
+        // Identity, not text: distinct /Encoding
+        // objects, distinct /Font dict objects, and
+        // distinct indirect /Differences arrays with
+        // different mappings must never merge in the
+        // caches above (97 -> alpha on page 1, omega
+        // on page 2 in every variant).
+        {
+          const twoPage20 = (res3, res4, extra) =>
+            pdf20.parsePdf(mkPdf20([
+              [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+              [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] ' +
+                '/Count 2 >>'],
+              [3, '<< /Type /Page /Parent 2 0 R ' +
+                '/Contents 5 0 R /Resources ' + res3 +
+                ' >>'],
+              [4, '<< /Type /Page /Parent 2 0 R ' +
+                '/Contents 6 0 R /Resources ' + res4 +
+                ' >>'],
+              [5, stream20('', 'BT /F1 12 Tf (a) Tj ET')],
+              [6, stream20('', 'BT /F1 12 Tf (a) Tj ET')],
+              [8, '<< /Title (Identity Book) >>'],
+              ...extra,
+            ]), 'identity.pdf');
+          const fontOf20 = enc =>
+            '<< /Type /Font /Subtype /Type1 ' +
+            '/BaseFont /Helvetica /Encoding ' + enc +
+            ' >>';
+          const alphaOmega20 = book =>
+            book.passages.length === 2 &&
+            book.passages[0].en === 'α' &&
+            book.passages[1].en === 'ω';
+          if (!alphaOmega20(twoPage20(
+                '<< /Font << /F1 ' + fontOf20('9 0 R') +
+                  ' >> >>',
+                '<< /Font << /F1 ' + fontOf20('10 0 R') +
+                  ' >> >>',
+                [[9, '<< /Differences [97 /alpha] >>'],
+                 [10, '<< /Differences [97 /omega] >>']])) ||
+              !alphaOmega20(twoPage20(
+                '<< /Font 9 0 R >>', '<< /Font 10 0 R >>',
+                [[9, '<< /F1 ' + fontOf20(
+                    '<< /Differences [97 /alpha] >>') +
+                    ' >>'],
+                 [10, '<< /F1 ' + fontOf20(
+                    '<< /Differences [97 /omega] >>') +
+                    ' >>']])) ||
+              !alphaOmega20(twoPage20(
+                '<< /Font << /F1 ' + fontOf20(
+                    '<< /Differences 9 0 R >>') +
+                  ' >> >>',
+                '<< /Font << /F1 ' + fontOf20(
+                    '<< /Differences 10 0 R >>') +
+                  ' >> >>',
+                [[9, '[97 /alpha]'],
+                 [10, '[97 /omega]']]))) {
+            console.log('FAIL pdf cache identity');
+            fail++; }
+        }
+      }
+      // Differences indirect-int flood: thousands of
+      // resets naming one gap-flooded integer object.
+      // The int cache resolves it once; rescanning its
+      // 200KB gap per entry is quadratic.
+      {
+        const bookDiffIntFlood20 = timedBook20(
+          'Differences indirect int flood', onePage20(
+            'BT /F1 12 Tf (ac) Tj ET',
+            '<< /Type /Font /Subtype /Type1 ' +
+            '/BaseFont /Helvetica /Encoding << ' +
+            '/Differences [97 /alpha' +
+            ' 9 0 R /beta'.repeat(4000) + '] >> >>',
+            [[9, ' '.repeat(200000) + '99']]),
+          null);
+        if (!bookDiffIntFlood20.passages.some(x =>
+              (x.en || '').includes('αβ'))) {
+          console.log('FAIL pdf Differences indirect int flood',
+            bookDiffIntFlood20.passages); fail++; }
+      }
+      // 9. isPrivateUrl spellings: trailing-dot localhost /
+      // .local, fe80::/10 in full, ::, IPv4-compatible /
+      // mapped / translated / NAT64 / 6to4 embeddings, and
+      // non-dotted numeric hosts (decimal/hex/octal/short
+      // forms) — each refused as a deep-link target AND as
+      // a redirect final from a public typed URL.
+      const privateSpellings20 = [
+        'localhost.', 'foo.localhost.', 'printer.local.',
+        'local.', '[fe80::1]', '[fe81::1]', '[fea0::1]',
+        '[febf:ffff::1]', '[::]', '[::1]',
+        '[0:0:0:0:0:0:0:1]', '[::127.0.0.1]',
+        '[::10.0.0.1]', '[::ffff:127.0.0.1]',
+        '[::ffff:192.168.1.1]', '[::ffff:0:127.0.0.1]',
+        '[::ffff:c612:1]', '[::ffff:e000:1]',
+        '[64:ff9b::a9fe:a9fe]', '[2002:7f00:1::]',
+        '[fd00::1]', '[fc00::1]',
+        'localhost.localdomain', 'localhost.localdomain.',
+        'foo.localhost.localdomain', 'broadcasthost',
+        'broadcasthost.', 'ip6-localhost', 'ip6-localhost.',
+        '[fec0::1]', '[feff::1]', '[fec0:ffff::1]',
+        '[64:ff9b:1::7f00:1]', '[64:ff9b:1::a9fe:a9fe]',
+        '[64:ff9b:1:0:0:0:808:808]',
+        'home.arpa', 'router.home.arpa', 'router.home.arpa.',
+        'internal', 'service.internal', 'service.internal.',
+        '[ff02::1]', '[ff05::1]', '[ffff::1]',
+        '[2001:2::1]', '[2001:2:0:ffff::1]',
+        '2130706433', '0x7f000001', '017700000001',
+        '127.1', '127.0.1', '0x7f.1', '0177.0.0.1',
+        '3232235521', '2852039166', '0', '0x0',
+        '192.168.1', '10.1', '169.254.169.254.',
+        'user@2130706433', 'example.com@127.0.0.1',
+      ];
+      const publicSpellings20 = [
+        'example.com', 'example.com.', '8.8.8.8',
+        '134744072', '0x08080808', '[::ffff:8.8.8.8]',
+        '[::8.8.8.8]', '[2606:4700:4700::1111]',
+        'fc.example.com', 'localhost.example.com',
+        'example.local.com', '123.example.com',
+        '[64:ff9b::808:808]',
+        'broadcasthost.example.com',
+        'ip6-localhost.example.com',
+        'localhost.localdomain.example.com',
+        'home.arpa.example.com', 'internal.example.com',
+        'example.internal.com',
+        'notbroadcasthost', '[2001:4860:4860::8888]',
+        '[2001:2:1::1]',
+      ];
+      for (const host of privateSpellings20) {
+        const target = 'https://' + host + '/pack';
+        if (!rt20.isPrivateUrl(target) ||
+            !rt20.augmentFetchRefusal(target) ||
+            !finalCheck20(target)) {
+          console.log('FAIL private spelling', host); fail++; }
+      }
+      for (const host of publicSpellings20) {
+        const target = 'https://' + host + '/pack';
+        if (rt20.isPrivateUrl(target) ||
+            rt20.augmentFetchRefusal(target) !== null ||
+            finalCheck20(target) !== null) {
+          console.log('FAIL public spelling', host); fail++; }
+      }
+      // Redirect variants: non-http(s) finals refuse even
+      // from a typed private target; a typed private numeric
+      // target may still redirect within private (the typed
+      // host is the reader's choice); loopback spellings
+      // classify as loopback for the install exemption and
+      // its redirect policy, private non-loopback does not.
+      if (!finalCheck20('file:///etc/passwd') ||
+          !rt20.augmentFinalUrlCheck('http://127.0.0.1/pack')(
+            'file:///etc/passwd') ||
+          rt20.augmentFinalUrlCheck('http://2130706433:9/pack')(
+            'http://127.0.0.1:9/other') !== null ||
+          !rt20.isLoopbackUrl('http://localhost.:8080/') ||
+          !rt20.isLoopbackUrl('http://2130706433:8080/') ||
+          !rt20.isLoopbackUrl('http://[::ffff:127.0.0.1]/') ||
+          rt20.isLoopbackUrl('http://192.168.1.1/') ||
+          rt20.isLoopbackUrl('http://[64:ff9b::7f00:1]/') ||
+          !rt20.isLoopbackUrl(
+            'http://localhost.localdomain:8080/') ||
+          !rt20.isLoopbackUrl('http://ip6-localhost:8080/') ||
+          rt20.isLoopbackUrl('http://broadcasthost/') ||
+          rt20.isLoopbackUrl('http://[fec0::1]/') ||
+          rt20.isLoopbackUrl('http://router.home.arpa/') ||
+          rt20.isLoopbackUrl('http://service.internal/') ||
+          rt20.isLoopbackUrl('http://[ff02::1]/') ||
+          rt20.isLoopbackUrl('http://[2001:2::1]/') ||
+          rt20.isLoopbackUrl('http://[64:ff9b:1::7f00:1]/') ||
+          rt20.deepLinkFinalUrlCheck('http://localhost:8080/x')(
+            'http://2130706433:8080/x') !== null ||
+          !rt20.deepLinkFinalUrlCheck('http://localhost:8080/x')(
+            'http://192.168.1.1/x')) {
+        console.log('FAIL redirect spelling variants'); fail++; }
+      console.log('INFO build20 pdf/augmentation units checked');
       console.log('INFO build17 repair/merge/alignment units',
         'worst py drift', worst17.toFixed(3),
         'en drift p90', enP90_17.toFixed(3),
@@ -5122,8 +8538,18 @@ const expectCap = async (label, promise) => {
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.log('FAIL download script', e); process.exit(1); });
 """
-        r = subprocess.run(['node', '-e', dl_script, td, ROOT],
-                           capture_output=True, text=True)
+        # Script outgrew the 128KB single-argument limit
+        # (build-20 NO-GO fixtures): run it from a file,
+        # preserving argv[1]=td / argv[2]=ROOT inside it.
+        _dl_path = os.path.join(td, 'dl-fixtures.js')
+        open(_dl_path, 'w').write(dl_script)
+        r = subprocess.run(
+            ['node', '-e',
+             'const f=process.argv[1];'
+             'process.argv=[process.argv[0],process.argv[2],'
+             'process.argv[3]];require(f);',
+             _dl_path, td, ROOT],
+            capture_output=True, text=True)
         print(r.stdout, r.stderr[-500:])
         check('streaming download caps/timeouts + concurrency/queue/probe (round 6)', r.returncode == 0)
 
