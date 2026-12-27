@@ -25,6 +25,11 @@ checklist; record pass/fail + evidence per item, don't wave through.
 - [ ] Plugin contract: book settings render from schema; Alice entities
       tappable inline + index panel; annotations add/delete; sanguo
       pinyin/English layers toggle; practice add/remove
+- [ ] Build-21 layer coverage: sanguo Ch.1 shows zh+ruby pinyin+English
+      with toggles on; Ch.2+ shows the coverage notice (Chapter 1 only)
+      with a working jump back; imported EPUB copy is labeled imported /
+      no layers on title page, Settings, and library detail; settings
+      demo + toggle descriptions name the covered range
 - [ ] Accessibility: labels on icon-ish buttons (Aa, Remove, entities),
       touch targets ≥44dp, contrast in both modes, VoiceOver order sane
 - [ ] Install flow from empty: catalog install, URL install, QR install,

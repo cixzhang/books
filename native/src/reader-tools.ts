@@ -1816,13 +1816,22 @@ export function isPackageUrl(url: string): boolean {
 export function mergeAugmentations(
   passages: Passage[], views: ViewPackage[],
 ): Passage[] {
+  const baseZh = new Map(passages.map(p => [p.id, p.zh]));
   const aug: Record<string, Partial<Passage>> = Object.create(null);
   for (const v of views)
     for (const a of v.augmentations ?? []) {
       const {passageId, ...fields} = a;
       const prev = aug[passageId] ?? {};
       const next: Partial<Passage> = {...prev, ...fields};
-      if (fields.zh !== undefined && fields.zh !== prev.zh) {
+      // Build 21: compare against the EFFECTIVE zh (earlier
+      // augmentation, else the base passage), not prev.zh alone.
+      // An agent layer that restates the passage's own zh
+      // verbatim (the natural shape when it adds en/py beside
+      // the text it annotated) used to count as a zh replacement
+      // — prev.zh was undefined — and silently wiped the book
+      // pinyin layer's py/segments merged before it.
+      const effectiveZh = prev.zh ?? baseZh.get(passageId);
+      if (fields.zh !== undefined && fields.zh !== effectiveZh) {
         if (fields.segments === undefined) delete next.segments;
         if (fields.py === undefined) delete next.py;
       }
@@ -1844,6 +1853,58 @@ export function mergeAugmentations(
       delete merged.segments;
     return merged;
   });
+}
+
+/** Layer coverage (build 21): which passages actually carry
+ * pinyin (py or ruby segments) / English after merging, so the
+ * reader can say plainly when the current passage is outside
+ * the covered range instead of the toggles looking broken.
+ * Sanguo's layers cover Chapter 1 (passages 0–30) of 3,694 —
+ * beyond that the page is zh-only by design, and nothing in
+ * the reader said so (Cindy, build 20: "pinyin+English not
+ * working anymore"). Pure + fixture-checked. */
+export interface LayerCoverage {
+  pinyinCount: number; englishCount: number;
+  /** First/last covered passage index per layer, -1 if none. */
+  pinyinFirst: number; pinyinLast: number;
+  englishFirst: number; englishLast: number;
+  total: number;
+}
+export function layerCoverage(merged: Passage[]): LayerCoverage {
+  const out: LayerCoverage = {pinyinCount: 0, englishCount: 0,
+    pinyinFirst: -1, pinyinLast: -1, englishFirst: -1,
+    englishLast: -1, total: merged.length};
+  merged.forEach((p, i) => {
+    if (p.py || (p.segments && p.segments.length)) {
+      out.pinyinCount++;
+      if (out.pinyinFirst < 0) out.pinyinFirst = i;
+      out.pinyinLast = i;
+    }
+    if (p.en && p.zh) {
+      out.englishCount++;
+      if (out.englishFirst < 0) out.englishFirst = i;
+      out.englishLast = i;
+    }
+  });
+  return out;
+}
+
+/** Dropped stored views must self-repair (build 21):
+ * loadInstalled re-guards stored views and drops a malformed
+ * one, keeping the book — but meta keeps its version +
+ * contentHash, so the update probe sees "same version, same
+ * hash" and never re-downloads: the layers are gone forever
+ * and the meta-declared toggles do nothing. Stripping the
+ * stored hash makes the next probe a hash-repair download
+ * (and changes the attempt base, so a recorded attempt cannot
+ * suppress the repair). Pure + fixture-checked. */
+export function markDroppedViewsForRepair<T extends {
+  meta: {contentHash?: string};
+}>(pkg: T, droppedViews: number): T {
+  if (droppedViews <= 0 || !pkg.meta.contentHash) return pkg;
+  const meta = {...pkg.meta};
+  delete meta.contentHash;
+  return {...pkg, meta};
 }
 
 /** Phrase-highlight range inside one pagination chunk, by exact

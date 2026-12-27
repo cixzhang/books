@@ -418,7 +418,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 20', _appjson['expo']['ios']['buildNumber'] == '20')
+check('build 21', _appjson['expo']['ios']['buildNumber'] == '21')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -5086,6 +5086,54 @@ const expectCap = async (label, promise) => {
         if (m4[0].segments !== undefined) {
           console.log('FAIL merge drifted segments dropped');
           fail++; }
+        // Build 21: an augmentation restating the passage's own
+        // zh verbatim (agent layer adding en beside the text)
+        // must NOT wipe earlier py/segments — prev.zh was
+        // undefined, so identical zh counted as a replacement.
+        const m5 = rt17.mergeAugmentations(
+          [{id: 'p1', zh: '天下'}],
+          [{id: 'py', title: 'P', augmentations: [
+              {passageId: 'p1', py: 'tiān xià', segments: segs}]},
+           {id: 'agent', title: 'A', augmentations: [
+              {passageId: 'p1', zh: '天下', en: 'the world'}]}]);
+        if (!(m5[0].py === 'tiān xià' && m5[0].segments &&
+              m5[0].en === 'the world')) {
+          console.log('FAIL merge same-zh restatement keeps py');
+          fail++; }
+        const m6 = rt17.mergeAugmentations(
+          [{id: 'p1', zh: '天下', py: 'tiān xià', segments: segs}],
+          [{id: 'agent', title: 'A', augmentations: [
+              {passageId: 'p1', zh: '天下', en: 'the world'}]}]);
+        if (!(m6[0].py === 'tiān xià' && m6[0].segments)) {
+          console.log('FAIL merge same-zh over base keeps py');
+          fail++; }
+        // Build 21: layer coverage + dropped-view repair.
+        const cov21 = rt17.layerCoverage([
+          {id: 'a', zh: '天', py: 'tiān', en: 'sky'},
+          {id: 'b', zh: '下', segments: segs},
+          {id: 'c', zh: '人'}]);
+        if (!(cov21.pinyinCount === 2 && cov21.englishCount === 1 &&
+              cov21.pinyinFirst === 0 && cov21.pinyinLast === 1 &&
+              cov21.englishLast === 0 && cov21.total === 3)) {
+          console.log('FAIL layerCoverage', cov21); fail++; }
+        const hollow21 = {meta: {slug: 'sanguo', version: 7,
+          contentHash: 'abc'}, passages: [], spans: [],
+          views: [], source: 'https://x/sanguo/'};
+        const repaired21 = rt17.markDroppedViewsForRepair(
+          hollow21, 2);
+        if (repaired21.meta.contentHash !== undefined ||
+            rt17.markDroppedViewsForRepair(hollow21, 0) !==
+              hollow21) {
+          console.log('FAIL markDroppedViewsForRepair'); fail++; }
+        // Stripped hash => probe hash-repairs instead of
+        // trusting version+hash over a hollow copy.
+        let fetched21 = false;
+        const upd21 = await rt17.probePackageUpdate(repaired21,
+          async () => ({slug: 'sanguo', version: 7,
+            contentHash: 'abc'}),
+          async () => { fetched21 = true; return hollow21; });
+        if (!fetched21 || !upd21) {
+          console.log('FAIL dropped-view probe repair'); fail++; }
       }
       // NO-GO 6a: contentHash covers canonical meta (hash field
       // excluded) + passages + views; TS recompute matches the

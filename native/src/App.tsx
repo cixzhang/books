@@ -48,7 +48,7 @@ import {
   guardStats, guardStringList, guardThemeChoice, indexMarks,
   indexPassagesById, indexSpansByPassage, libraryWithinCaps,
   lookupDictionaryWithTotal, mapWithConcurrency, marksInText,
-  mergeAugmentations, mergeStats,
+  layerCoverage, mergeAugmentations, mergeStats,
   normalizeCatalogUrl, rangeFromTokens, rangeInChunk, resolveEntity,
   readingMinutesBetween, readingMinutesPrefix, removePackage,
   searchIndex, tokenizeForSelection, upsertPackage,
@@ -656,6 +656,15 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
             maxFontSizeMultiplier={1.3}>{detail.meta.subtitle}</Text>}
           {!!detail.meta.author && <Text type="supporting" color="secondary"
             maxFontSizeMultiplier={1.3}>{detail.meta.author}</Text>}
+          {(detail.sourceKind === 'epub' ||
+              detail.sourceKind === 'pdf') && (
+            <Text type="supporting" color="secondary"
+              maxFontSizeMultiplier={1.3}>
+              {`Imported ${detail.sourceKind.toUpperCase()} copy` +
+                ((detail.views ?? []).some(v =>
+                    (v.augmentations ?? []).length)
+                  ? '' : ' — no pinyin/English layers attached')}
+            </Text>)}
           {(progress[detail.meta.slug] ?? 0) > 0 && <>
             <ProgressBar label="Reading progress" isLabelHidden
               value={progress[detail.meta.slug]} max={100} />
@@ -1272,6 +1281,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     useState<AgentStore>(EMPTY_AGENT_STORE);
   const [agentInput, setAgentInput] = useState('');
   const [agentNotice, setAgentNotice] = useState('');
+  const [coverageDismissed, setCoverageDismissed] = useState(false);
   const [agentOverCap, setAgentOverCap] = useState(false);
   // Decoupled augmentation attach (build 20): URL/file packages
   // preview (titles + edition warnings) before installing.
@@ -1560,6 +1570,12 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     () => mergeAugmentations(book.passages, allViews),
     [book, allViews]);
   const indexById = useMemo(() => indexPassagesById(merged), [merged]);
+  // Layer coverage (build 21): sanguo pinyin+English cover
+  // Chapter 1 only; past it the toggles have nothing to show
+  // and looked broken. Coverage is derived from the merged
+  // passages themselves (book + agent layers), never declared
+  // metadata, so the notice below cannot lie about the data.
+  const coverage = useMemo(() => layerCoverage(merged), [merged]);
   const passageAt = useCallback(
     (ref: string) => merged[indexById.get(ref) ?? -1],
     [merged, indexById]);
@@ -2081,7 +2097,13 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     {icon: 'settings', label: 'Settings', panel: 'settings' as Panel},
   ].filter((item, i, arr) => item.action ||
     arr.findIndex(x => x.panel === item.panel && !x.action) === i);
-  const demoPassage = merged[0];
+  // Settings demo (build 21): first passage that actually
+  // carries a layer, so the pinyin/English toggles visibly do
+  // something in Settings even when coverage starts later in
+  // the book; falls back to the first passage (imported copy
+  // with no layers — the settings notice says so).
+  const demoPassage = merged.find(p =>
+    (p.zh && (p.py || p.segments?.length || p.en))) ?? merged[0];
   // Whole-book derivations are memoized (NO-GO round 6): search,
   // dictionary lookup/occurrences, and time-left used to rescan
   // the book on every render (a leftover search query taxed every
@@ -2253,6 +2275,55 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
         'marginWidth'].includes(s.id))
       .slice(0, 128);
   }, [book, agentViews]);
+  // Coverage notice (build 21, Astryx Card/Button in the
+  // measured header): a layer that exists in this book but
+  // does not cover the current passage, with its toggle on,
+  // must say so — otherwise "Show pinyin" on + zh-only page
+  // reads as broken (sanguo Ch.2+, layers are Ch.1 only).
+  const chapterOf = (i: number) => chapters.length > 1
+    ? `Chapter ${chapterIndexAt(starts, i) + 1}` : null;
+  const layerRange = (first: number, last: number) => {
+    const a = chapterOf(first); const b = chapterOf(last);
+    return a && b ? (a === b ? a : `${a}–${b.replace('Chapter ', '')}`)
+      : `passages ${first + 1}–${last + 1}`;
+  };
+  const missingHere: string[] = [];
+  if (settings.showPinyin !== false && coverage.pinyinCount > 0 &&
+      (currentIndex < coverage.pinyinFirst ||
+       currentIndex > coverage.pinyinLast))
+    missingHere.push(`Pinyin covers ${layerRange(
+      coverage.pinyinFirst, coverage.pinyinLast)} only`);
+  if (settings.showEnglish !== false && coverage.englishCount > 0 &&
+      (currentIndex < coverage.englishFirst ||
+       currentIndex > coverage.englishLast))
+    missingHere.push(`English covers ${layerRange(
+      coverage.englishFirst, coverage.englishLast)} only`);
+  const coverageNotice = missingHere.length && !coverageDismissed
+    ? missingHere.join(' · ') +
+      (chapterOf(currentIndex)
+        ? ` — you are in ${chapterOf(currentIndex)}.` : '.')
+    : '';
+  const coverageJump = Math.max(0, Math.min(
+    coverage.pinyinFirst >= 0 ? coverage.pinyinFirst : Infinity,
+    coverage.englishFirst >= 0 ? coverage.englishFirst : Infinity));
+  const hasLayers = coverage.pinyinCount > 0 ||
+    coverage.englishCount > 0;
+  const isImportedCopy = book.sourceKind === 'epub' ||
+    book.sourceKind === 'pdf';
+  // No layers at all on a zh book (build 21): an imported
+  // EPUB/PDF copy carries no pinyin/English and no toggles —
+  // indistinguishable from the catalog edition by title alone
+  // (sanguo imported = 三國志演義, 3,755 passages, no views).
+  // Say which copy this is on the title page + in Settings.
+  const noLayerNotice = !hasLayers &&
+      merged.some(p => p.zh)
+    ? isImportedCopy
+      ? 'Imported copy — no pinyin or English layers attached. ' +
+        'Attach an augmentation in the Agent panel, or open ' +
+        'the catalog edition for its built-in layers.'
+      : 'No pinyin or English layers in this copy. Attach ' +
+        'an augmentation in the Agent panel to add them.'
+    : '';
   const vocabSpans = useMemo(
     () => book.spans.filter(sp => sp.kind === 'vocab'), [book]);
   const spanDetailByText = useMemo(() => {
@@ -2299,6 +2370,24 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
               </HStack>
             </Card>
           </View>)}
+        {!!coverageNotice && (
+          <View style={{paddingHorizontal: 16, paddingBottom: 8}}>
+            <Card padding={3}>
+              <HStack gap={2} vAlign="center">
+                <View style={{flex: 1, minWidth: 0}}>
+                  <Text type="supporting" maxFontSizeMultiplier={1.3}>
+                    {coverageNotice}</Text>
+                </View>
+                <Button label="Go there" variant="secondary"
+                  size="sm"
+                  onPress={() => goToPassage(coverageJump)} />
+                <IconButton icon="close"
+                  label="Dismiss coverage notice"
+                  variant="secondary" size="sm"
+                  onPress={() => setCoverageDismissed(true)} />
+              </HStack>
+            </Card>
+          </View>)}
       </View>
       <FlatList
         ref={listRef}
@@ -2340,6 +2429,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
               <Heading level={2}>{book.meta.title}</Heading>
               {!!book.meta.subtitle && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.subtitle}</Text>}
               {!!book.meta.author && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.author}</Text>}
+              {!!noLayerNotice && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{noLayerNotice}</Text>}
             </VStack>
             </View>
             </Center>
@@ -2640,6 +2730,12 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                     lineHeight: sizes.en * 1.6 * lineSpacing, fontFamily: font, textAlign,
                     color: tokens.color.textPrimary}}>{demoPassage.en}</RNText>}
               </View>)}
+            {!!noLayerNotice && (
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>{noLayerNotice}</Text>)}
+            {!!coverageNotice && (
+              <Text type="supporting" color="secondary"
+                maxFontSizeMultiplier={1.3}>{coverageNotice}</Text>)}
             <Slider label="Text size" min={14} max={24} step={1} value={textSize}
               valueDisplay="text" valueText={`${textSize} pt`}
               onChange={(v: number) => update('textSize', Math.round(v))} />
@@ -2675,6 +2771,17 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
             <Divider />
             {bookSettings.map(s => s.type === 'toggle' ? (
               <Switch key={s.id} label={s.label}
+                description={s.id === 'showPinyin' &&
+                    coverage.pinyinCount > 0 &&
+                    coverage.pinyinCount < coverage.total
+                  ? `Covers ${layerRange(coverage.pinyinFirst,
+                      coverage.pinyinLast)} of this book`
+                  : s.id === 'showEnglish' &&
+                    coverage.englishCount > 0 &&
+                    coverage.englishCount < coverage.total
+                  ? `Covers ${layerRange(coverage.englishFirst,
+                      coverage.englishLast)} of this book`
+                  : undefined}
                 value={settings[s.id] !== undefined
                   ? settings[s.id] !== false : s.default !== false}
                 onChange={(v: boolean) => update(s.id, v)} />

@@ -10,7 +10,8 @@ import {
   createSerialQueue, dedupeCatalogUrls, guardUpdateAttempts,
   isOptionalFileMissingStatus, manualUpdateRefusal,
   newInstallGeneration, packageMetaUrl,
-  mapWithConcurrency, probePackageUpdate, type PackageUpdate,
+  mapWithConcurrency, markDroppedViewsForRepair,
+  probePackageUpdate, type PackageUpdate,
   type UpdateAttempt,
 } from './reader-tools';
 import {packageContentHash} from './package-hash';
@@ -92,10 +93,13 @@ export async function loadInstalled(): Promise<BookPackage[]> {
           {passages: pkg.passages, spans: pkg.spans});
         if (!passages.length) continue;
         const views: NonNullable<BookPackage['views']> = [];
+        let droppedViews = 0;
         let totEnt = 0; let totAug = 0; let totNames = 0;
         let totOpts = settingOptionCount(meta.settings);
         let totSet = meta.settings?.length ?? 0; let totText = 0;
-        if (Array.isArray(pkg.views))
+        if (Array.isArray(pkg.views)) {
+          if (pkg.views.length > MAX_STORED_VIEWS)
+            droppedViews += pkg.views.length - MAX_STORED_VIEWS;
           for (const v of pkg.views.slice(0, MAX_STORED_VIEWS)) {
             try {
               const g = guardView(v, 'stored view');
@@ -115,8 +119,16 @@ export async function loadInstalled(): Promise<BookPackage[]> {
               totSet = next.set; totText = next.text;
               totNames = next.names; totOpts = next.opts;
               views.push(g.view);
-            } catch { /* drop the malformed view, keep the book */ }
+            } catch {
+              // Drop the malformed view, keep the book — and
+              // count it: a dropped layer must self-repair via
+              // hash-strip below, never vanish silently while
+              // meta's version+hash claim the package is whole
+              // (build 21).
+              droppedViews++;
+            }
           }
+        }
         // Stored viewer re-guarded (build 15): an invalid stored
         // viewer drops to the standard frame, never crashes.
         let viewer: ViewerPackage | undefined;
@@ -134,7 +146,10 @@ export async function loadInstalled(): Promise<BookPackage[]> {
         if (libraryChars + pkgChars > MAX_LIBRARY_PASSAGE_CHARS)
           continue;
         libraryChars += pkgChars;
-        out.push({meta, passages, spans, views,
+        // Build 21: any dropped stored view strips the content
+        // hash so the launch probe hash-repairs the package
+        // instead of trusting version+hash over a hollow copy.
+        out.push(markDroppedViewsForRepair({meta, passages, spans, views,
           ...(viewer ? {viewer} : {}),
           source: typeof pkg.source === 'string' ? pkg.source : '',
           ...(typeof pkg.installGeneration === 'string' &&
@@ -147,7 +162,7 @@ export async function loadInstalled(): Promise<BookPackage[]> {
               (httpUrlOf(pkg.coverUrl) ||
                (pkg.coverUrl.startsWith('data:image/') &&
                 pkg.coverUrl.length <= 2_100_000))
-            ? {coverUrl: pkg.coverUrl} : {})});
+            ? {coverUrl: pkg.coverUrl} : {})}, droppedViews));
       } catch { /* drop the malformed package, keep the rest */ }
     }
     return out;

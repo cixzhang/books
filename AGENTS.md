@@ -162,3 +162,16 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     and never fetches private/loopback targets; drift shows
     before consent; pending packages stay listed/deletable and
     notices visible in library + reader (build-20 NO-GO).
+
+27. **Layer coverage is stated, never silent (build 21).** A
+    layer covering part of a book (sanguo pinyin/English =
+    Chapter 1 of 120) must say so where the reader stands:
+    coverage derived from merged passages, header notice +
+    jump, toggle descriptions, settings demo from a covered
+    passage. An imported copy with no layers is labeled as
+    such (title page, Settings, library detail) — same title
+    as the catalog edition is not identity. A stored view
+    dropped on load strips the package contentHash so the
+    probe hash-repairs; version+hash must never vouch for a
+    hollow copy. An augmentation restating zh verbatim never
+    invalidates py/ruby — only a changed zh does.
