@@ -467,6 +467,37 @@ export function formatPercent(pct: number): string {
     ? '9.9%' : `${pct.toFixed(1)}%`;
   return Math.round(pct) >= 100 ? '99.9%' : `${Math.round(pct)}%`;
 }
+/** Chapters fully behind the reader: every chapter whose end is
+ * at or before the current passage. The chapter being read does
+ * not count until the reader moves past it; the last passage of
+ * the book completes the final chapter. */
+/** Spread (page) containing a passage index, for exact restore:
+ * the anchor passage may sit mid-spread (¶16 on a page starting
+ * ¶15); restoring must land on that spread WITHOUT rewriting the
+ * anchor to the spread's first passage (Cindy 2026-12-27 flip). */
+export function spreadIndexForPassage(
+  spreads: {firstIndex: number}[], passageIndex: number,
+): number {
+  if (!spreads.length) return 0;
+  let lo = 0;
+  for (let i = 0; i < spreads.length; i++) {
+    if (spreads[i].firstIndex <= passageIndex) lo = i;
+    else break;
+  }
+  return lo;
+}
+export function chaptersCompleted(
+  index: number, starts: number[], total: number,
+): number {
+  if (!starts.length || total <= 0) return 0;
+  if (index >= total - 1) return starts.length;
+  let done = 0;
+  for (let i = 0; i < starts.length; i++) {
+    const end = i + 1 < starts.length ? starts[i + 1] : total;
+    if (index >= end) done = i + 1; else break;
+  }
+  return done;
+}
 export function chapterIndexAt(starts: number[], passageIndex: number): number {
   let idx = -1;
   for (let i = 0; i < starts.length; i++) {

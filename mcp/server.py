@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -180,16 +181,167 @@ def list_views(book: str) -> dict:
     return {"book": book, "views": book_views + _views(path)}
 
 
+def _coverage(path, passages):
+    """Passages carrying pinyin/English, base fields + view layers."""
+    known = {p["id"] for p in passages}
+    py = {p["id"] for p in passages if (p.get("py") or "").strip() or
+          any((sg.get("reading") or "").strip() for sg in p.get("segments") or [])}
+    en = {p["id"] for p in passages if (p.get("en") or "").strip()}
+    for v in _views(path):
+        for a in v.get("augmentations", []):
+            if a.get("passageId") not in known:
+                continue
+            if (a.get("py") or "").strip() or any((sg.get("reading") or "").strip()
+                    for sg in a.get("segments") or []):
+                py.add(a.get("passageId"))
+            if (a.get("en") or "").strip():
+                en.add(a.get("passageId"))
+    return {"pinyin": len(py), "english": len(en),
+            "total": len(passages)}
+
+
 @mcp.tool()
 def get_progress(book: str) -> dict:
-    """Reading progress {spineIndex, passageId, percent} if recorded."""
+    """Agent-readable reading progress: position, percent, furthest,
+    last read, per-book daily history, and pinyin/English layer
+    coverage — everything needed to work just ahead of the reader.
+    Recorded by set_progress here, or exported from the app in a
+    book packet / sync bundle (the device copy is authoritative
+    for in-app reading)."""
     path, _, passages = _load_book(book)
     pf = path / "progress.json"
-    if pf.exists():
-        return json.loads(pf.read_text())
-    return {"book": book, "spineIndex": 0,
+    base = {"book": book, "spineIndex": 0,
             "passageId": passages[0]["id"] if passages else None,
             "percent": 0, "note": "no progress recorded yet"}
+    if pf.exists():
+        try:
+            stored = json.loads(pf.read_text())
+        except (ValueError, OSError):
+            stored = {}
+        if isinstance(stored, dict):
+            for k in ("spineIndex", "furthestIndex"):
+                if type(stored.get(k)) is int and stored[k] >= 0:
+                    base[k] = min(stored[k],
+                                  max(0, len(passages) - 1))
+            if stored.get("passageId") in {p["id"] for p in passages}:
+                base["passageId"] = stored["passageId"]
+            if isinstance(stored.get("percent"), (int, float)):
+                base["percent"] = round(
+                    min(100.0, max(0.0, stored["percent"])), 4)
+            if type(stored.get("lastReadAt")) is int and \
+                    stored["lastReadAt"] >= 0:
+                base["lastReadAt"] = stored["lastReadAt"]
+            if isinstance(stored.get("days"), dict):
+                base["days"] = {
+                    k: min(v, 86400) for k, v in
+                    stored["days"].items()
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", k)
+                    and type(v) in (int, float) and v > 0}
+            base.pop("note", None)
+    base["coverage"] = _coverage(path, passages)
+    return base
+
+
+@mcp.tool()
+def set_progress(book: str, passage_id: str = "",
+                 spine_index: int = -1, percent: float = -1,
+                 last_read_at: int = 0) -> dict:
+    """Record reading progress for a book (agent-side mirror of the
+    app's per-book progress). Passage ID wins; percent derives
+    from position when not given. Furthest only moves forward."""
+    path, _, passages = _load_book(book)
+    ids = [p["id"] for p in passages]
+    if passage_id:
+        if passage_id not in ids:
+            return {"ok": False,
+                    "errors": [f"unknown passageId {passage_id!r}"]}
+        spine_index = ids.index(passage_id)
+    elif spine_index < 0:
+        return {"ok": False, "errors":
+                ["passage_id or spine_index required"]}
+    spine_index = max(0, min(spine_index, len(passages) - 1))
+    if percent < 0:
+        percent = (spine_index + 1) / max(1, len(passages)) * 100
+    pf = path / "progress.json"
+    prev = {}
+    if pf.exists():
+        try:
+            loaded = json.loads(pf.read_text())
+            if isinstance(loaded, dict):
+                prev = loaded
+        except (ValueError, OSError):
+            prev = {}
+    record = {
+        "book": book, "spineIndex": spine_index,
+        "passageId": ids[spine_index] if ids else None,
+        "percent": round(min(100.0, max(0.0, percent)), 4),
+        "furthestIndex": max(prev.get("furthestIndex", 0) if isinstance(prev.get("furthestIndex"), int) else 0,
+                             spine_index),
+        "lastReadAt": last_read_at or prev.get("lastReadAt", 0),
+        "days": prev.get("days", {}),
+    }
+    pf.write_text(json.dumps(record, ensure_ascii=False, indent=1))
+    return {"ok": True, **record,
+            "coverage": _coverage(path, passages)}
+
+
+@mcp.tool()
+def translation_queue(book: str, ahead: int = 60,
+                      start_index: int = -1) -> dict:
+    """Just-in-time translation queue: the next passages ahead of
+    the reading position still missing pinyin/English, with source
+    text and the augmentation reply contract. Generate layers for
+    these, install_view them (or attach in-app as an augmentation
+    package), and the queue advances — no whole-book translation
+    up front."""
+    path, meta, passages = _load_book(book)
+    if start_index < 0:
+        start_index = get_progress(book).get("spineIndex", 0)
+    ahead = max(1, min(120, ahead))
+    covered_py, covered_en = set(), set()
+    for v in _views(path):
+        for a in v.get("augmentations", []):
+            if (a.get("py") or "").strip() or any((sg.get("reading") or "").strip()
+                    for sg in a.get("segments") or []):
+                covered_py.add(a.get("passageId"))
+            if (a.get("en") or "").strip():
+                covered_en.add(a.get("passageId"))
+    queue = []
+    for i in range(max(0, start_index), len(passages)):
+        if len(queue) >= ahead:
+            break
+        p = passages[i]
+        if not p.get("zh"):
+            continue
+        missing = []
+        if not ((p.get("py") or "").strip() or any((sg.get("reading") or "").strip()
+                    for sg in p.get("segments") or [])
+                or p["id"] in covered_py):
+            missing.append("py")
+        if not ((p.get("en") or "").strip() or p["id"] in covered_en):
+            missing.append("en")
+        if missing:
+            queue.append({"index": i, "id": p["id"],
+                          "zh": p["zh"], "missing": missing})
+    return {
+        "book": book, "startIndex": start_index,
+        "coverage": _coverage(path, passages),
+        "nextUncoveredIndex": queue[0]["index"] if queue else None,
+        "passages": queue,
+        "replyContract": [
+            f"install_view a view {{id: 'jit-translation-"
+            f"{queue[0]['index'] if queue else start_index}-"
+            f"{int(time.time() * 1000):x}', title: "
+            "'Pinyin + English (ahead)', surface: 'inline', "
+            "capabilities: ['text-pipeline'], augmentations: "
+            "[{passageId, py?, en?, segments?}]}",
+            "segments preferred: [{text, reading?}] one hanzi per "
+            "segment concatenating exactly to zh (ruby pinyin); "
+            "py is tone-mark, one syllable per hanzi",
+            "en: faithful translation of zh; only listed "
+            "passageIds; never alter zh",
+        ],
+    }
 
 
 # ---------------------------------------------------------------- EPUB

@@ -374,6 +374,17 @@ check('user catalogs persisted add/remove, install from any',
 check('catalog errors isolated per source',
       'Catalog unavailable: ${source.error}' in app
       and 'fetchCatalogs' in store)
+check('exact restore anchor, no ¶16->¶15 flip (build 22)',
+      'spreadIndexForPassage(spreads, passageIndex)' in app
+      and 'goToPassage(anchorRef.current, false)' in app
+      and 'programmaticPageRef' in app
+      and 'if (!progressLoaded) return;' in app
+      and 'spreadRef' in app)
+check('progress history + JIT translation request (build 22)',
+      'recentReadingDays(stats.days' in app
+      and 'buildTranslationRequest' in app
+      and 'label="Export translation request"' in app
+      and 'readingProgressInfo()' in app)
 check('reading stats persisted + time-left chapter/book',
       'books.stats.' in store and 'mergeStats' in app
       and 'Left in chapter' in app and 'Left in book' in app
@@ -418,7 +429,7 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 21', _appjson['expo']['ios']['buildNumber'] == '21')
+check('build 22', _appjson['expo']['ios']['buildNumber'] == '22')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -1432,6 +1443,38 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
   if (!(st.todaySeconds === 120 && st.totalSeconds === 1020 &&
         st.sessions === 2 && st.furthestIndex === 55)) {
     console.log('FAIL stats next-day', JSON.stringify(st)); fail++; }
+  // Build 22 per-book history: days accumulate, seed from legacy
+  // today fields, guard drops future/invalid, recent zero-fills.
+  if (!(st.days['2026-12-23'] === 900 &&
+        st.days['2026-12-24'] === 120)) {
+    console.log('FAIL stats days', JSON.stringify(st.days)); fail++; }
+  const legacy = rt.mergeStats({totalSeconds: 500, todaySeconds: 500,
+    todayDate: '2026-12-23', sessions: 1, lastReadAt: day1,
+    furthestIndex: 9}, 60, day2, 10);
+  if (!(legacy.days['2026-12-23'] === 500 &&
+        legacy.days['2026-12-24'] === 60 &&
+        legacy.todaySeconds === 60)) {
+    console.log('FAIL stats legacy seed', JSON.stringify(legacy)); fail++; }
+  const guardedDays = rt.guardStats({days: {'2026-12-23': 999999,
+    '2999-01-01': 60, '2026-13-40': 60, bad: 60,
+    '2026-12-22': -5}}, day2);
+  if (!(guardedDays.days['2026-12-23'] === 86400 &&
+        Object.keys(guardedDays.days).length === 1)) {
+    console.log('FAIL guardStatsDays', JSON.stringify(guardedDays)); fail++; }
+  const seeded = rt.mergeStats({totalSeconds: 1400,
+    todaySeconds: 500, todayDate: '2026-12-27', sessions: 2,
+    lastReadAt: day2, furthestIndex: 9,
+    days: {'2026-12-26': 900}}, 15,
+    new Date(2026, 11, 27, 10).getTime(), 10);
+  if (!(seeded.days['2026-12-27'] === 515 &&
+      seeded.todaySeconds === 515)) {
+    console.log('FAIL stats seed nonempty', JSON.stringify(seeded));
+    fail++; }
+  const recent = rt.recentReadingDays(st.days, day2, 7);
+  if (!(recent.length === 7 && recent[6].date === '2026-12-24' &&
+        recent[6].seconds === 120 && recent[5].seconds === 900 &&
+        recent[0].seconds === 0)) {
+    console.log('FAIL recentReadingDays', JSON.stringify(recent)); fail++; }
   // Reading time: bilingual not double-counted, monotonic from index
   const tkAll = rt.readingMinutes(books['three-kingdoms'], 0);
   const tkHalf = rt.readingMinutes(books['three-kingdoms'], 37);
@@ -3836,6 +3879,40 @@ const expectCap = async (label, promise) => {
       spans: [], views: [{id: 'book-view', title: 'Book view'}],
       source: ''};
     const packet15 = agent.buildBookPacket(book15, 1234);
+    // Build 22: packet carries progress; JIT queue starts at the
+    // reading position and skips covered passages.
+    const jitBook = {meta: {slug: 'jit', title: 'JIT', kind: 'book',
+      version: 1}, passages: [
+      {id: 'p1', zh: '一', py: 'yī', en: 'one'},
+      {id: 'p2', zh: '二', py: 'èr', en: 'two'},
+      {id: 'p3', zh: '三'},
+      {id: 'p4', zh: '四', en: 'four'},
+      {id: 'p5', zh: '五'}], views: []};
+    const jitProgress = {passageIndex: 1, passageId: 'p2',
+      percent: 40, furthestIndex: 1, lastReadAt: 99,
+      chaptersCompleted: 0, chapterCount: 1,
+      coverage: agent.layerCoverageCounts(jitBook.passages)};
+    const jitPacket = agent.buildBookPacket(
+      jitBook, 1234, [], jitProgress);
+    const jitReq = agent.buildTranslationRequest(
+      jitBook, jitBook.passages, jitProgress, 1234, 60);
+    if (!(jitPacket.readingProgress.percent === 40 &&
+          jitPacket.readingProgress.coverage.pinyin === 2 &&
+          jitReq.nextUncoveredIndex === 2 &&
+          jitReq.passages.map(x => x.id).join() === 'p3,p4,p5' &&
+          jitReq.passages[1].missing.join() === 'py' &&
+          jitReq.target.slug === 'jit' &&
+          jitReq.replyContract.length >= 3)) {
+      console.log('FAIL jit request', JSON.stringify(jitReq)); fail++; }
+    if (!jitReq.replyContract.join(' ')
+          .includes('jit-translation-2-')) {
+      console.log('FAIL jit batch id', jitReq.replyContract); fail++; }
+    const jitDone = agent.buildTranslationRequest(jitBook,
+      jitBook.passages.map(x => ({...x, py: 'x', en: 'y'})),
+      jitProgress, 1234, 60);
+    if (!(jitDone.passages.length === 0 &&
+          jitDone.nextUncoveredIndex === null)) {
+      console.log('FAIL jit covered', JSON.stringify(jitDone)); fail++; }
     if (packet15.format !== 'threadbound-book-packet' ||
         packet15.passages[0].en.length !==
           agent.MAX_PACKET_FIELD_CHARS ||
@@ -4553,7 +4630,7 @@ const expectCap = async (label, promise) => {
       // Cindy 2026-12-25: paragraph 7 showed 0% (integer rounding
       // of 6/3694). Book + chapter percent, label formatting.
       const pag18 = require(process.argv[1] + '/paginate.js');
-      const {progressPercent, chapterProgressPercent, formatPercent} = pag18;
+      const {progressPercent, chapterProgressPercent, formatPercent, chaptersCompleted, spreadIndexForPassage} = pag18;
       const starts18 = pag18.chapterStarts([{passages:31},{passages:40}]);
       const progCases = [
         [progressPercent(6, 3694), 7/3694*100],
@@ -4561,6 +4638,21 @@ const expectCap = async (label, promise) => {
         [progressPercent(3693, 3694), 100],
         [progressPercent(99999, 3694), 100],
         [progressPercent(6, 0), 0],
+        [chaptersCompleted(0, [0, 31, 60], 90), 0],
+        [chaptersCompleted(31, [0, 31, 60], 90), 1],
+        [chaptersCompleted(59, [0, 31, 60], 90), 1],
+        [chaptersCompleted(89, [0, 31, 60], 90), 3],
+        [chaptersCompleted(5, [], 90), 0],
+        // Exact restore regression (Cindy 2026-12-27): ¶16 sits
+        // on the spread starting ¶15; restore targets that spread
+        // and the anchor stays ¶16, never rewritten to ¶15.
+        [spreadIndexForPassage(
+          [{firstIndex: 0}, {firstIndex: 14}, {firstIndex: 20}], 15), 1],
+        [spreadIndexForPassage(
+          [{firstIndex: 0}, {firstIndex: 14}, {firstIndex: 20}], 14), 1],
+        [spreadIndexForPassage(
+          [{firstIndex: 0}, {firstIndex: 14}, {firstIndex: 20}], 0), 0],
+        [spreadIndexForPassage([], 5), 0],
         [chapterProgressPercent(6, starts18, 71), 7/31*100],
         [chapterProgressPercent(31, starts18, 71), 1/40*100],
         [chapterProgressPercent(70, starts18, 71), 100],

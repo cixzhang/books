@@ -23,7 +23,7 @@ import {
   MAX_TOTAL_ENTITY_NAME_CHARS, MAX_TOTAL_SETTINGS,
   MAX_TOTAL_SETTING_OPTIONS,
 } from './package-guard';
-import type {BookPackage, SettingDef, ViewPackage} from './types';
+import type {BookPackage, Passage, SettingDef, ViewPackage} from './types';
 
 export const PACKET_FORMAT = 'threadbound-book-packet';
 /** Decoupled augmentation package (build 20): an envelope around
@@ -83,6 +83,12 @@ export interface BookPacket {
     plugins?: {id: string; capabilities: string[]}[];
   };
   passageCount: number;
+  /** Agent-readable reading progress (build 22): where the reader
+   * is, how far they have ever got, and layer coverage — so an
+   * agent can work just ahead of the reading position instead of
+   * translating a whole book up front. Present when the host
+   * exports from the reader; absent in offline packets. */
+  readingProgress?: ReadingProgressInfo;
   /** Copy verbatim into an augmentation package's `target` so it
    * can be attached later, decoupled from this export. */
   augmentationTarget: AugmentationTarget;
@@ -101,9 +107,17 @@ export interface BookPacket {
  * book dump) and truncation is flagged per passage and overall;
  * passage IDs are the anchor currency — the returned view
  * references IDs, never copied text positions. */
+export interface ReadingProgressInfo {
+  passageIndex: number; passageId?: string; percent: number;
+  furthestIndex: number; lastReadAt: number;
+  chaptersCompleted: number; chapterCount: number;
+  /** Passages (of passageCount) carrying each derived layer. */
+  coverage: {pinyin: number; english: number};
+}
 export function buildBookPacket(
   book: BookPackage, exportedAt: number,
   agentViews: ViewPackage[] = [],
+  readingProgress?: ReadingProgressInfo,
 ): BookPacket {
   const settingsById = new Map<string, SettingDef>();
   for (const s of [...(book.meta.settings ?? []),
@@ -146,6 +160,7 @@ export function buildBookPacket(
         p => ({id: p.id, capabilities: p.capabilities}))} : {}),
     },
     passageCount: book.passages.length,
+    ...(readingProgress ? {readingProgress} : {}),
     augmentationTarget: augmentationTargetFor(book),
     passagesTruncated: passages.length < book.passages.length,
     passages,
@@ -213,6 +228,100 @@ export function buildBookPacket(
           'a target slug for a different book rejects by name',
       ],
     },
+  };
+}
+
+
+/* ---------------- Just-in-time translation (build 22) --------
+ * Layers (pinyin/English) need not cover a whole book before
+ * reading starts: the reader exports a request for the next
+ * uncovered passages AHEAD of the current position, an agent
+ * generates them, and the result attaches as a decoupled
+ * augmentation (build 20) with no app update. The request is
+ * self-contained: target to copy verbatim, the passages needing
+ * work with their source text, and the exact reply contract. */
+export const TRANSLATION_REQUEST_FORMAT =
+  'threadbound-translation-request';
+export const MAX_JIT_AHEAD = 120;
+export interface TranslationRequest {
+  format: typeof TRANSLATION_REQUEST_FORMAT;
+  version: 1;
+  exportedAt: number;
+  target: AugmentationTarget;
+  readingProgress: ReadingProgressInfo;
+  /** First passage index still missing a requested layer. */
+  nextUncoveredIndex: number | null;
+  fields: ('py' | 'en')[];
+  passages: {index: number; id: string; zh?: string; en?: string;
+    missing: ('py' | 'en')[]}[];
+  replyContract: string[];
+}
+export function layerCoverageCounts(passages: Passage[]):
+    {pinyin: number; english: number} {
+  let pinyin = 0; let english = 0;
+  for (const p of passages) {
+    if (p.py?.trim() || p.segments?.some(x => x.reading?.trim())) pinyin++;
+    if (p.en?.trim()) english++;
+  }
+  return {pinyin, english};
+}
+export function buildTranslationRequest(
+  book: BookPackage, merged: Passage[],
+  progress: ReadingProgressInfo, exportedAt: number,
+  ahead = 60,
+): TranslationRequest {
+  const cap = Math.max(1, Math.min(MAX_JIT_AHEAD,
+    Math.floor(ahead) || 60));
+  const needs = (p: Passage): ('py' | 'en')[] => {
+    if (!p.zh) return [];
+    const missing: ('py' | 'en')[] = [];
+    if (!p.py?.trim() && !p.segments?.some(x => x.reading?.trim())) missing.push('py');
+    if (!p.en?.trim()) missing.push('en');
+    return missing;
+  };
+  // Start at the reading position, not the book start: work the
+  // reader is about to reach first. Already-covered passages in
+  // the window are skipped, so re-exporting after an attach
+  // advances the queue instead of repeating it.
+  const start = Math.max(0, Math.min(progress.passageIndex,
+    Math.max(0, merged.length - 1)));
+  const passages: TranslationRequest['passages'] = [];
+  let nextUncoveredIndex: number | null = null;
+  for (let i = start; i < merged.length &&
+       passages.length < cap; i++) {
+    const missing = needs(merged[i]);
+    if (!missing.length) continue;
+    if (nextUncoveredIndex === null) nextUncoveredIndex = i;
+    passages.push({index: i, id: merged[i].id,
+      ...(merged[i].zh ? {zh: merged[i].zh} : {}),
+      ...(merged[i].en ? {en: merged[i].en} : {}),
+      missing});
+  }
+  const fields = [...new Set(passages.flatMap(p => p.missing))];
+  return {
+    format: TRANSLATION_REQUEST_FORMAT, version: 1, exportedAt,
+    target: augmentationTargetFor(book),
+    readingProgress: progress,
+    nextUncoveredIndex, fields, passages,
+    replyContract: [
+      'Reply with ONE threadbound-augmentation package: ' +
+        '{format: "threadbound-augmentation", version: 1, ' +
+        'target: <target copied verbatim>, views: [{id: ' +
+        `"jit-translation-${nextUncoveredIndex ?? start}-${exportedAt.toString(36)}", ` +
+        'title: "Pinyin + English (ahead)", ' +
+        'augmentations: [{passageId, py?, en?, segments?}]}]}',
+      'py: tone-mark pinyin, one syllable per hanzi, space-' +
+        'separated; segments (preferred): [{text, reading?}] ' +
+        'one hanzi per segment, concatenating exactly to zh, ' +
+        'reading = that character\'s pinyin — the reader ' +
+        'renders it as ruby above each character',
+      'en: faithful English translation of zh for that passage',
+      'Only the listed passageIds; unknown IDs reject the ' +
+        'whole package by name. Do not restate or alter zh.',
+      'The reader attaches it locally (paste/URL/file/deep ' +
+        'link) — no app update — and the next export starts ' +
+        'where this one left off.',
+    ],
   };
 }
 

@@ -48,7 +48,7 @@ import {
   guardStats, guardStringList, guardThemeChoice, indexMarks,
   indexPassagesById, indexSpansByPassage, libraryWithinCaps,
   lookupDictionaryWithTotal, mapWithConcurrency, marksInText,
-  layerCoverage, mergeAugmentations, mergeStats,
+  layerCoverage, mergeAugmentations, mergeStats, recentReadingDays,
   normalizeCatalogUrl, rangeFromTokens, rangeInChunk, resolveEntity,
   readingMinutesBetween, readingMinutesPrefix, removePackage,
   searchIndex, tokenizeForSelection, upsertPackage,
@@ -64,6 +64,7 @@ import {
 type InlineMark = Span & {entity?: Entity};
 import {
   anchoredPopoverLayout, chapterIndexAt, chapterProgressPercent, chapterRef,
+  chaptersCompleted, spreadIndexForPassage,
   chapterStarts, formatPercent, humanRef, lineRef, progressPercent,
   lineSpacingFactor, marginFloorHeight, paginate, readerLayout,
   repaginateSuffix, typeSizes,
@@ -85,7 +86,8 @@ import {
 } from './sync';
 import {
   EMPTY_AGENT_STORE, MAX_AGENT_VIEW_CHARS, agentBookTotals,
-  augmentationPackageSummary, buildBookPacket,
+  augmentationPackageSummary, buildBookPacket, buildTranslationRequest,
+  layerCoverageCounts,
   enabledAgentViews, guardAgentStore, installAgentViews,
   parseAugmentationPackage, rollbackAgentView,
   serializeAugmentationPackage, setAgentViewEnabled,
@@ -263,6 +265,10 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
   const [progress, setProgress] =
     useState<Record<string, number>>(Object.create(null));
   const [readSeconds, setReadSeconds] =
+    useState<Record<string, number>>(Object.create(null));
+  const [lastRead, setLastRead] =
+    useState<Record<string, number>>(Object.create(null));
+  const [furthest, setFurthest] =
     useState<Record<string, number>>(Object.create(null));
   // User-configurable catalogs: persisted URL list, each fetched
   // independently (one bad catalog never blanks the others).
@@ -537,7 +543,10 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
       return {slug: b.meta.slug,
         percent: refIdx >= 0
           ? progressPercent(refIdx, b.passages.length) : p.percent,
-        seconds: st.totalSeconds};
+        seconds: st.totalSeconds, lastReadAt: st.lastReadAt,
+        furthestPercent: progressPercent(
+          Math.min(st.furthestIndex, b.passages.length - 1),
+          b.passages.length)};
     })).then(rows => {
       if (!alive) return;
       rows.forEach(r => progressLoadedFor.current.add(r.slug));
@@ -545,6 +554,11 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
         Object.fromEntries(rows.map(r => [r.slug, r.percent]))));
       setReadSeconds(prev => Object.assign(Object.create(null), prev,
         Object.fromEntries(rows.map(r => [r.slug, r.seconds]))));
+      setLastRead(prev => Object.assign(Object.create(null), prev,
+        Object.fromEntries(rows.map(r => [r.slug, r.lastReadAt]))));
+      setFurthest(prev => Object.assign(Object.create(null), prev,
+        Object.fromEntries(rows.map(r =>
+          [r.slug, r.furthestPercent]))));
     });
     return () => { alive = false; };
   }, [books]);
@@ -674,6 +688,13 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
           {(readSeconds[detail.meta.slug] ?? 0) >= 60 &&
             <Text type="supporting" color="secondary">
               {`${formatSeconds(readSeconds[detail.meta.slug])} reading time`}</Text>}
+          {(lastRead[detail.meta.slug] ?? 0) > 0 &&
+            <Text type="supporting" color="secondary">
+              {`Last read ${new Date(lastRead[detail.meta.slug]).toLocaleDateString()}` +
+                ((furthest[detail.meta.slug] ?? 0) >
+                    (progress[detail.meta.slug] ?? 0)
+                  ? ` · furthest ${formatPercent(furthest[detail.meta.slug])}`
+                  : '')}</Text>}
           <Divider />
           <Heading level={4}>Collections</Heading>
           {allCollections(collections).length > 32 &&
@@ -1296,6 +1317,8 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
   const [viewerPage, setViewerPage] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const anchorRef = useRef(0);
+  const [progressLoaded, setProgressLoaded] = useState(false);
+  const programmaticPageRef = useRef<{page: number; at: number} | null>(null);
   const [currentRef, setCurrentRef] = useState('');
   const [percent, setPercent] = useState(0);
   const plugins = useMemo(() => new Set((book.meta.plugins ?? []).map(p => p.id)), [book]);
@@ -1350,6 +1373,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
           : Math.min(Math.max(0, passages.length - 1),
               Math.round(pr.percent / 100 * passages.length));
         setCurrentRef(passages[anchorRef.current]?.id ?? '');
+        setProgressLoaded(true);
       }));
     void getJSON<unknown>(key.practice(slug), null).then(v =>
       apply('practice', () => setPractice(guardStringList(v))));
@@ -1676,7 +1700,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     spansFor, indexById, heightCacheKey]);
   const listRef = useRef<FlatList>(null);
   const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.latinFont}-${pageSettings.cjkFont}-${pageSettings.showPinyin}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
-  const goToPassage = useCallback((passageIndex: number) => {
+  const goToPassage = useCallback((passageIndex: number, persist = true) => {
     passageIndex = Math.min(Math.max(0, passageIndex),
       Math.max(0, merged.length - 1)); // stale ref after update
     markDirty('progress');
@@ -1685,20 +1709,31 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     setCurrentRef(ref);
     const pct = progressPercent(passageIndex, merged.length);
     setPercent(pct);
+    const spreadIdx = spreadIndexForPassage(spreads, passageIndex);
+    const spreadFirst = spreads[spreadIdx]?.firstIndex ?? passageIndex;
     // Persist on jump too (chapter/search/bookmark), not only on
     // swipe: closing right after a chapter jump must resume there.
-    void setJSON(key.progress(book.meta.slug),
-      {percent: pct, ref, updatedAt: Date.now()});
-    const idx = spreads.findIndex(sp => sp.firstIndex > passageIndex);
-    const target = idx === -1 ? spreads.length : idx;
+    // Exact anchor + offset within its spread (build 22): restore
+    // must not rewrite ¶16 to its page's first passage ¶15.
+    if (persist)
+      void setJSON(key.progress(book.meta.slug),
+        {percent: pct, ref, spreadRef: merged[spreadFirst]?.id ?? ref,
+         offset: passageIndex - spreadFirst, updatedAt: Date.now()});
+    const target = spreadIdx + 1; // +1 title page
+    programmaticPageRef.current = {page: target, at: Date.now()};
     listRef.current?.scrollToIndex(
       {index: Math.min(target, spreads.length), animated: false});
   }, [spreads, merged, book.meta.slug]);
   useEffect(() => {
-    const t = setTimeout(() => goToPassage(anchorRef.current), 50);
+    // Restore only after stored progress loads — restoring at
+    // anchor 0 first used to persist over the saved place — and
+    // never persist on restore itself.
+    if (!progressLoaded) return;
+    const t = setTimeout(
+      () => goToPassage(anchorRef.current, false), 50);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spreadKey]);
+  }, [spreadKey, progressLoaded]);
   // Chapters from the package's declared passage counts: starts are
   // cumulative, current chapter follows the current passage.
   const chapters = book.meta.chapters ?? [];
@@ -1935,11 +1970,33 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     void applyAgentOp(fn).catch((e: Error) =>
       setAgentNotice(`Agent view update failed: ${e.message}`));
   };
+  const readingProgressInfo = () => ({
+    passageIndex: currentIndex, passageId: currentRef,
+    percent: progressPercent(currentIndex, merged.length),
+    furthestIndex: Math.max(stats.furthestIndex, currentIndex),
+    lastReadAt: stats.lastReadAt,
+    chaptersCompleted: chaptersCompleted(
+      currentIndex, starts, merged.length),
+    chapterCount: starts.length,
+    coverage: layerCoverageCounts(merged),
+  });
   const exportPacket = () => {
     void share.share({
       title: `${book.meta.title} — book packet`,
       message: JSON.stringify(buildBookPacket(
-        book, Date.now(), agentViews))});
+        book, Date.now(), agentViews, readingProgressInfo()))});
+  };
+  const exportTranslationRequest = () => {
+    const req = buildTranslationRequest(
+      book, merged, readingProgressInfo(), Date.now(), 60);
+    void share.share({
+      title: `${book.meta.title} — translation request`,
+      message: JSON.stringify(req)});
+    setAgentNotice(req.passages.length
+      ? `Translation request: ${req.passages.length} passages ` +
+        `ahead from ${displayRef(req.passages[0].id)} — an agent ` +
+        'replies with an augmentation package to attach here'
+      : 'Pinyin and English already cover the rest of this book');
   };
   const installAugmentationText = (
     text: string, clearInput?: () => void,
@@ -2399,6 +2456,14 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
         onScrollToIndexFailed={() => {}}
         onMomentumScrollEnd={e => {
           const page = Math.round(e.nativeEvent.contentOffset.x / width);
+          const prog = programmaticPageRef.current;
+          if (prog && prog.page === page &&
+              Date.now() - prog.at < 2000) {
+            // Our own restore/jump scroll: anchor already exact;
+            // do not rewrite it to the spread's first passage.
+            programmaticPageRef.current = null;
+            return;
+          }
           const sp = spreads[page - 1];
           if (sp) {
             markDirty('progress');
@@ -2409,7 +2474,8 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
               : progressPercent(sp.firstIndex, merged.length);
             setPercent(pct);
             void setJSON(key.progress(book.meta.slug),
-              {percent: pct, ref, updatedAt: Date.now()});
+              {percent: pct, ref, spreadRef: ref, offset: 0,
+               updatedAt: Date.now()});
           }
         }}
         renderItem={({item}) => item.title ? (
@@ -3104,6 +3170,15 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
           <VStack gap={3}><Heading level={3}>Agent</Heading>
             <Button label="Export book packet" icon="share"
               variant="secondary" onPress={exportPacket} />
+            <Button label="Export translation request" icon="sparkle"
+              variant="secondary"
+              onPress={exportTranslationRequest} />
+            <Text type="supporting" color="secondary"
+              maxFontSizeMultiplier={1.3}>
+              {`Progress ${formatPercent(percent)} · pinyin ` +
+                `${layerCoverageCounts(merged).pinyin}/${merged.length} · ` +
+                `English ${layerCoverageCounts(merged).english}/${merged.length} passages`}
+            </Text>
             <AstryxTextInput label="Agent view JSON" isLabelHidden
               placeholder="Paste agent view JSON" value={agentInput}
               onChange={(v: string) => {
@@ -3224,6 +3299,20 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
               <MetadataListItem label="Sessions">
                 {String(stats.sessions)}
               </MetadataListItem>
+              {starts.length > 0 &&
+                <MetadataListItem label="Chapters completed">
+                  {`${chaptersCompleted(currentIndex, starts, merged.length)} of ${starts.length}`}
+                </MetadataListItem>}
+              {stats.lastReadAt > 0 &&
+                <MetadataListItem label="Last read">
+                  {new Date(stats.lastReadAt).toLocaleString()}
+                </MetadataListItem>}
+              <MetadataListItem label="Furthest">
+                {`${formatPercent(progressPercent(Math.min(stats.furthestIndex, merged.length - 1), merged.length))} · ${displayRef(merged[Math.min(stats.furthestIndex, merged.length - 1)]?.id ?? currentRef)}`}
+              </MetadataListItem>
+              <MetadataListItem label="Layers">
+                {`Pinyin ${layerCoverageCounts(merged).pinyin}/${merged.length} · English ${layerCoverageCounts(merged).english}/${merged.length} passages`}
+              </MetadataListItem>
               <MetadataListItem label="Layout">
                 {`${Math.round(width)}×${Math.round(height)}dp · ` +
                   `insets t${Math.round(insets.top)} r${Math.round(insets.right)} ` +
@@ -3249,6 +3338,14 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                 </MetadataListItem>
               </MetadataList>
             </>); })()}
+            <Heading level={4}>History — this book, last 7 days</Heading>
+            <MetadataList>
+              {recentReadingDays(stats.days, Date.now(), 7)
+                .map(d => (
+                  <MetadataListItem key={d.date} label={d.date}>
+                    {d.seconds > 0 ? formatSeconds(d.seconds) : '—'}
+                  </MetadataListItem>))}
+            </MetadataList>
             <Slider label="Goal" min={5} max={120} step={5}
               value={daily.goalMinutes} valueDisplay="text"
               valueText={`${daily.goalMinutes} min/day`}
@@ -4094,7 +4191,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
           </Card>
         </View>)}
       {open
-        ? <Reader book={open} onTheme={onTheme} augmentNonce={augmentNonce} onBack={() => setOpenSlug(null)} />
+        ? <Reader key={open.meta.slug} book={open} onTheme={onTheme} augmentNonce={augmentNonce} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
             onInstallPackage={pkg => void installPackage(pkg)}
             onRemove={removeBook} onUpdate={updateBook}

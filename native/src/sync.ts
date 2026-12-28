@@ -327,7 +327,17 @@ function unionList(
 }
 function mergeStatsMax(a: ReadingStats, b: ReadingStats): ReadingStats {
   const later = a.todayDate >= b.todayDate ? a : b;
+  // Per-book history merges per day by max (same rule as the
+  // global daily record): re-importing never double-counts.
+  const days: Record<string, number> = {...(a.days ?? {})};
+  for (const [k, sec] of Object.entries(b.days ?? {}))
+    days[k] = Math.max(days[k] ?? 0, sec);
+  for (const side of [a, b])
+    if (side.todayDate && side.todaySeconds > 0)
+      days[side.todayDate] = Math.max(
+        days[side.todayDate] ?? 0, side.todaySeconds);
   return guardStats({
+    days,
     totalSeconds: Math.max(a.totalSeconds, b.totalSeconds),
     todaySeconds: a.todayDate === b.todayDate
       ? Math.max(a.todaySeconds, b.todaySeconds)

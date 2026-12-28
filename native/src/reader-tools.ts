@@ -493,11 +493,50 @@ export function formatSeconds(seconds: number): string {
 export interface ReadingStats {
   totalSeconds: number; todaySeconds: number; todayDate: string;
   sessions: number; lastReadAt: number; furthestIndex: number;
+  /** Per-book daily history (build 22): local date -> seconds,
+   * capped 400 days like the global daily record. Optional so
+   * pre-build-22 stored stats and sync bundles load unchanged;
+   * mergeStats seeds it from todaySeconds on first write. */
+  days?: Record<string, number>;
 }
 export const EMPTY_STATS: ReadingStats = {
   totalSeconds: 0, todaySeconds: 0, todayDate: '',
-  sessions: 0, lastReadAt: 0, furthestIndex: 0,
+  sessions: 0, lastReadAt: 0, furthestIndex: 0, days: {},
 };
+export const MAX_STATS_DAYS = 400;
+/** Guard a per-book day map: valid local dates only, no future
+ * past timezone skew, each day capped at 24h, newest 400 kept. */
+export function guardStatsDays(v: unknown, now = Date.now()):
+    Record<string, number> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const limit = localDate(now + 24 * 3600 * 1000);
+  const entries = Object.entries(v as Record<string, unknown>)
+    .filter(([k, sec]) => /^\d{4}-\d{2}-\d{2}$/.test(k) &&
+      k <= limit && guardTodayDate(k, now) === k &&
+      typeof sec === 'number' && Number.isFinite(sec) && sec > 0)
+    .sort(([a], [b]) => a < b ? -1 : 1)
+    .slice(-MAX_STATS_DAYS);
+  const out: Record<string, number> = {};
+  for (const [k, sec] of entries)
+    out[k] = Math.min(sec as number, 24 * 3600);
+  return out;
+}
+/** Last `count` local days ending today, oldest first, zero-filled
+ * so the history view shows gaps honestly. */
+export function recentReadingDays(
+  days: Record<string, number> | undefined, now: number, count = 7,
+): {date: string; seconds: number}[] {
+  const out: {date: string; seconds: number}[] = [];
+  const base = new Date(now);
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(base.getFullYear(), base.getMonth(),
+      base.getDate() - i);
+    const k = localDate(d.getTime());
+    out.push({date: k, seconds: Math.min(24 * 3600,
+      Math.max(0, days?.[k] ?? 0))});
+  }
+  return out;
+}
 function localDate(now: number): string {
   const d = new Date(now);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -514,10 +553,23 @@ export function mergeStats(prevIn: ReadingStats, addSeconds: number,
   const sameDay = prev.todayDate === today;
   const add = Number.isFinite(addSeconds)
     ? Math.min(24 * 3600, Math.max(0, addSeconds)) : 0;
+  const days = {...(prev.days ?? {})};
+  // Seed history from the pre-build-22 today fields once, so
+  // upgrading does not erase today's already-read time.
+  if (prev.todayDate && prev.todaySeconds > 0)
+    days[prev.todayDate] = Math.max(
+      days[prev.todayDate] ?? 0, prev.todaySeconds);
+  if (add > 0)
+    days[today] = Math.min(24 * 3600, (days[today] ?? 0) + add);
+  const kept = Object.keys(days).sort().slice(-MAX_STATS_DAYS);
+  const trimmed: Record<string, number> = {};
+  for (const k of kept) trimmed[k] = days[k];
   return {
     totalSeconds: prev.totalSeconds + add,
-    todaySeconds: (sameDay ? prev.todaySeconds : 0) + add,
+    todaySeconds: trimmed[today] ??
+      ((sameDay ? prev.todaySeconds : 0) + add),
     todayDate: today,
+    days: trimmed,
     sessions: prev.sessions + (newSession ? 1 : 0),
     lastReadAt: now,
     furthestIndex: Math.max(prev.furthestIndex,
@@ -675,12 +727,22 @@ export function guardSettingsValues(
   return out;
 }
 export function guardProgress(v: unknown):
-    {percent: number; ref?: string} {
+    {percent: number; ref?: string; spreadRef?: string;
+     offset?: number} {
   if (!isRec(v)) return {percent: 0};
   const percent = Math.min(100, finiteNonNeg(v.percent));
+  // Exact restore (build 22): ref is the anchor passage;
+  // spreadRef/offset record where it sat on its page so restart
+  // lands on the same page without rewriting the anchor to the
+  // spread's first passage (¶16 -> ¶15 flip, Cindy 2026-12-27).
   return {percent,
     ...(typeof v.ref === 'string' && v.ref && v.ref.length <= 500
-      ? {ref: v.ref} : {})};
+      ? {ref: v.ref} : {}),
+    ...(typeof v.spreadRef === 'string' && v.spreadRef &&
+        v.spreadRef.length <= 500 ? {spreadRef: v.spreadRef} : {}),
+    ...(typeof v.offset === 'number' && Number.isFinite(v.offset)
+      ? {offset: Math.min(10000,
+          Math.max(0, Math.floor(v.offset)))} : {})};
 }
 /** Sanity bounds for reading stats (build-15 validator NO-GO):
  * imported/stored stats are untrusted — a bundle claiming 1e15
@@ -729,6 +791,7 @@ export function guardStats(v: unknown, now = Date.now()): ReadingStats {
     lastReadAt: clampFutureMs(finiteNonNeg(v.lastReadAt), now),
     furthestIndex: Math.min(MAX_STATS_FURTHEST_INDEX,
       Math.floor(finiteNonNeg(v.furthestIndex))),
+    days: guardStatsDays(v.days, now),
   };
 }
 export function guardRangeHighlights(v: unknown): RangeHighlight[] {
