@@ -645,15 +645,27 @@ EPUB (`org.idpf.epub-container`), PDF (`com.adobe.pdf`), and the
 exported augmentation type (`com.cixzhang.threadbound.augmentation`,
 `.threadbound`/`.tbview`) at Alternate handler rank — Threadbound
 appears in other apps' share sheets without stealing defaults.
-`LSSupportsOpeningDocumentsInPlace` is false, so iOS copies the
-file into the container and delivers a `file://` URL; the shell
+`LSSupportsOpeningDocumentsInPlace` is true (2026-12-31,
+Documents-folder lane below); iOS delivers a `file://` URL; the shell
 sniffs bytes (extension is a hint), installs, and opens. Re-sharing
 the same file re-imports to the same content-addressed slug, so
 progress and augmentations survive. (2) Online: `.epub`/`.pdf`/
 extensionless URLs and QR targets sniff the same way; OPDS PDF
 acquisition entries install (EPUB preferred when both are offered
 — it carries structure PDF extraction cannot). (3) The in-app
-document picker accepts EPUB+PDF. A true iOS Share Extension —
+document picker accepts EPUB+PDF+Threadbound packages,
+multi-select. (4) One-file bundle (2026-12-31): a ZIP
+`.threadbound`/`.zip` with manifest.json
+(`threadbound-bundle` v1) + `book.epub`/`book.pdf` + optional
+`augmentation.threadbound` installs book+augmentation in one
+open, slug identical to the inner book alone; a legacy
+EPUB+augmentation pair picked or dropped together merges the
+same way. (5) Documents folder: `UIFileSharingEnabled` +
+`LSSupportsOpeningDocumentsInPlace` expose app Documents in
+Files as "Threadbound Books" (app icon); packages dropped
+there import on launch/foreground once per fingerprint with
+a notice, and a folder picker opens there (Astryx FileInput
+has no initial-directory contract). A true iOS Share Extension —
 arbitrary URL/text shares landing in the app — is a separate
 native-target + App Group decision, deliberately not smuggled in
 as config: URL shares ride `books://install?url=` /

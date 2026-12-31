@@ -169,8 +169,13 @@ export function sliceRubySegments(segments: RubySegment[],
     const text = seg.text.slice(a, b);
     if (!text) continue;
     const whole = a === 0 && b === seg.text.length;
-    out.push(whole && seg.reading
-      ? {text, reading: seg.reading} : {text});
+    out.push({text,
+      ...(whole && seg.reading ? {reading: seg.reading} : {}),
+      // A chunk starting mid-word opens a reveal group at its
+      // first segment, so tap-to-reveal never merges two
+      // unrelated partial words across a page boundary.
+      ...(seg.wordStart || out.length === 0
+        ? {wordStart: true} : {})});
   }
   return out;
 }
@@ -182,4 +187,39 @@ export function rubySegmentsTextChars(
   for (const s of segments)
     n += s.text.length + (s.reading?.length ?? 0);
   return n;
+}
+
+/** Word groups over ruby segments for tap-to-reveal pinyin
+ * (HSK3 daily): a segment with wordStart opens a new word;
+ * punctuation-only segments (no reading) attach to the word
+ * before them, so tapping 学校。 reveals xuéxiào and the 。
+ * stays blank. No wordStart data anywhere = every segment is
+ * its own word (per-character reveal, the honest fallback).
+ * Returns groups of segment indices, in order, covering all
+ * segments exactly once. Pure + fixture-checked. */
+export function rubyWordGroups(
+    segments: RubySegment[]): number[][] {
+  const groups: number[][] = [];
+  segments.forEach((seg, i) => {
+    if (seg.wordStart || !groups.length ||
+        (seg.reading && !segments.some(s => s.wordStart)))
+      groups.push([i]);
+    else groups[groups.length - 1].push(i);
+  });
+  return groups;
+}
+
+/** Pinyin display mode: 'tap' (hidden until a word is tapped,
+ * HSK3 default), 'all', 'off'. The segmented setting stores
+ * its human labels; legacy books declare the showPinyin
+ * toggle instead and keep their meaning. */
+export type PinyinMode = 'tap' | 'all' | 'off';
+export const PINYIN_MODE_OPTIONS =
+  ['Tap to reveal', 'All', 'Off'] as const;
+export function pinyinModeOf(settings: {
+    pinyinMode?: unknown; showPinyin?: unknown}): PinyinMode {
+  if (settings.pinyinMode === 'Tap to reveal') return 'tap';
+  if (settings.pinyinMode === 'All') return 'all';
+  if (settings.pinyinMode === 'Off') return 'off';
+  return settings.showPinyin === false ? 'off' : 'all';
 }

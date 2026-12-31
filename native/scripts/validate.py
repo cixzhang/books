@@ -429,7 +429,8 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 22', _appjson['expo']['ios']['buildNumber'] == '22')
+check('build 23 candidate (bundle/Documents, unshipped)',
+      _appjson['expo']['ios']['buildNumber'] == '23')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -704,12 +705,12 @@ check('sim-shot gate passes diverse reader+matching reopen, '
 # not — capabilities list is unchanged, so picker availability is
 # NOT device-verified and the ledger says partial).
 _deps = set(_pkgjson['dependencies'])
-check('no new dependencies for epub/opds/phrase (build 12)',
+check('dependencies pinned (expo-file-system added 2026-12-31 Documents folder)',
       _deps == {'@astryxdesign/react-native',
                 '@astryxdesign/react-native-expo',
                 '@react-native-async-storage/async-storage',
                 'babel-preset-expo', 'expo', 'expo-camera',
-                'react', 'react-native'}, str(sorted(_deps)))
+                'expo-file-system', 'react', 'react-native'}, str(sorted(_deps)))
 _epub = open(os.path.join(NATIVE, 'src/epub.ts')).read()
 _opds = open(os.path.join(NATIVE, 'src/opds.ts')).read()
 check('epub import pure TS (zip+inflate+OPF/spine/XHTML)',
@@ -721,8 +722,11 @@ check('epub install paths (URL/QR sniff, folder book.epub, OPDS, file)',
       'isEpubBytes' in store and "base + 'book.epub'" in store
       and 'EPUB-only install not yet supported' not in store
       and 'FileInput' in app
-      and 'accept=".epub,.pdf,application/epub+zip,application/pdf"' in app
-      and 'importBookBytes' in app and 'onPickFailure' in app)
+      and 'accept=".epub,.pdf,.threadbound,.tbview,.zip,' in app
+      and 'isMultiple' in app
+      and 'UIFileSharingEnabled' in open(os.path.join(NATIVE, 'app.json')).read()
+      and 'classifyPickedFile' in app and 'mergeAugmentationIntoPackage' in app
+      and 'scanDocuments' in app and 'onPickFailure' in app)
 check('epub update check skips re-download',
       "pkg.sourceKind === 'epub'" in store)
 check('opds catalogs (atom+json sniff, browse stack, next page)',
@@ -977,10 +981,18 @@ _pdf = open(os.path.join(NATIVE, 'src/pdf.ts')).read()
 _info = _appjson['expo']['ios']['infoPlist']
 _doc_types = [t for d in _info.get('CFBundleDocumentTypes', [])
               for t in d.get('LSItemContentTypes', [])]
-check('build20 iOS document types (epub/pdf/augmentation Open In)',
+check('augmentation loss guards (validator NO-GO A/B)',
+      app.count('targeted = true;') == 2
+      and app.index('const slug = augmentationPackageSummary(aug.text)') <
+          app.rindex('targeted = true;')
+      and 'queuePendingAugmentation(aug.text, aug.name)' in app
+      and 'queuePendingAugmentation(picked.text, file.name)' in app)
+check('iOS document types + Documents folder (build20 + 2026-12-31 bundle/Files)',
       _doc_types == ['org.idpf.epub-container', 'com.adobe.pdf',
-                     'com.cixzhang.threadbound.augmentation']
-      and _info.get('LSSupportsOpeningDocumentsInPlace') is False
+                     'com.cixzhang.threadbound.augmentation',
+                     'public.zip-archive']
+      and _info.get('LSSupportsOpeningDocumentsInPlace') is True
+      and _info.get('UIFileSharingEnabled') is True
       and _info['UTExportedTypeDeclarations'][0][
           'UTTypeTagSpecification']['public.filename-extension'] ==
           ['threadbound', 'tbview'])
@@ -1067,7 +1079,8 @@ check('build20 residual share-in mutual exclusion + '
       and app.count('shareInBusyRef.current') >= 5
       and 'shareInBusyRef.current = true;' in app
       and app.index('shareInBusyRef.current = true;') <
-          app.index('await fetchCapped(file.uri,')
+          app.index('await fetchCapped(file.uri,',
+                    app.index('const handleIncomingFile'))
       and 'if (augmentPromptOpen())' in app)
 check('viewer declarative (no WebView dep, host escape, hotspots)',
       'guardViewer' in _viewer and 'hotspotDestination' in _viewer
@@ -1134,7 +1147,7 @@ check('ledger statuses present', all(w in led for w in ['done', 'partial', 'miss
 # 6. Pagination math: compile the real paginate.ts and run it
 with tempfile.TemporaryDirectory() as td:
     r = subprocess.run(['npx', 'tsc', 'src/paginate.ts', 'src/export.ts', 'src/reader-tools.ts', 'src/epub.ts', 'src/opds.ts', 'src/download.ts', 'src/package-guard.ts', 'src/library-tools.ts', 'src/sync.ts', 'src/agent.ts', 'src/viewer.ts', 'src/ruby.ts',
-          'src/package-hash.ts', 'src/pdf.ts', '--outDir', td,
+          'src/package-hash.ts', 'src/pdf.ts', 'src/bundle.ts', '--outDir', td,
                         '--module', 'commonjs', '--target', 'es2020', '--skipLibCheck', '--ignoreConfig'],
                        cwd=NATIVE, capture_output=True, text=True)
     check('paginate.ts compiles', r.returncode == 0, r.stderr[-300:])
@@ -1562,6 +1575,70 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
   const again = epub.parseEpub(bytes, 'file:///tmp/other.epub');
   if (again.meta.slug !== pkg.meta.slug) {
     console.log('FAIL epub slug not stable', again.meta.slug, pkg.meta.slug); fail++; }
+  // One-file bundle (2026-12-31): manifest + book.epub +
+  // augmentation installs merged, slug identical to the inner
+  // EPUB alone; legacy JSON .threadbound still classifies as
+  // augmentation; a manifest-less .zip rejects by name.
+  {
+    const bundle = require(process.argv[1] + '/bundle.js');
+    const augText = JSON.stringify({
+      format: 'threadbound-augmentation', version: 1,
+      target: {slug: pkg.meta.slug},
+      views: [{id: 'gloss', title: 'Gloss', augmentations: [
+        {passageId: pkg.passages[1].id, zh: '你好世界',
+         py: 'nǐ hǎo shì jiè',
+         segments: [{text: '你', reading: 'nǐ', wordStart: true},
+           {text: '好', reading: 'hǎo'},
+           {text: '世', reading: 'shì', wordStart: true},
+           {text: '界', reading: 'jiè'}]}]}]});
+    const bundleBytes = zip([
+      ['manifest.json', JSON.stringify({
+        format: 'threadbound-bundle', version: 1,
+        book: 'book.epub',
+        augmentation: 'augmentation.threadbound'}), 8],
+      ['book.epub', bytes, 0],
+      ['augmentation.threadbound', augText, 8]]);
+    const picked = bundle.classifyPickedFile(
+      bundleBytes, 'day1.threadbound');
+    if (picked.kind !== 'book' ||
+        picked.pkg.meta.slug !== pkg.meta.slug ||
+        picked.titles.join() !== 'Gloss' ||
+        !(picked.pkg.views || []).some(v => v.id === 'gloss' &&
+          v.augmentations[0].segments[0].wordStart)) {
+      console.log('FAIL bundle merge', picked.kind,
+        picked.pkg && picked.pkg.meta.slug, picked.titles);
+      fail++; }
+    const legacy = bundle.classifyPickedFile(
+      new TextEncoder().encode(augText), 'day1.threadbound');
+    if (legacy.kind !== 'augmentation') {
+      console.log('FAIL legacy augmentation classify'); fail++; }
+    let named = false;
+    try {
+      bundle.classifyPickedFile(
+        zip([['readme.txt', 'hi', 0]]), 'x.zip');
+    } catch (e) { named = /manifest/.test(e.message); }
+    if (!named) {
+      console.log('FAIL manifest-less zip not named'); fail++; }
+    const plain = bundle.parseThreadboundBundle(bytes, 'x.epub');
+    if (plain !== null) {
+      console.log('FAIL plain epub claimed as bundle'); fail++; }
+    // Renamed plain EPUB classifies by bytes; Finder noise
+    // in a bundle is ignored (validator NO-GO minors).
+    const renamed = bundle.classifyPickedFile(bytes, 'x.threadbound');
+    if (renamed.kind !== 'book' ||
+        renamed.pkg.meta.slug !== pkg.meta.slug) {
+      console.log('FAIL renamed epub classify'); fail++; }
+    const finderBundle = zip([
+      ['manifest.json', JSON.stringify({
+        format: 'threadbound-bundle', version: 1,
+        book: 'book.epub'}), 8],
+      ['book.epub', bytes, 0],
+      ['__MACOSX/._book.epub', 'junk', 0],
+      ['.DS_Store', 'junk', 0]]);
+    if (bundle.classifyPickedFile(finderBundle, 'x.zip')
+        .kind !== 'book') {
+      console.log('FAIL finder bundle'); fail++; }
+  }
   // Corrupt + non-epub inputs reject with named errors, never crash
   const corrupt = Uint8Array.from(bytes);
   // Flip a central-directory CRC byte: unzip must reject, not import.
@@ -5208,6 +5285,90 @@ const expectCap = async (label, promise) => {
               cov21.pinyinFirst === 0 && cov21.pinyinLast === 1 &&
               cov21.englishLast === 0 && cov21.total === 3)) {
           console.log('FAIL layerCoverage', cov21); fail++; }
+        // HSK3 daily (2026-12-30): imported EPUB + augmentation
+        // layers declare no core toggles (agent views cannot
+        // declare showPinyin/showEnglish) — synthesize them from
+        // coverage; declared settings and layer-free books are
+        // unchanged (same reference).
+        const synthT = rt17.withLayerToggles([], cov21);
+        if (!(synthT.length === 2 &&
+              synthT[0].id === 'pinyinMode' &&
+              synthT[0].type === 'segmented' &&
+              synthT[0].default === 'Tap to reveal' &&
+              JSON.stringify(synthT[0].options) ===
+                JSON.stringify(['Tap to reveal', 'All', 'Off']) &&
+              synthT[1].id === 'showEnglish' &&
+              synthT[1].type === 'toggle' &&
+              synthT[1].default === true)) {
+          console.log('FAIL withLayerToggles synth', synthT);
+          fail++; }
+        const declaredT = [{id: 'showPinyin',
+          label: 'Pinyin', type: 'toggle', default: false}];
+        const keptT = rt17.withLayerToggles(declaredT, cov21);
+        if (!(keptT.length === 2 && keptT[0].id === 'showEnglish' &&
+              keptT[1] === declaredT[0])) {
+          console.log('FAIL withLayerToggles declared wins', keptT);
+          fail++; }
+        // Tap-to-reveal word groups + mode derivation.
+        const ruby17 = require(process.argv[1] + '/ruby.js');
+        const wg = ruby17.rubyWordGroups([
+          {text: '学', reading: 'xué', wordStart: true},
+          {text: '校', reading: 'xiào'},
+          {text: '。'},
+          {text: '伞', reading: 'sǎn', wordStart: true}]);
+        if (JSON.stringify(wg) !== '[[0,1,2],[3]]') {
+          console.log('FAIL rubyWordGroups', wg); fail++; }
+        const wgBare = ruby17.rubyWordGroups([
+          {text: '天', reading: 'tiān'}, {text: '下', reading: 'xià'}]);
+        if (JSON.stringify(wgBare) !== '[[0],[1]]') {
+          console.log('FAIL rubyWordGroups bare', wgBare); fail++; }
+        if (!(ruby17.pinyinModeOf({}) === 'all' &&
+              ruby17.pinyinModeOf({showPinyin: false}) === 'off' &&
+              ruby17.pinyinModeOf(
+                {pinyinMode: 'Tap to reveal'}) === 'tap' &&
+              ruby17.pinyinModeOf({pinyinMode: 'Off',
+                showPinyin: true}) === 'off')) {
+          console.log('FAIL pinyinModeOf'); fail++; }
+        // Defaults must COMPOSE: imported book, nothing
+        // declared, ruby coverage => effective mode is tap,
+        // not the panel-display-only default (validator NO-GO).
+        const defsT = rt17.layerToggleDefaults([], cov21);
+        const rubyT = require(process.argv[1] + '/ruby.js');
+        if (!(defsT.pinyinMode === 'Tap to reveal' &&
+              defsT.showEnglish === true &&
+              rubyT.pinyinModeOf({...defsT}) === 'tap' &&
+              rubyT.pinyinModeOf({...defsT,
+                pinyinMode: 'All'}) === 'all')) {
+          console.log('FAIL layerToggleDefaults compose', defsT);
+          fail++; }
+        // Flat-py-only: toggle, never a Tap mode with nothing
+        // to tap; declared showPinyin suppresses synthesis.
+        const flatCov = rt17.layerCoverage([
+          {id: 'a', zh: '天', py: 'tiān'}]);
+        const flatT = rt17.withLayerToggles([], flatCov);
+        if (!(flatCov.rubyCount === 0 && flatCov.flatCount === 1 &&
+              flatT.length === 1 && flatT[0].id === 'showPinyin')) {
+          console.log('FAIL flat-py toggle', flatCov, flatT);
+          fail++; }
+        if (Object.keys(rt17.layerToggleDefaults(
+              declaredT, cov21)).includes('pinyinMode')) {
+          console.log('FAIL defaults declared suppress'); fail++; }
+        // Global pref seeds ONLY the synthesized ruby-lane
+        // default; legacy/flat books never gain pinyinMode
+        // (validator NO-GO round 2).
+        if (rt17.layerToggleDefaults([], cov21, 'All')
+              .pinyinMode !== 'All' ||
+            rt17.withLayerToggles([], cov21, 'Off')[0]
+              .default !== 'Off' ||
+            'pinyinMode' in rt17.layerToggleDefaults(
+              [], flatCov, 'Tap to reveal') ||
+            'pinyinMode' in rt17.layerToggleDefaults(
+              declaredT, cov21, 'All')) {
+          console.log('FAIL pref gating'); fail++; }
+        const noneT = [];
+        if (rt17.withLayerToggles(noneT,
+              rt17.layerCoverage([{id: 'x', zh: '人'}])) !== noneT) {
+          console.log('FAIL withLayerToggles no layers'); fail++; }
         const hollow21 = {meta: {slug: 'sanguo', version: 7,
           contentHash: 'abc'}, passages: [], spans: [],
           views: [], source: 'https://x/sanguo/'};

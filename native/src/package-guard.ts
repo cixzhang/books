@@ -277,8 +277,9 @@ export function guardRubySegments(v: unknown):
     }
     chars += entry.text.length + (reading?.length ?? 0);
     if (chars > MAX_PASSAGE_FIELD_CHARS * 2) return undefined;
-    segments.push(reading ? {text: entry.text, reading}
-      : {text: entry.text});
+    segments.push({text: entry.text,
+      ...(reading ? {reading} : {}),
+      ...(entry.wordStart === true ? {wordStart: true} : {})});
   }
   return segments.some(x => x.reading)
     ? {segments, chars} : undefined;

@@ -46,6 +46,7 @@ import {
   packagePassageChars,
 } from './reader-tools';
 import {guardViewer, type ViewerPackage} from './viewer';
+import {parseThreadboundBundle} from './bundle';
 import {
   buildSyncBundle, mergeSyncBundles, syncSlugsFromStorageKeys,
   syncSlugsToRetain, type SyncBundle, type SyncSummary,
@@ -263,11 +264,15 @@ function fileNameOf(url: string): string {
 export function importBookBytes(
   bytes: Uint8Array, name: string,
 ): BookPackage {
+  // One-file bundle first (book + augmentation merged, slug
+  // identical to importing the inner EPUB/PDF alone).
+  const bundle = parseThreadboundBundle(bytes, name);
+  if (bundle) return bundle.pkg;
   if (isEpubBytes(bytes)) return parseEpub(bytes, name);
   if (isPdfBytes(bytes)) return parsePdf(bytes, name, name);
   throw new Error(
-    'That file is neither an EPUB nor a PDF — Threadbound ' +
-    'imports EPUB and text-PDF books');
+    'That file is neither a Threadbound package, an EPUB, ' +
+    'nor a PDF');
 }
 /** Fetch a decoupled augmentation package by URL (build 20):
  * paste's remote sibling. Capped like a pasted view; the caller
@@ -330,6 +335,14 @@ export async function fetchPackage(
         return null;
       });
     if (res?.ok) {
+      const bundle = parseThreadboundBundle(
+        res.bytes, fileNameOf(clean) || clean);
+      if (bundle)
+        return {...bundle.pkg,
+          ...(bundle.warnings.length ? {meta: {...bundle.pkg.meta,
+            note: [bundle.pkg.meta.note,
+              ...bundle.warnings].filter(Boolean).join(' ')}} : {}),
+          finalUrl: res.finalUrl};
       if (isEpubBytes(res.bytes))
         return {...parseEpub(res.bytes, clean),
           finalUrl: res.finalUrl};

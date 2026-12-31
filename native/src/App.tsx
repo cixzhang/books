@@ -25,7 +25,7 @@ import {CameraView, useCameraPermissions} from 'expo-camera';
 import {
   checkUpdate, exportSyncBundle, fetchCatalog, fetchCatalogs,
   fetchPackageMeta, forceUpdatePackage, recordUpdateAttempt,
-  fetchAugmentationText, fetchPackage, getJSON, importBookBytes,
+  fetchAugmentationText, fetchPackage, getJSON,
   importSyncBundle, key, loadCatalogUrls, loadPendingAugmentations,
   loadCollections, loadDailyReading, loadInstalled,
   loadLibraryPrefs, markSyncExported, saveCatalogUrls,
@@ -48,10 +48,11 @@ import {
   guardStats, guardStringList, guardThemeChoice, indexMarks,
   indexPassagesById, indexSpansByPassage, libraryWithinCaps,
   lookupDictionaryWithTotal, mapWithConcurrency, marksInText,
-  layerCoverage, mergeAugmentations, mergeStats, recentReadingDays,
+  layerCoverage, layerToggleDefaults, mergeAugmentations,
+  mergeStats, recentReadingDays,
   normalizeCatalogUrl, rangeFromTokens, rangeInChunk, resolveEntity,
   readingMinutesBetween, readingMinutesPrefix, removePackage,
-  searchIndex, tokenizeForSelection, upsertPackage,
+  searchIndex, tokenizeForSelection, upsertPackage, withLayerToggles,
   type EntityMark, type PackageUpdate, type RangeHighlight,
   type ReadingStats,
 } from './reader-tools';
@@ -77,7 +78,13 @@ import {
   textAlignOf, toggleCollection,
   type Collections, type DailyReading, type LibrarySort,
 } from './library-tools';
-import {decodeText} from './epub';
+import {
+  bundleAugmentationText, classifyPickedFile,
+  mergeAugmentationIntoPackage,
+} from './bundle';
+import {
+  Directory as FsDirectory, File as FsFile, Paths as FsPaths,
+} from 'expo-file-system';
 import {MAX_PDF_BYTES} from './pdf';
 import {
   MAX_SYNC_CHARS, parseSyncBundle, serializeSyncBundle,
@@ -98,8 +105,9 @@ import {
 } from './viewer';
 import {expandSearchTemplate} from './opds';
 import {
-  RUBY_BASE_LINE, RUBY_READING_LINE, rubyCellWidth,
-  rubyReadingSize, rubyWrapUnits, validRubySegments,
+  RUBY_BASE_LINE, RUBY_READING_LINE, pinyinModeOf, rubyCellWidth,
+  rubyReadingSize, rubyWordGroups, rubyWrapUnits, validRubySegments,
+  type PinyinMode,
 } from './ruby';
 import type {RubySegment} from './types';
 import {fetchCapped, fetchCappedText} from './download';
@@ -119,14 +127,33 @@ import {THEME_OPTIONS, themeFor} from './themes';
  * character offset, so ruby never hides existing augmentation. */
 function RubyAnnotation({segments, baseSize, lineSpacing,
     baseColor, readingColor, accentColor, highlightColor,
-    fontFamily, offset = 0, styleFor, onMark}: {
+    fontFamily, offset = 0, styleFor, onMark,
+    revealMode = 'all', revealed, onTapWord}: {
   segments: RubySegment[]; baseSize: number; lineSpacing: number;
   baseColor: string; readingColor: string; accentColor: string;
   highlightColor: string; fontFamily?: string; offset?: number;
   styleFor?: (start: number, len: number) =>
     {highlighted: boolean; mark?: InlineMark} | undefined;
   onMark?: (mark: InlineMark, e: GestureResponderEvent) => void;
+  /** Tap-to-reveal (HSK3 daily): readings hidden until their
+   * word is tapped. The reading line is always reserved and
+   * cell widths always include the reading, so revealing is
+   * in-place with zero layout shift — pagination already
+   * charged the ruby height. `revealed` holds absolute zh
+   * offsets of revealed word starts. */
+  revealMode?: PinyinMode;
+  revealed?: ReadonlySet<number>;
+  onTapWord?: (wordStart: number) => void;
 }) {
+  const wordStartOf = new Map<number, number>();
+  {
+    let at0 = offset;
+    const starts = segments.map(seg => {
+      const s = at0; at0 += seg.text.length; return s; });
+    for (const group of rubyWordGroups(segments))
+      for (const i of group) wordStartOf.set(i, starts[group[0]]);
+  }
+  const segIndex = new Map(segments.map((s, i) => [s, i]));
   // baseSize arrives already Dynamic-Type-scaled (capped 1.25,
   // matching the estimator); allowFontScaling={false} below so
   // glyphs, cells, and line heights scale together — never a
@@ -136,18 +163,30 @@ function RubyAnnotation({segments, baseSize, lineSpacing,
   const cell = (seg: RubySegment, i: number) => {
     const start = at; at += seg.text.length;
     const st = styleFor?.(start, seg.text.length);
-    const Cell = st?.mark && onMark ? Pressable : View;
+    const gi = segIndex.get(seg) ?? i;
+    const wordStart = wordStartOf.get(gi) ?? start;
+    const wordRevealed = revealMode === 'all' ||
+      (revealed?.has(wordStart) ?? false);
+    const tappable = revealMode === 'tap' && !!onTapWord &&
+      !(st?.mark && onMark);
+    const Cell = (st?.mark && onMark) || tappable ? Pressable : View;
     return (
       <Cell key={i} accessible
         accessibilityLabel={st?.mark
           ? `${st.mark.kind}: ${st.mark.text}` +
-            (seg.reading ? ` ${seg.reading}` : '')
-          : seg.reading ? `${seg.text} ${seg.reading}` : seg.text}
+            (seg.reading && wordRevealed ? ` ${seg.reading}` : '')
+          : seg.reading && wordRevealed
+            ? `${seg.text} ${seg.reading}`
+            : tappable && seg.reading
+              ? `${seg.text}, tap to reveal pinyin` : seg.text}
         {...(st?.mark && onMark
           ? {accessibilityRole: 'button' as const,
              onPress: (e: GestureResponderEvent) =>
                onMark(st.mark!, e)}
-          : {})}
+          : tappable
+            ? {accessibilityRole: 'button' as const,
+               onPress: () => onTapWord!(wordStart)}
+            : {})}
         style={{width: rubyCellWidth(seg, baseSize),
           alignItems: 'center',
           ...(st?.highlighted
@@ -161,7 +200,7 @@ function RubyAnnotation({segments, baseSize, lineSpacing,
               lineSpacing,
             fontStyle: 'italic', color: readingColor,
             textAlign: 'center'}}>
-          {seg.reading ?? ' '}
+          {wordRevealed ? seg.reading ?? ' ' : ' '}
         </RNText>
         <RNText allowFontScaling={false} numberOfLines={1}
           adjustsFontSizeToFit minimumFontScale={0.7}
@@ -243,10 +282,13 @@ function CatalogRow({entry, onInstall, onBrowse}: {
     </HStack>);
 }
 
-function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemove, onUpdate, notice}: {
+function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText, onRefresh, onRemove, onUpdate, notice}: {
   books: BookPackage[]; onOpen: (b: BookPackage) => void;
   onInstall: (url: string, kind?: CatalogEntry['kind']) => void;
   onInstallPackage: (pkg: BookPackage) => void;
+  /** A picked augmentation with no matching book in the same
+   * selection: shell consent/pending lane (build 20). */
+  onAugmentationText: (text: string, name: string) => boolean;
   onRefresh: () => void;
   onRemove: (slug: string) => void;
   /** Manual package re-download (build 17 repair). */
@@ -399,33 +441,147 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
       setBrowseSource(null);
     }
   };
-  const pickingRef = useRef(false);
-  const pickBookFile = async (files: readonly FileInputFile[]) => {
-    if (pickingRef.current) return;
-    pickingRef.current = true;
-    try { await pickBookFileInner(files); }
-    finally { pickingRef.current = false; }
-  };
-  const pickBookFileInner = async (files: readonly FileInputFile[]) => {
-    setBookFiles(files);
-    const file = files[0];
-    if (!file?.uri) return;
-    // maxSize on the FileInput rejects oversized picks in the
-    // picker; this guard covers a picker that reports size but
-    // does not enforce it — either way the file is never read
-    // whole past the import cap (NO-GO round 2).
-    if (file.size > MAX_PDF_BYTES) {
-      setCatalogNotice(
-        `Book import failed: file larger than ${MAX_PDF_BYTES / 1048576} MB import cap`);
-      return;
+  // Multi-select (2026-12-31): one selection may hold a bundle,
+  // several books, or a legacy EPUB + .threadbound pair.
+  // Selections queue (never drop while busy) and the FileInput
+  // value clears after each selection, so maxFiles is per-pick
+  // and a failed file can simply be picked again (validator
+  // NO-GO 2026-12-31: processed-marking lost retries).
+  const pickQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const importPickedFiles = async (
+    files: readonly {uri?: string; name: string; size: number}[],
+  ) => {
+    const seenInBatch = new Set<string>();
+    const fresh = files.filter(f => {
+      if (!f.uri) return false;
+      const k = `${f.uri}|${f.name}|${f.size}`;
+      if (seenInBatch.has(k)) return false;
+      seenInBatch.add(k); return true;
+    });
+    if (!fresh.length) return;
+    const pkgs: BookPackage[] = [];
+    const augs: {text: string; name: string}[] = [];
+    const notes: string[] = [];
+    for (const file of fresh) {
+      if (file.size > MAX_PDF_BYTES) {
+        notes.push(`${file.name}: larger than ` +
+          `${MAX_PDF_BYTES / 1048576} MB import cap`);
+        continue;
+      }
+      try {
+        const {bytes} = await fetchCapped(
+          file.uri!, MAX_PDF_BYTES, 'Book file');
+        const picked = classifyPickedFile(bytes, file.name);
+        if (picked.kind === 'book') {
+          pkgs.push(picked.pkg);
+          if (picked.titles.length)
+            notes.push(`${picked.pkg.meta.title}: ` +
+              `${picked.titles.join(', ')} attached`);
+          notes.push(...picked.warnings);
+        } else augs.push({text: picked.text, name: file.name});
+      } catch (e) {
+        notes.push(`${file.name}: ` +
+          `${e instanceof Error ? e.message : e}`);
+      }
     }
+    // Legacy pair in one selection: an augmentation whose
+    // target book was picked alongside merges before install.
+    // A targeted augmentation for a different book never
+    // force-merges; only a bare view pairs with a lone book.
+    // Unmatched: first goes to the shell consent sheet, the
+    // rest wait pending — none is silently dropped.
+    // Duplicate slug in one batch (plain EPUB + its bundle):
+    // keep most-views copy before aug-merge, never last-wins.
+    {
+      const deduped = new Map<string, BookPackage>();
+      for (const pkg of pkgs) {
+        const prev = deduped.get(pkg.meta.slug);
+        if (!prev || (pkg.views?.length ?? 0) >=
+            (prev.views?.length ?? 0))
+          deduped.set(pkg.meta.slug, pkg);
+      }
+      pkgs.length = 0;
+      pkgs.push(...deduped.values());
+    }
+    let consentSent = false;
+    for (const aug of augs) {
+      let target: BookPackage | undefined;
+      let targeted = false;
+      try {
+        const slug = augmentationPackageSummary(aug.text)
+          .target.slug;
+        targeted = true;
+        target = pkgs.find(p => p.meta.slug === slug);
+      } catch { /* bare view */ }
+      if (!target && !targeted && pkgs.length === 1)
+        target = pkgs[0];
+      if (target) {
+        try {
+          const merged = mergeAugmentationIntoPackage(
+            target, aug.text);
+          pkgs[pkgs.indexOf(target)] = merged.pkg;
+          notes.push(`${target.meta.title}: ` +
+            `${merged.titles.join(', ')} attached`);
+          notes.push(...merged.warnings);
+          continue;
+        } catch (e) {
+          notes.push(`${aug.name}: ` +
+            `${e instanceof Error ? e.message : e}`);
+          continue;
+        }
+      }
+      if (!consentSent && onAugmentationText(aug.text, aug.name)) {
+        consentSent = true;
+      } else {
+        try {
+          await queuePendingAugmentation(aug.text, aug.name);
+          notes.push(`${aug.name}: saved — attaches when ` +
+            'its book is imported/opened');
+        } catch (e) {
+          notes.push(`${aug.name}: ` +
+            `${e instanceof Error ? e.message : e}`);
+        }
+      }
+    }
+    for (const pkg of pkgs) onInstallPackage(pkg);
+    if (notes.length) setCatalogNotice(notes.join(' \u00b7 '));
+  };
+  const queuePickedFiles = (
+    files: readonly {uri?: string; name: string; size: number}[],
+  ) => {
+    pickQueueRef.current = pickQueueRef.current
+      .then(() => importPickedFiles(files))
+      .catch(() => {});
+    return pickQueueRef.current;
+  };
+  const pickBookFile = async (files: readonly FileInputFile[]) => {
+    if (!files.length) { setBookFiles(files); return; }
+    // Clear immediately: accumulation is the picker's, import
+    // is ours; a re-pick of the same file is a fresh retry.
+    setBookFiles([]);
+    await queuePickedFiles(files);
+  };
+  // Picker opens in the app's Documents folder (the Files
+  // "Threadbound Books" folder, UIFileSharingEnabled): Astryx
+  // FileInput has no initial-directory contract, so this one
+  // trigger uses expo-file-system's picker with initialUri —
+  // Astryx Button for the surface, custom only for the
+  // directory the library cannot name (AGENTS #1).
+  const pickFromDocuments = async () => {
     try {
-      const {bytes} = await fetchCapped(
-        file.uri, MAX_PDF_BYTES, 'Book file');
-      onInstallPackage(importBookBytes(bytes, file.name));
+      const res = await FsFile.pickFileAsync({
+        initialUri: FsPaths.document.uri,
+        multipleFiles: true,
+        mimeTypes: ['application/epub+zip', 'application/pdf',
+          'application/zip', 'application/json',
+          'application/vnd.threadbound.package'],
+      });
+      if (res.canceled) return;
+      await queuePickedFiles(res.result.slice(0, 16).map(f => ({
+        uri: f.uri, name: f.name, size: f.size ?? 0})));
     } catch (e) {
-      setCatalogNotice(
-        `Book import failed: ${e instanceof Error ? e.message : e}`);
+      setCatalogNotice('Folder picker failed: ' +
+        `${e instanceof Error ? e.message : e}`);
     }
   };
   const reloadCatalogs = useCallback((urls: string[]) => {
@@ -670,6 +826,8 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
             maxFontSizeMultiplier={1.3}>{detail.meta.subtitle}</Text>}
           {!!detail.meta.author && <Text type="supporting" color="secondary"
             maxFontSizeMultiplier={1.3}>{detail.meta.author}</Text>}
+          {!!detail.meta.note && <Text type="supporting" color="secondary"
+            maxFontSizeMultiplier={1.3}>{detail.meta.note}</Text>}
           {(detail.sourceKind === 'epub' ||
               detail.sourceKind === 'pdf') && (
             <Text type="supporting" color="secondary"
@@ -1019,14 +1177,18 @@ function Library({books, onOpen, onInstall, onInstallPackage, onRefresh, onRemov
                   if (!scanning) return;
                   setScanning(false); onInstall(data);
                 }} />)}
-            <FileInput label="Book file" isLabelHidden
-              placeholder="Choose EPUB or PDF file"
+            <FileInput label="Book file" isLabelHidden isMultiple
+              maxFiles={16}
+              placeholder="Choose book or Threadbound package"
               maxSize={MAX_PDF_BYTES}
-              accept=".epub,.pdf,application/epub+zip,application/pdf"
+              accept=".epub,.pdf,.threadbound,.tbview,.zip,application/epub+zip,application/pdf,application/zip,application/json,application/vnd.threadbound.package"
               value={bookFiles}
               onChange={files => void pickBookFile(files)}
               onPickFailure={f => setCatalogNotice(
                 `File picker unavailable: ${f.reason}`)} />
+            <Button label="Choose from Threadbound folder"
+              variant="secondary" icon="folder"
+              onPress={() => void pickFromDocuments()} />
           </VStack>
         </VStack>
         </View>
@@ -1303,6 +1465,24 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
   const [agentInput, setAgentInput] = useState('');
   const [agentNotice, setAgentNotice] = useState('');
   const [coverageDismissed, setCoverageDismissed] = useState(false);
+  // Tap-to-reveal pinyin: revealed word starts per passage ref
+  // (`ref@zhOffset`), session state — the mode setting itself
+  // is per-book persisted like every reader setting.
+  const [revealedWords, setRevealedWords] =
+    useState<ReadonlySet<string>>(new Set());
+  const toggleRevealedWord = (ref: string, wordStart: number) =>
+    setRevealedWords(prev => {
+      const key = `${ref}@${wordStart}`;
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  const revealedFor = (ref: string) => new Set(
+    [...revealedWords]
+      .filter(k => k.startsWith(`${ref}@`))
+      .map(k => Number(k.slice(ref.length + 1))));
+  const [pinyinPref, setPinyinPref] = useState<string | undefined>(
+    undefined);
   const [agentOverCap, setAgentOverCap] = useState(false);
   // Decoupled augmentation attach (build 20): URL/file packages
   // preview (titles + edition warnings) before installing.
@@ -1357,6 +1537,18 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
         setSettings(guardSettingsValues(
           v, bookDefaultSettings(bookRef.current)));
         setSettingsLoaded(true);
+      }));
+    // Remembered pinyin mode across books/daily copies (each
+    // day's EPUB is a new slug). Applied ONLY as the
+    // synthesized pinyinMode default (ruby lane) via
+    // synthDefaults/bookSettings — never injected into
+    // settings, where it would override legacy/flat books'
+    // showPinyin toggle and then persist (validator NO-GO).
+    void getJSON<unknown>('books.pinyinModePref', null).then(pref =>
+      apply('pinyinPref', () => {
+        if (pref === 'Tap to reveal' || pref === 'All' ||
+            pref === 'Off')
+          setPinyinPref(pref);
       }));
     void getJSON<unknown>(key.progress(slug), null).then(v =>
       apply('progress', () => {
@@ -1469,6 +1661,11 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     markDirty('settings');
     const next = {...settings, [id]: v}; setSettings(next);
     void setJSON(key.settings(book.meta.slug), next);
+    if (id === 'pinyinMode') {
+      markDirty('pinyinPref');
+      setPinyinPref(String(v));
+      void setJSON('books.pinyinModePref', v);
+    }
   };
   const textSize = Math.min(24, Math.max(14,
     typeof settings.textSize === 'number' ? settings.textSize : 17));
@@ -1600,6 +1797,22 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
   // passages themselves (book + agent layers), never declared
   // metadata, so the notice below cannot lie about the data.
   const coverage = useMemo(() => layerCoverage(merged), [merged]);
+  // Synthesized layer-toggle defaults (imported book +
+  // augmentation declares none) merged UNDER reader settings:
+  // without this the panel showed Tap selected while render/
+  // pagination used All (validator NO-GO). Declared settings
+  // (meta/views/agent) win; explicit choices win over both.
+  const synthDefaults = useMemo(() => layerToggleDefaults(
+    [...agentViews.flatMap(v => v.settings ?? []),
+     ...(book.meta.settings ?? []),
+     ...(book.views ?? []).flatMap(v => v.settings ?? [])],
+    coverage, pinyinPref), [agentViews, book, coverage, pinyinPref]);
+  const effSettings = useMemo(
+    () => ({...synthDefaults, ...settings}),
+    [synthDefaults, settings]);
+  const pageEffSettings = useMemo(
+    () => ({...synthDefaults, ...pageSettings}),
+    [synthDefaults, pageSettings]);
   const passageAt = useCallback(
     (ref: string) => merged[indexById.get(ref) ?? -1],
     [merged, indexById]);
@@ -1634,7 +1847,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
   const heightCacheKey = `${slug}|${layout.columns}|${layout.columnWidth}|` +
     `${layout.availableHeight}|${layout.innerSideBySide}|${pageTextSize}|` +
     `${fontScale}|${rawFontScale}|${pageLineSpacing}|${pageSettings.latinFont}|${pageSettings.cjkFont}|${pageSettings.font}|` +
-    `${pageSettings.showPinyin}|${pageSettings.showEnglish}`;
+    `${pageSettings.showPinyin}|${pageSettings.pinyinMode}|${pinyinPref}|${pageSettings.showEnglish}`;
   const heightCacheKeyRef = useRef('');
   const heightCacheMergedRef = useRef<typeof merged | null>(null);
   if (heightCacheKeyRef.current !== heightCacheKey ||
@@ -1660,7 +1873,11 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     spreads: ReturnType<typeof paginate>} | null>(null);
   const spreads = useMemo(() => {
     const optsFor = (p: (typeof merged)[number]) => ({
-      showPinyin: pageSettings.showPinyin !== false,
+      // Tap mode charges ruby height only where ruby renders;
+      // a flat-py passage in a mixed book reserves nothing.
+      showPinyin: pinyinModeOf(pageEffSettings) === 'all' ||
+        (pinyinModeOf(pageEffSettings) === 'tap' &&
+         validRubySegments(p)),
       showEnglish: pageSettings.showEnglish !== false,
       spanCount: spansFor(p.id).length,
       hasMargin: marginMap.has(p.id.includes('#')
@@ -1696,10 +1913,11 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     layout.availableHeight, layout.innerSideBySide, pageTextSize,
     fontScale, rawFontScale, pageLineSpacing, pageSettings.latinFont,
     pageSettings.cjkFont, pageSettings.font,
-    pageSettings.showPinyin, pageSettings.showEnglish, marginMap,
+    pageSettings.showPinyin, pageSettings.pinyinMode, pinyinPref,
+    pageSettings.showEnglish, marginMap,
     spansFor, indexById, heightCacheKey]);
   const listRef = useRef<FlatList>(null);
-  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.latinFont}-${pageSettings.cjkFont}-${pageSettings.showPinyin}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
+  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.latinFont}-${pageSettings.cjkFont}-${pageSettings.showPinyin}-${pageSettings.pinyinMode}-${pinyinPref}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
   const goToPassage = useCallback((passageIndex: number, persist = true) => {
     passageIndex = Math.min(Math.max(0, passageIndex),
       Math.max(0, merged.length - 1)); // stale ref after update
@@ -1845,9 +2063,12 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
         </View>)}
       <View style={sideBySide ? styles.row : undefined}>
         <View style={sideBySide ? styles.col : undefined}>
-          {!!p.zh && settings.showPinyin !== false &&
+          {!!p.zh && pinyinModeOf(effSettings) !== 'off' &&
             validRubySegments(p)
             ? <RubyAnnotation segments={p.segments!}
+                revealMode={pinyinModeOf(effSettings)}
+                revealed={revealedFor(ref)}
+                onTapWord={ws => toggleRevealedWord(ref, ws)}
                 baseSize={sizes.zh * fontScale} lineSpacing={lineSpacing}
                 baseColor={tokens.color.textPrimary}
                 readingColor={tokens.color.textSecondary}
@@ -1900,7 +2121,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
             lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: cjkFont, textAlign,
             color: tokens.color.textPrimary}}>
             {renderField(p.zh, ref, 'zh', spansFor(ref), p.offsets?.zh ?? 0)}</RNText>}
-          {!!p.py && settings.showPinyin !== false &&
+          {!!p.py && pinyinModeOf(effSettings) === 'all' &&
             !validRubySegments(p) &&
             <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.py,
               lineHeight: sizes.py * 1.45 * lineSpacing, fontStyle: 'italic', marginTop: 4,
@@ -2065,13 +2286,23 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
   const pickAgentFile = async (
     files: readonly FileInputFile[],
   ) => {
-    setAgentFiles(files);
+    setAgentFiles([]);
     const file = files[0];
     if (!file?.uri) return;
     try {
-      const {text} = await fetchCappedText(file.uri,
-        MAX_AGENT_VIEW_CHARS * 2, 'Augmentation package');
-      previewAugmentation(text);
+      // A bundle picked here previews its inner augmentation
+      // against this book (lane consistency, validator NO-GO).
+      const {bytes} = await fetchCapped(file.uri,
+        MAX_PDF_BYTES, 'Augmentation package');
+      const picked = classifyPickedFile(bytes, file.name);
+      if (picked.kind === 'augmentation')
+        previewAugmentation(picked.text);
+      else {
+        const inner = bundleAugmentationText(bytes);
+        if (inner) previewAugmentation(inner);
+        else throw new Error('That bundle carries no ' +
+          'augmentation — install it from Add book');
+      }
     } catch (e) {
       setPendingAgentPkg(null);
       setAgentNotice(e instanceof Error ? e.message : String(e));
@@ -2327,11 +2558,15 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
         ...(book.meta.settings ?? []),
         ...(book.views ?? []).flatMap(v => v.settings ?? [])])
       if (!byId.has(s.id)) byId.set(s.id, s);
-    return [...byId.values()]
+    // Imported book + augmentation layers declare no core
+    // toggles (agent views cannot): synthesize Show pinyin /
+    // Show English from actual layer coverage so the layers
+    // are hideable, not always-on.
+    return withLayerToggles([...byId.values()], coverage, pinyinPref)
       .filter(s => !['fontSize', 'columnMode', 'lineSpacing',
         'marginWidth'].includes(s.id))
       .slice(0, 128);
-  }, [book, agentViews]);
+  }, [book, agentViews, coverage, pinyinPref]);
   // Coverage notice (build 21, Astryx Card/Button in the
   // measured header): a layer that exists in this book but
   // does not cover the current passage, with its toggle on,
@@ -2345,7 +2580,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
       : `passages ${first + 1}–${last + 1}`;
   };
   const missingHere: string[] = [];
-  if (settings.showPinyin !== false && coverage.pinyinCount > 0 &&
+  if (pinyinModeOf(effSettings) !== 'off' && coverage.pinyinCount > 0 &&
       (currentIndex < coverage.pinyinFirst ||
        currentIndex > coverage.pinyinLast))
     missingHere.push(`Pinyin covers ${layerRange(
@@ -2495,6 +2730,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
               <Heading level={2}>{book.meta.title}</Heading>
               {!!book.meta.subtitle && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.subtitle}</Text>}
               {!!book.meta.author && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.author}</Text>}
+              {!!book.meta.note && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{book.meta.note}</Text>}
               {!!noLayerNotice && <Text type="supporting" color="secondary" maxFontSizeMultiplier={1.3}>{noLayerNotice}</Text>}
             </VStack>
             </View>
@@ -2775,9 +3011,12 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
             {!!demoPassage && (
               <View style={[styles.demo, {borderColor: tokens.color.border, backgroundColor: tokens.color.backgroundBody}]}>
                 <Badge label="Demo" variant="info" />
-                {!!demoPassage.zh && settings.showPinyin !== false &&
+                {!!demoPassage.zh && pinyinModeOf(effSettings) !== 'off' &&
                   validRubySegments(demoPassage)
                   ? <RubyAnnotation segments={demoPassage.segments!}
+                      revealMode={pinyinModeOf(effSettings)}
+                      revealed={revealedFor('demo')}
+                      onTapWord={ws => toggleRevealedWord('demo', ws)}
                       baseSize={sizes.zh * fontScale} lineSpacing={lineSpacing}
                       baseColor={tokens.color.textPrimary}
                       readingColor={tokens.color.textSecondary}
@@ -2787,7 +3026,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                   : !!demoPassage.zh && <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.zh,
                   lineHeight: sizes.zh * 1.65 * lineSpacing, fontFamily: cjkFont, textAlign,
                   color: tokens.color.textPrimary}}>{demoPassage.zh}</RNText>}
-                {!!demoPassage.py && settings.showPinyin !== false &&
+                {!!demoPassage.py && pinyinModeOf(effSettings) === 'all' &&
                   !validRubySegments(demoPassage) &&
                   <RNText style={{fontSize: sizes.py, fontStyle: 'italic',
                     color: tokens.color.textSecondary}}>{demoPassage.py}</RNText>}
@@ -2837,7 +3076,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
             <Divider />
             {bookSettings.map(s => s.type === 'toggle' ? (
               <Switch key={s.id} label={s.label}
-                description={s.id === 'showPinyin' &&
+                description={(s.id === 'showPinyin' || s.id === 'pinyinMode') &&
                     coverage.pinyinCount > 0 &&
                     coverage.pinyinCount < coverage.total
                   ? `Covers ${layerRange(coverage.pinyinFirst,
@@ -3200,8 +3439,8 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
               onPress={() => void fetchAgentUrl()} />
             <FileInput label="Augmentation package file" isLabelHidden
               placeholder="Choose .threadbound package"
-              maxSize={MAX_AGENT_VIEW_CHARS * 2}
-              accept=".threadbound,.tbview,.json,application/json"
+              maxSize={MAX_PDF_BYTES}
+              accept=".threadbound,.tbview,.zip,.json,application/json,application/zip"
               value={agentFiles}
               onChange={files => void pickAgentFile(files)}
               onPickFailure={f => setAgentNotice(
@@ -3653,6 +3892,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       const queued = queuedLinksRef.current.splice(0);
       for (const url of queued) deepLinkDrainRef.current?.(url);
       void refresh(current);
+      void scanDocumentsRef.current();
     }).catch(e => {
       // Library state unknown: queued deep-link installs are
       // refused rather than risk a blind overwrite.
@@ -3964,10 +4204,10 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
     !!pendingAugmentFetchRef.current || augmentBusyRef.current;
   const handleAugmentationText = (
     text: string, sourceLabel: string,
-  ) => {
+  ): boolean => {
     if (augmentPromptOpen()) {
       setNotice('Finish the current prompt first.');
-      return;
+      return false;
     }
     try {
       const {target, titles} = augmentationPackageSummary(text);
@@ -3982,9 +4222,11 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         bookPresent: !!book,
         existingVersion: book ? book.meta.version ?? 1 : undefined,
         existingGeneration: book?.installGeneration});
+      return true;
     } catch (e) {
       setNotice(
         `Augmentation refused: ${e instanceof Error ? e.message : e}`);
+      return false;
     }
   };
   const confirmAugment = async () => {
@@ -4086,21 +4328,34 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
     shareInBusyRef.current = true;
     try {
       const {bytes} = await fetchCapped(file.uri,
-        file.hint === 'augmentation'
-          ? MAX_AGENT_VIEW_CHARS * 2 : MAX_PDF_BYTES,
-        'Shared file');
-      const head = decodeText(bytes.subarray(0, 4096)).trimStart();
-      if (file.hint === 'augmentation' || head.startsWith('{')) {
+        MAX_PDF_BYTES, 'Shared file');
+      // Bytes decide (2026-12-31): a .threadbound may be a
+      // one-file bundle ZIP (book + augmentation, install +
+      // open once) or a legacy JSON augmentation (consent
+      // sheet). Extension is only a hint.
+      const picked = classifyPickedFile(bytes, file.name);
+      if (picked.kind === 'augmentation') {
         // Hand off to the consent sheet: release the share-in
         // guard synchronously first (its own guard re-checks
         // and would otherwise refuse itself), with no await
         // between release and handoff for anything to slip in.
         shareInBusyRef.current = false;
-        handleAugmentationText(decodeText(bytes), file.name);
+        if (!handleAugmentationText(picked.text, file.name)) {
+          await queuePendingAugmentation(picked.text, file.name);
+          setNotice('Augmentation saved \u2014 it will attach ' +
+            'when its book is imported/opened.');
+        }
         return;
       }
-      const pkg = importBookBytes(bytes, file.name);
-      if (await installPackage(pkg)) setOpenSlug(pkg.meta.slug);
+      if (await installPackage(picked.pkg)) {
+        if (picked.titles.length || picked.warnings.length)
+          setNotice(`Installed ${picked.pkg.meta.title}` +
+            (picked.titles.length
+              ? ` — ${picked.titles.join(', ')} attached` : '') +
+            (picked.warnings.length
+              ? `. ${picked.warnings.join('; ')}` : '.'));
+        setOpenSlug(picked.pkg.meta.slug);
+      }
     } catch (e) {
       setNotice(
         `Import failed: ${e instanceof Error ? e.message : e}`);
@@ -4108,6 +4363,184 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       shareInBusyRef.current = false;
     }
   };
+  // Documents folder (2026-12-31): UIFileSharingEnabled puts
+  // the app's Documents in Files as the "Threadbound Books"
+  // folder (app icon, automatic). Packages dropped there are
+  // noticed on launch/foreground and imported once per
+  // name+size+mtime fingerprint — the drop is the consent,
+  // the notice names what landed, failures are named once
+  // and not retried every foreground. A legacy EPUB +
+  // .threadbound pair dropped together merges like a paired
+  // picker selection; a lone augmentation attaches to its
+  // installed book or waits pending.
+  const documentsScanRef = useRef(false);
+  const scanDocuments = async () => {
+    if (documentsScanRef.current || augmentPromptOpen() ||
+        !libraryLoadedRef.current) return;
+    documentsScanRef.current = true;
+    try {
+      const entries: FsFile[] = [];
+      const walk = (dir: FsDirectory, depth: number) => {
+        if (depth > 3 || entries.length >= 256) return;
+        for (const e of dir.list()) {
+          if (e.name.startsWith('.')) continue;
+          if (e instanceof FsDirectory) walk(e, depth + 1);
+          else if (e instanceof FsFile &&
+              /\.(epub|pdf|threadbound|tbview|zip)$/i
+                .test(e.name))
+            entries.push(e);
+        }
+      };
+      walk(FsPaths.document, 0);
+      if (!entries.length) return;
+      const seen = await getJSON<Record<string, string>>(
+        'books.documentsSeen.v1', {});
+      const fresh = entries.filter(f => !seen[
+        `${f.name}|${f.size}|${f.modificationTime ?? 0}`]);
+      if (!fresh.length) return;
+      const pkgs: BookPackage[] = [];
+      const augs: {text: string; name: string}[] = [];
+      const notes: string[] = [];
+      for (const file of fresh) {
+        seen[`${file.name}|${file.size}|` +
+          `${file.modificationTime ?? 0}`] = file.name;
+        if (file.size > MAX_PDF_BYTES) {
+          notes.push(`${file.name}: larger than ` +
+            `${MAX_PDF_BYTES / 1048576} MB import cap`);
+          continue;
+        }
+        try {
+          const picked = classifyPickedFile(
+            await file.bytes(), file.name);
+          if (picked.kind === 'book') {
+            pkgs.push(picked.pkg);
+            if (picked.titles.length)
+              notes.push(`${picked.pkg.meta.title}: ` +
+                `${picked.titles.join(', ')} attached`);
+            notes.push(...picked.warnings);
+          } else augs.push({text: picked.text, name: file.name});
+        } catch (e) {
+          notes.push(`${file.name}: ` +
+            `${e instanceof Error ? e.message : e}`);
+        }
+      }
+      // Duplicate slug in one drop (plain EPUB + its bundle):
+      // keep most-views copy, never order-dependent last-wins.
+      {
+        const deduped = new Map<string, BookPackage>();
+        for (const pkg of pkgs) {
+          const prev = deduped.get(pkg.meta.slug);
+          if (!prev || (pkg.views?.length ?? 0) >=
+              (prev.views?.length ?? 0))
+            deduped.set(pkg.meta.slug, pkg);
+        }
+        pkgs.length = 0;
+        pkgs.push(...deduped.values());
+      }
+      let consentSent = false;
+      for (const aug of augs) {
+        let target: BookPackage | undefined;
+        let targeted = false;
+        try {
+          const slug = augmentationPackageSummary(aug.text)
+            .target.slug;
+          targeted = true;
+          target = pkgs.find(p => p.meta.slug === slug);
+        } catch { /* bare view pairs only with a lone book */ }
+        if (!target && !targeted && pkgs.length === 1)
+          target = pkgs[0];
+        if (target) {
+          try {
+            const merged = mergeAugmentationIntoPackage(
+              target, aug.text);
+            pkgs[pkgs.indexOf(target)] = merged.pkg;
+            notes.push(`${target.meta.title}: ` +
+              `${merged.titles.join(', ')} attached`);
+            notes.push(...merged.warnings);
+          } catch (e) {
+            notes.push(`${aug.name}: ` +
+              `${e instanceof Error ? e.message : e}`);
+          }
+          continue;
+        }
+        // Lone augmentation dropped in the folder: same
+        // consent sheet as a shared one (build-20 rule; drift
+        // warnings show there). Extras wait pending.
+        if (!consentSent) {
+          consentSent = true;
+          // Install dropped books first so consent validates
+          // against the current library.
+          for (const pkg of pkgs) {
+            try {
+              if (await installPackage(pkg))
+                notes.push(`imported ${pkg.meta.title}`);
+            } catch { /* installPackage already noticed */ }
+          }
+          pkgs.length = 0;
+          if (!handleAugmentationText(aug.text, aug.name)) {
+            try {
+              await queuePendingAugmentation(aug.text, aug.name);
+              notes.push(`${aug.name}: saved \u2014 attaches ` +
+                'when its book is imported/opened');
+            } catch (e) {
+              notes.push(`${aug.name}: ` +
+                `${e instanceof Error ? e.message : e}`);
+            }
+          }
+        } else {
+          try {
+            await queuePendingAugmentation(aug.text, aug.name);
+            notes.push(`${aug.name}: saved \u2014 attaches when ` +
+              'its book is imported/opened');
+          } catch (e) {
+            notes.push(`${aug.name}: ` +
+              `${e instanceof Error ? e.message : e}`);
+          }
+        }
+      }
+      const installedTitles: string[] = [];
+      for (const pkg of pkgs) {
+        try {
+          if (await installPackage(pkg))
+            installedTitles.push(pkg.meta.title);
+        } catch { /* installPackage already noticed */ }
+      }
+      // Prune only fingerprints whose file is gone — pruning
+      // a still-present file reimports it next foreground
+      // (validator NO-GO). Persist failures surface in the
+      // notice instead of silently retrying forever.
+      const present = new Set(entries.map(f =>
+        `${f.name}|${f.size}|${f.modificationTime ?? 0}`));
+      const seenKeys = Object.keys(seen);
+      if (seenKeys.length > 4096) {
+        let excess = seenKeys.length - 4096;
+        for (const k of seenKeys) {
+          if (excess <= 0) break;
+          if (!present.has(k)) { delete seen[k]; excess--; }
+        }
+      }
+      try {
+        await setJSON('books.documentsSeen.v1', seen);
+      } catch (e) {
+        notes.push('could not record folder imports: ' +
+          `${e instanceof Error ? e.message : e}`);
+      }
+      if (installedTitles.length || notes.length)
+        setNotice('Threadbound folder: ' +
+          [...installedTitles.map(t => `imported ${t}`),
+            ...notes].join(' · '));
+    } catch { /* no Documents access (web/sim): picker lanes work */ }
+    finally { documentsScanRef.current = false; }
+  };
+  const scanDocumentsRef = useRef(scanDocuments);
+  scanDocumentsRef.current = scanDocuments;
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active')
+        void scanDocumentsRef.current();
+    });
+    return () => sub.remove();
+  }, []);
   const handleIncomingUrl = (url: string) => {
     if (parseIncomingFileUrl(url)) {
       void handleIncomingFile(url);
@@ -4194,6 +4627,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         ? <Reader key={open.meta.slug} book={open} onTheme={onTheme} augmentNonce={augmentNonce} onBack={() => setOpenSlug(null)} />
         : <Library books={books} notice={notice} onInstall={install}
             onInstallPackage={pkg => void installPackage(pkg)}
+            onAugmentationText={handleAugmentationText}
             onRemove={removeBook} onUpdate={updateBook}
             onRefresh={() => void refresh(installedRef.current)}
             onOpen={b => setOpenSlug(b.meta.slug)} />}

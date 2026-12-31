@@ -43,7 +43,11 @@ export interface BookMeta {
  * Jurmarcus Allen via Konata): base text + optional reading
  * rendered above it (pinyin / zhuyin / furigana). Segments must
  * concatenate to the passage zh or native falls back to flat py. */
-export interface RubySegment { text: string; reading?: string | null; }
+export interface RubySegment { text: string; reading?: string | null;
+  /** First segment of a word (HSK3 daily, 2026-12-30): tap-to-
+   * reveal pinyin reveals the whole word's readings at once.
+   * Absent = no word data; each segment reveals alone. */
+  wordStart?: boolean; }
 export interface Passage {
   id: string; zh?: string; py?: string; en?: string;
   /** Ruby layer over zh (build 16 native rendering). Travels in

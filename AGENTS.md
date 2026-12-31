@@ -175,3 +175,20 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     probe hash-repairs; version+hash must never vouch for a
     hollow copy. An augmentation restating zh verbatim never
     invalidates py/ruby — only a changed zh does.
+
+28. **One file opens once; Documents is an import lane
+    (2026-12-31).** A book + its augmentation ship as ONE
+    `.threadbound` bundle (ZIP manifest + book.epub/pdf +
+    augmentation.threadbound, src/bundle.ts) — never a pair
+    the reader must open in sequence, and never a picker
+    whose accept list greys out half the pair (Add-book
+    accept covers epub/pdf/threadbound/tbview/zip and is
+    multi-select; a legacy pair picked/dropped together
+    merges before install). Bytes classify, extension hints:
+    bundle ZIP vs legacy JSON augmentation by magic.
+    UIFileSharingEnabled + opening-in-place: the Files
+    "Threadbound Books" folder (app icon) is the app
+    Documents; dropped packages import on launch/foreground
+    once per fingerprint with a notice. Astryx FileInput
+    has no initial-directory contract — the folder picker
+    trigger is the named exception (expo initialUri).

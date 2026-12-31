@@ -67,7 +67,7 @@ export const CORE_SETTING_IDS = new Set([
   'textSize', 'fontSize', 'columnMode', 'lineSpacing',
   'marginWidth', 'latinFont', 'cjkFont', 'textAlign',
   'brightness', 'speechLang', 'speechRate',
-  'showPinyin', 'showEnglish',
+  'showPinyin', 'showEnglish', 'pinyinMode',
 ]);
 
 export interface BookPacket {
@@ -430,10 +430,13 @@ function validateAgentViewShape(raw: Record<string, unknown>) {
         entry.segments.forEach((seg, j) => {
           const sw = `${where}.segments[${j}]`;
           if (!isRec(seg)) fail(`${sw} must be an object`);
-          checkKeys(seg, ['text', 'reading'], sw);
+          checkKeys(seg, ['text', 'reading', 'wordStart'], sw);
           reqString(seg.text, `${sw}.text`, 4);
           if (/[\u0000-\u001f\u007f]/.test(seg.text as string))
             fail(`${sw}.text must not contain control characters`);
+          if (seg.wordStart !== undefined &&
+              typeof seg.wordStart !== 'boolean')
+            fail(`${sw}.wordStart must be a boolean`);
           if (seg.reading !== undefined && seg.reading !== null) {
             reqString(seg.reading, `${sw}.reading`, 10);
             if (/[\u0000-\u001f\u007f]/.test(seg.reading as string))

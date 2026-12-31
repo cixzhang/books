@@ -8,13 +8,13 @@
   "scheme": "books",
   "ios": {
    "bundleIdentifier": "com.cixzhang.books",
-   "buildNumber": "22",
+   "buildNumber": "23",
    "supportsTablet": true,
    "infoPlist": {
     "ITSAppUsesNonExemptEncryption": false,
     "CFBundleDisplayName": "Threadbound Books",
     "CFBundleName": "Threadbound Books",
-    "LSSupportsOpeningDocumentsInPlace": false,
+    "LSSupportsOpeningDocumentsInPlace": true,
     "CFBundleDocumentTypes": [
      {
       "CFBundleTypeName": "EPUB book",
@@ -33,11 +33,19 @@
       ]
      },
      {
-      "CFBundleTypeName": "Threadbound augmentation package",
+      "CFBundleTypeName": "Threadbound package",
       "CFBundleTypeRole": "Viewer",
       "LSHandlerRank": "Alternate",
       "LSItemContentTypes": [
        "com.cixzhang.threadbound.augmentation"
+      ]
+     },
+     {
+      "CFBundleTypeName": "Threadbound package",
+      "CFBundleTypeRole": "Viewer",
+      "LSHandlerRank": "Alternate",
+      "LSItemContentTypes": [
+       "public.zip-archive"
       ]
      }
     ],
@@ -60,8 +68,10 @@
     "UTExportedTypeDeclarations": [
      {
       "UTTypeIdentifier": "com.cixzhang.threadbound.augmentation",
-      "UTTypeDescription": "Threadbound augmentation package",
+      "UTTypeDescription": "Threadbound package",
       "UTTypeConformsTo": [
+       "public.data",
+       "public.archive",
        "public.json"
       ],
       "UTTypeTagSpecification": {
@@ -69,10 +79,14 @@
         "threadbound",
         "tbview"
        ],
-       "public.mime-type": "application/json"
+       "public.mime-type": [
+        "application/vnd.threadbound.package",
+        "application/json"
+       ]
       }
      }
-    ]
+    ],
+    "UIFileSharingEnabled": true
    },
    "icon": {
     "light": "./assets/icon.png",

@@ -3,7 +3,7 @@
 // URL handling. No React Native imports — validate.py compiles and
 // unit-checks this file directly.
 import type {
-  BookPackage, Entity, Passage, Span, ViewPackage,
+  BookPackage, Entity, Passage, SettingDef, Span, ViewPackage,
 } from './types';
 
 /* ---------------- Dictionary ----------------
@@ -1928,6 +1928,9 @@ export function mergeAugmentations(
  * working anymore"). Pure + fixture-checked. */
 export interface LayerCoverage {
   pinyinCount: number; englishCount: number;
+  /** Ruby-segment passages vs flat-py-only passages: tap-to-
+   * reveal needs segments; flat py has nothing to tap. */
+  rubyCount: number; flatCount: number;
   /** First/last covered passage index per layer, -1 if none. */
   pinyinFirst: number; pinyinLast: number;
   englishFirst: number; englishLast: number;
@@ -1935,9 +1938,12 @@ export interface LayerCoverage {
 }
 export function layerCoverage(merged: Passage[]): LayerCoverage {
   const out: LayerCoverage = {pinyinCount: 0, englishCount: 0,
+    rubyCount: 0, flatCount: 0,
     pinyinFirst: -1, pinyinLast: -1, englishFirst: -1,
     englishLast: -1, total: merged.length};
   merged.forEach((p, i) => {
+    if (p.segments && p.segments.length) out.rubyCount++;
+    else if (p.py) out.flatCount++;
     if (p.py || (p.segments && p.segments.length)) {
       out.pinyinCount++;
       if (out.pinyinFirst < 0) out.pinyinFirst = i;
@@ -1949,6 +1955,65 @@ export function layerCoverage(merged: Passage[]): LayerCoverage {
       out.englishLast = i;
     }
   });
+  return out;
+}
+
+/** Layer toggles are core reader settings, but only packaged
+ * books declare them in meta.settings. An imported EPUB/PDF
+ * whose pinyin/English arrives later as a decoupled
+ * augmentation (build 20) declares nothing — and agent views
+ * are barred from declaring core ids (showPinyin/showEnglish
+ * collide) — so the layers rendered always-on with no way to
+ * hide them (HSK3 daily reader, 2026-12-30). Synthesize the
+ * toggle wherever the merged book actually has the layer and
+ * no setting declares it; declared settings win unchanged.
+ * Pure + fixture-checked. */
+export function withLayerToggles(
+  settings: SettingDef[], coverage: LayerCoverage,
+  pinyinPref?: string,
+): SettingDef[] {
+  const have = new Set(settings.map(s => s.id));
+  const synth: SettingDef[] = [];
+  if (!have.has('showPinyin') && !have.has('pinyinMode')) {
+    if (coverage.rubyCount > 0)
+      synth.push({id: 'pinyinMode', label: 'Pinyin',
+        type: 'segmented',
+        options: ['Tap to reveal', 'All', 'Off'],
+        // Remembered mode (global pref) seeds the synthesized
+        // default only — never injected into a book that
+        // presents showPinyin instead (legacy/flat: validator
+        // NO-GO round 2, pref broke their toggle).
+        default: pinyinPref === 'All' || pinyinPref === 'Off' ||
+            pinyinPref === 'Tap to reveal'
+          ? pinyinPref : 'Tap to reveal'});
+    else if (coverage.flatCount > 0)
+      // Flat py has no per-word reveal target: a Tap mode
+      // would hide it with nothing to tap (validator NO-GO).
+      synth.push({id: 'showPinyin', label: 'Show pinyin',
+        type: 'toggle', default: true});
+  }
+  if (coverage.englishCount > 0 && !have.has('showEnglish'))
+    synth.push({id: 'showEnglish', label: 'Show English',
+      type: 'toggle', default: true});
+  return synth.length ? [...synth, ...settings] : settings;
+}
+
+/** Defaults for synthesized layer toggles, to merge UNDER the
+ * reader's settings when deriving effective settings. The
+ * synthesized setting's default alone only fed the settings
+ * panel display — render/pagination read settings state,
+ * which never contained it, so an imported book + augmentation
+ * rendered All while Settings showed Tap selected (validator
+ * NO-GO, HSK3 Day 1). Effective = {...defaults, ...settings}. */
+export function layerToggleDefaults(
+  declared: SettingDef[], coverage: LayerCoverage,
+  pinyinPref?: string,
+): Record<string, boolean | string> {
+  const have = new Set(declared.map(s => s.id));
+  const out: Record<string, boolean | string> = {};
+  for (const s of withLayerToggles(declared, coverage, pinyinPref))
+    if (!have.has(s.id) && s.default !== undefined)
+      out[s.id] = s.default as boolean | string;
   return out;
 }
 
