@@ -43,6 +43,74 @@ export function isZipBytes(bytes: Uint8Array): boolean {
 interface BundleManifest {
   book: string;
   augmentation?: string;
+  update?: BundleUpdateDecl;
+  series?: NonNullable<BookPackage['meta']['series']>;
+}
+function parseSeriesDecl(raw: unknown):
+    NonNullable<BookPackage['meta']['series']> {
+  const bad = (why: string) => new Error(
+    `Threadbound package: manifest series ${why}`);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw bad('must be an object');
+  const u = raw as Record<string, unknown>;
+  if (typeof u.id !== 'string' || !SAFE_ID.test(u.id))
+    throw bad('id must be a safe id');
+  if (typeof u.title !== 'string' || !u.title ||
+      u.title.length > 300 || /[\u0000-\u001f]/.test(u.title))
+    throw bad('title required');
+  return {id: u.id, title: u.title,
+    ...(typeof u.volume === 'string' && u.volume &&
+        u.volume.length <= 100 && !/[\u0000-\u001f]/.test(u.volume)
+      ? {volume: u.volume} : {}),
+    ...(typeof u.order === 'number' && Number.isFinite(u.order)
+      ? {order: u.order} : {})};
+}
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+function parseUpdateDecl(raw: unknown): BundleUpdateDecl {
+  const bad = (why: string) => new Error(
+    `Threadbound package: manifest update ${why}`);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw bad('must be an object');
+  const u = raw as Record<string, unknown>;
+  if (typeof u.bookId !== 'string' || !SAFE_ID.test(u.bookId))
+    throw bad('bookId must be a safe id');
+  if (typeof u.slug !== 'string' || !SAFE_ID.test(u.slug))
+    throw bad('slug must be a safe id');
+  if (typeof u.sequence !== 'number' ||
+      !Number.isInteger(u.sequence) || u.sequence < 0 ||
+      u.sequence > 1000000)
+    throw bad('sequence must be a non-negative integer');
+  if (!Array.isArray(u.chapters) || !u.chapters.length ||
+      u.chapters.length > 512)
+    throw bad('chapters must be a non-empty list (cap 512)');
+  const seen = new Set<string>();
+  const chapters = u.chapters.map((c, i) => {
+    if (!c || typeof c !== 'object' || Array.isArray(c))
+      throw bad(`chapters[${i}] must be an object`);
+    const ch = c as Record<string, unknown>;
+    if (typeof ch.id !== 'string' || !SAFE_ID.test(ch.id) ||
+        seen.has(ch.id))
+      throw bad(`chapters[${i}].id must be a unique safe id`);
+    seen.add(ch.id);
+    if (typeof ch.title !== 'string' || !ch.title ||
+        ch.title.length > 300 ||
+        /[\u0000-\u001f]/.test(ch.title))
+      throw bad(`chapters[${i}].title required`);
+    const order = typeof ch.order === 'number' &&
+      Number.isFinite(ch.order) ? ch.order : i + 1;
+    return {id: ch.id, title: ch.title, order,
+      ...(typeof ch.note === 'string' && ch.note.length <= 300
+        ? {note: ch.note} : {})};
+  });
+  const opt = (k: string, cap: number) =>
+    typeof u[k] === 'string' && u[k] &&
+    (u[k] as string).length <= cap &&
+    !/[\u0000-\u001f]/.test(u[k] as string)
+      ? {[k]: u[k] as string} : {};
+  return {bookId: u.bookId, slug: u.slug,
+    sequence: u.sequence, chapters,
+    ...opt('title', 300), ...opt('subtitle', 200),
+    ...opt('author', 200), ...opt('theme', 64)};
 }
 
 function parseManifest(raw: Uint8Array): BundleManifest {
@@ -72,7 +140,11 @@ function parseManifest(raw: Uint8Array): BundleManifest {
     throw new Error('Threadbound package: manifest ' +
       `augmentation must be ${AUG_ENTRY}`);
   return {book: m.book,
-    ...(m.augmentation ? {augmentation: AUG_ENTRY} : {})};
+    ...(m.augmentation ? {augmentation: AUG_ENTRY} : {}),
+    ...(m.update !== undefined
+      ? {update: parseUpdateDecl(m.update)} : {}),
+    ...(m.series !== undefined
+      ? {series: parseSeriesDecl(m.series)} : {})};
 }
 
 /** Merge an augmentation package's views into a book package
@@ -152,6 +224,13 @@ export function parseThreadboundBundle(
         'a PDF');
     pkg = parsePdf(bookBytes, name, name);
   }
+  // Stable identity before augmentation merge: the
+  // augmentation targets the canonical slug + chapter ids.
+  if (manifest.update)
+    pkg = applyBundleUpdateDecl(pkg, manifest.update);
+  // A volume bundle lands in its series stack (2027-01-01).
+  if (manifest.series)
+    pkg = {...pkg, meta: {...pkg.meta, series: manifest.series}};
   if (!manifest.augmentation)
     return {pkg, titles: [], warnings: []};
   const augBytes = entries.get(AUG_ENTRY);
@@ -212,4 +291,355 @@ export function classifyPickedFile(
   }
   throw new Error('That file is not a Threadbound package, ' +
     'EPUB, or PDF');
+}
+
+/** Bundle-as-update (2027-01-01, HSK3 daily duplicates in
+ * Cindy's library screenshot): a serial/daily bundle declares
+ * a stable identity in manifest.update, so opening Day N
+ * updates the one book instead of minting a content-addressed
+ * copy per day. Chapters union by canonical id and sort by
+ * declared order (out-of-order arrival lands in place);
+ * passage ids are canonical chapter ids, so progress/settings
+ * (slug-keyed) survive. An older sequence never downgrades
+ * title/cover/passage text, but chapters it carries that the
+ * library lacks still append. Legacy per-day copies (same
+ * title, overlapping text, no bookId) collapse into the
+ * stable book; their slugs + passage-id maps return so the
+ * shell migrates progress/settings/marks before removing. */
+export interface BundleUpdateDecl {
+  bookId: string; slug: string; sequence: number;
+  title?: string; subtitle?: string; author?: string;
+  theme?: string;
+  chapters: {id: string; title: string; order: number;
+    note?: string}[];
+}
+export interface BundleMergeResult {
+  list: BookPackage[]; pkg: BookPackage;
+  addedChapters: {id: string; title: string}[];
+  collapsedSlugs: string[];
+  migrations: {fromSlug: string;
+    passageIdMap: Record<string, string>}[];
+  duplicate: boolean; updated: boolean;
+}
+
+function chapterOrderOf(id: string): number {
+  const m = /(\d+)\s*$/.exec(id);
+  return m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER;
+}
+function passageSortKey(id: string): [number, string] {
+  const m = /-p(\d+)$/.exec(id);
+  return [m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER, id];
+}
+
+/** Apply a manifest update declaration to a freshly parsed
+ * bundle book: stable slug/bookId/sequence, canonical
+ * chapter + passage ids (by chapter position, so a standalone
+ * Day-3 EPUB whose only chapter imports as ch1 lands as ch3). */
+export function applyBundleUpdateDecl(
+  pkg: BookPackage, decl: BundleUpdateDecl,
+): BookPackage {
+  const incoming = pkg.meta.chapters ?? [];
+  if (incoming.length !== decl.chapters.length)
+    throw new Error('Threadbound package: update declares ' +
+      `${decl.chapters.length} chapter(s) but the book ` +
+      `contains ${incoming.length}`);
+  const idMap = new Map<string, string>();
+  let at = 0;
+  const chapters = decl.chapters.map((c, i) => {
+    const count = incoming[i].passages;
+    for (let j = 0; j < count; j++) {
+      const old = pkg.passages[at + j];
+      if (old) idMap.set(old.id,
+        `${c.id}-p${String(j + 1).padStart(3, '0')}`);
+    }
+    at += count;
+    return {id: c.id, title: c.title, passages: count,
+      order: c.order, ...(c.note ? {note: c.note} : {})};
+  });
+  const remap = (id: string) => idMap.get(id) ?? id;
+  const sortedChapters = [...chapters].sort((a, b) =>
+    a.order - b.order);
+  const rank = new Map(sortedChapters.map((c, i) => [c.id, i]));
+  const sortedPassages = pkg.passages
+    .map(p => ({...p, id: remap(p.id)}))
+    .sort((a, b) => {
+      const ca = [...rank.keys()].find(id =>
+        a.id.startsWith(id + '-p')) ?? '';
+      const cb = [...rank.keys()].find(id =>
+        b.id.startsWith(id + '-p')) ?? '';
+      return (rank.get(ca) ?? 99) - (rank.get(cb) ?? 99);
+    });
+  return {...pkg,
+    meta: {...pkg.meta, slug: decl.slug, bookId: decl.bookId,
+      updateSequence: decl.sequence,
+      version: Math.max(pkg.meta.version ?? 1, decl.sequence),
+      ...(decl.title ? {title: decl.title} : {}),
+      ...(decl.subtitle ? {subtitle: decl.subtitle} : {}),
+      ...(decl.author ? {author: decl.author} : {}),
+      ...(decl.theme ? {theme: decl.theme} : {}),
+      chapters: sortedChapters},
+    passages: sortedPassages,
+    spans: pkg.spans.map(s => ({...s,
+      passageId: remap(s.passageId)})),
+    views: (pkg.views ?? []).map(v => ({...v,
+      augmentations: (v.augmentations ?? []).map(a =>
+        ({...a, passageId: remap(a.passageId)}))}))};
+}
+
+function textOf(p: {zh?: string; en?: string}): string {
+  return (p.zh ?? p.en ?? '').trim();
+}
+
+/** Remap a legacy per-day copy into canonical ids: a passage
+ * whose text already exists in the merged book maps to that
+ * passage; otherwise it appends to the chapter whose title
+ * matches its legacy chapter (or a legacy chapter of its own). */
+function remapLegacy(
+  legacy: BookPackage, canonical: BookPackage,
+): {pkg: BookPackage; passageIdMap: Record<string, string>} {
+  const byText = new Map<string, string>();
+  for (const p of canonical.passages)
+    if (textOf(p)) byText.set(textOf(p), p.id);
+  const canonChapters = canonical.meta.chapters ?? [];
+  const legacyChapters = legacy.meta.chapters ?? [];
+  const counts = new Map(canonChapters.map(c => [c.id, c.passages]));
+  const passageIdMap: Record<string, string> = {};
+  const passages = legacy.passages.map((p, i) => {
+    const hit = textOf(p) ? byText.get(textOf(p)) : undefined;
+    if (hit) { passageIdMap[p.id] = hit; return {...p, id: hit}; }
+    let start = 0, li = 0;
+    while (li < legacyChapters.length - 1 &&
+        i >= start + legacyChapters[li].passages) {
+      start += legacyChapters[li].passages; li++;
+    }
+    const title = legacyChapters[li]?.title;
+    const target = canonChapters.find(c => c.title === title);
+    const chapterId = target?.id ??
+      `legacy-${legacy.meta.slug.slice(-6)}-` +
+      `${legacyChapters[li]?.id ?? 'ch1'}`;
+    const n = (counts.get(chapterId) ?? 0) + 1;
+    counts.set(chapterId, n);
+    const id = `${chapterId}-p${String(n).padStart(3, '0')}`;
+    passageIdMap[p.id] = id;
+    return {...p, id};
+  });
+  const remap = (id: string) => passageIdMap[id] ?? id;
+  const extraChapters = [...counts.entries()]
+    .filter(([id]) => !canonChapters.some(c => c.id === id))
+    .map(([id, n]) => ({id, title: id, passages: n,
+      order: 100000 + chapterOrderOf(id)}));
+  return {passageIdMap, pkg: {...legacy, passages,
+    meta: {...legacy.meta,
+      chapters: [...canonChapters, ...extraChapters]},
+    spans: legacy.spans.map(s => ({...s,
+      passageId: remap(s.passageId)})),
+    views: (legacy.views ?? []).map(v => ({...v,
+      augmentations: (v.augmentations ?? []).map(a =>
+        ({...a, passageId: remap(a.passageId)}))}))}};
+}
+
+function isLegacyDuplicate(
+  candidate: BookPackage, incoming: BookPackage,
+): boolean {
+  if (candidate.meta.slug === incoming.meta.slug ||
+      candidate.meta.bookId) return false;
+  if (candidate.meta.title !== incoming.meta.title) return false;
+  const incomingText = new Set(incoming.passages.map(textOf)
+    .filter(Boolean));
+  const mine = candidate.passages.map(textOf).filter(Boolean);
+  if (!mine.length || !incomingText.size) return false;
+  const overlap = mine.filter(t => incomingText.has(t)).length;
+  // A per-day copy is (mostly) a subset of the consolidated
+  // book; a different edition sharing a title is not.
+  return overlap >= Math.ceil(mine.length * 0.5);
+}
+
+function mergeTwo(
+  base: BookPackage, incoming: BookPackage,
+  incomingWins: boolean,
+): BookPackage {
+  const chaptersById = new Map<string,
+    NonNullable<BookPackage['meta']['chapters']>[number]>();
+  for (const c of base.meta.chapters ?? [])
+    chaptersById.set(c.id, c);
+  for (const c of incoming.meta.chapters ?? [])
+    if (incomingWins || !chaptersById.has(c.id))
+      chaptersById.set(c.id, c);
+  const passagesById = new Map(base.passages.map(p => [p.id, p]));
+  for (const p of incoming.passages)
+    if (incomingWins || !passagesById.has(p.id))
+      passagesById.set(p.id, p);
+  const chapterRank = new Map([...chaptersById.values()]
+    .map(c => [c.id, c.order ?? chapterOrderOf(c.id)]));
+  const rankOf = (id: string) => {
+    let best = Number.MAX_SAFE_INTEGER, bestLen = -1;
+    for (const [cid, rank] of chapterRank)
+      if (id.startsWith(cid + '-p') && cid.length > bestLen) {
+        best = rank; bestLen = cid.length;
+      }
+    return best;
+  };
+  const passages = [...passagesById.values()].sort((a, b) =>
+    rankOf(a.id) - rankOf(b.id) ||
+    passageSortKey(a.id)[0] - passageSortKey(b.id)[0] ||
+    a.id.localeCompare(b.id));
+  const chapters = [...chaptersById.values()]
+    .map(c => ({...c, passages: passages.filter(p =>
+      p.id.startsWith(c.id + '-p')).length}))
+    .filter(c => c.passages > 0)
+    .sort((a, b) => (a.order ?? chapterOrderOf(a.id)) -
+      (b.order ?? chapterOrderOf(b.id)) ||
+      a.id.localeCompare(b.id));
+  const viewsById = new Map<string, ViewPackage>();
+  for (const v of base.views ?? []) viewsById.set(v.id, v);
+  for (const v of incoming.views ?? []) {
+    const prev = viewsById.get(v.id);
+    if (!prev) { viewsById.set(v.id, v); continue; }
+    const augs = new Map((prev.augmentations ?? [])
+      .map(a => [a.passageId, a]));
+    for (const a of v.augmentations ?? [])
+      if (incomingWins || !augs.has(a.passageId))
+        augs.set(a.passageId, a);
+    viewsById.set(v.id, {...(incomingWins ? v : prev),
+      augmentations: [...augs.values()]});
+  }
+  const spanKey = (s: BookPackage['spans'][number]) =>
+    `${s.passageId}|${s.kind}|${s.text}`;
+  const spans = [...new Map(
+    (incomingWins ? [...base.spans, ...incoming.spans]
+      : [...incoming.spans, ...base.spans])
+    .map(s => [spanKey(s), s])).values()];
+  const meta = {...base.meta,
+    ...(incomingWins ? {
+      title: incoming.meta.title,
+      ...(incoming.meta.subtitle
+        ? {subtitle: incoming.meta.subtitle} : {}),
+      ...(incoming.meta.author
+        ? {author: incoming.meta.author} : {}),
+      ...(incoming.meta.theme
+        ? {theme: incoming.meta.theme} : {}),
+      ...(incoming.meta.settings
+        ? {settings: incoming.meta.settings} : {}),
+      ...(incoming.meta.demoText
+        ? {demoText: incoming.meta.demoText} : {}),
+    } : {}),
+    slug: incoming.meta.slug,
+    ...(incomingWins && incoming.meta.series
+      ? {series: incoming.meta.series}
+      : base.meta.series ? {series: base.meta.series}
+      : incoming.meta.series
+        ? {series: incoming.meta.series} : {}),
+    bookId: incoming.meta.bookId ?? base.meta.bookId,
+    updateSequence: Math.max(base.meta.updateSequence ?? 0,
+      incoming.meta.updateSequence ?? 0),
+    version: Math.max(base.meta.version ?? 1,
+      incoming.meta.version ?? 1),
+    chapters};
+  return {...base, meta, passages, spans,
+    views: [...viewsById.values()],
+    coverUrl: incomingWins && incoming.coverUrl
+      ? incoming.coverUrl
+      : base.coverUrl ?? incoming.coverUrl,
+    source: base.source || incoming.source,
+    sourceKind: base.sourceKind ?? incoming.sourceKind,
+    ...(incomingWins && incoming.viewer
+      ? {viewer: incoming.viewer} : {})};
+}
+
+/** Install-or-update one book into the library list. Plain
+ * books (no bookId) keep the old upsert-by-slug behavior.
+ * Bundle updates union chapters, collapse legacy duplicates,
+ * and report what was new. Pure: user-data migration for
+ * collapsed slugs is the shell's job (migrations returned). */
+export function mergeBundleUpdate(
+  list: BookPackage[], incoming: BookPackage,
+): BundleMergeResult {
+  if (!incoming.meta.bookId) {
+    const pkg = incoming;
+    return {list: [...list.filter(b =>
+        b.meta.slug !== pkg.meta.slug), pkg],
+      pkg, addedChapters: [], collapsedSlugs: [],
+      migrations: [], duplicate: false, updated: true};
+  }
+  const bySlug = list.find(b =>
+    b.meta.slug === incoming.meta.slug);
+  const byBookId = list.find(b =>
+    b.meta.bookId === incoming.meta.bookId);
+  if (bySlug && byBookId && bySlug !== byBookId)
+    throw new Error('Threadbound package: identity collision ' +
+      `— slug ${incoming.meta.slug} and bookId ` +
+      `${incoming.meta.bookId} belong to different books; ` +
+      'refusing to merge either');
+  const existing = byBookId ?? bySlug;
+  if (existing && !existing.meta.bookId &&
+      !isLegacyDuplicate(existing, incoming) &&
+      existing.meta.title !== incoming.meta.title)
+    throw new Error('Threadbound package: identity collision ' +
+      `— a different book already uses slug ` +
+      `${incoming.meta.slug}; refusing to absorb it`);
+  const legacy = list.filter(b => b !== existing &&
+    isLegacyDuplicate(b, incoming));
+  const incomingWins = !existing ||
+    (incoming.meta.updateSequence ?? 0) >=
+      (existing.meta.updateSequence ?? 0);
+  let merged = existing
+    ? mergeTwo(existing, incoming, incomingWins)
+    : incoming;
+  const migrations: BundleMergeResult['migrations'] = [];
+  for (const old of legacy) {
+    const remapped = remapLegacy(old, merged);
+    migrations.push({fromSlug: old.meta.slug,
+      passageIdMap: remapped.passageIdMap});
+    // Legacy text never overwrites canonical text.
+    merged = mergeTwo(merged, remapped.pkg, false);
+    merged = {...merged, meta: {...merged.meta,
+      slug: incoming.meta.slug, bookId: incoming.meta.bookId,
+      title: incomingWins ? incoming.meta.title
+        : merged.meta.title}};
+  }
+  // Chapters already present via legacy copies are not new:
+  // match by chapter title or majority passage-text overlap.
+  const legacyTitles = new Set(legacy.flatMap(b =>
+    (b.meta.chapters ?? []).map(c => c.title)));
+  const legacyText = new Set(legacy.flatMap(b =>
+    b.passages.map(textOf).filter(Boolean)));
+  const beforeIds = new Set((existing?.meta.chapters ?? [])
+    .map(c => c.id));
+  for (const c of incoming.meta.chapters ?? []) {
+    if (legacyTitles.has(c.title)) beforeIds.add(c.id);
+    const ps = incoming.passages.filter(p =>
+      p.id.startsWith(c.id + '-p'));
+    if (ps.length && ps.filter(p =>
+        legacyText.has(textOf(p))).length >=
+        Math.ceil(ps.length / 2)) beforeIds.add(c.id);
+  }
+  const addedChapters = (merged.meta.chapters ?? [])
+    .filter(c => !beforeIds.has(c.id) &&
+      (incoming.meta.chapters ?? []).some(x => x.id === c.id))
+    .map(c => ({id: c.id, title: c.title}));
+  const unchanged = !!existing &&
+    merged.passages.length === existing.passages.length &&
+    merged.meta.title === existing.meta.title &&
+    (merged.coverUrl ?? '') === (existing.coverUrl ?? '') &&
+    merged.passages.every((p, i) =>
+      p.id === existing.passages[i]?.id &&
+      textOf(p) === textOf(existing.passages[i]));
+  const duplicate = !!existing && !legacy.length &&
+    !addedChapters.length && unchanged &&
+    (incoming.meta.updateSequence ?? 0) <=
+      (existing.meta.updateSequence ?? 0);
+  merged = {...merged, meta: {...merged.meta,
+    newChapterIds: existing || legacy.length
+      ? addedChapters.map(c => c.id) : []}};
+  if (existing && existing.meta.slug !== incoming.meta.slug)
+    migrations.push({fromSlug: existing.meta.slug,
+      passageIdMap: Object.fromEntries(
+        existing.passages.map(p => [p.id, p.id]))});
+  const drop = new Set([existing?.meta.slug,
+    ...legacy.map(b => b.meta.slug)]);
+  return {list: [...list.filter(b => !drop.has(b.meta.slug)),
+      merged],
+    pkg: merged, addedChapters,
+    collapsedSlugs: legacy.map(b => b.meta.slug),
+    migrations, duplicate, updated: !duplicate};
 }

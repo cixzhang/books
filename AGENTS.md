@@ -192,3 +192,29 @@ well-formed, ledger present. Manual checklist: VALIDATION.md.
     once per fingerprint with a notice. Astryx FileInput
     has no initial-directory contract — the folder picker
     trigger is the named exception (expo initialUri).
+
+29. **Serial bundles update one book (2027-01-01).** A daily/
+    serial bundle declares manifest `update` {bookId, slug,
+    sequence, chapters with canonical ids+order}; opening it
+    unions chapters into the one stable-slug book (append,
+    out-of-order, dedupe), never mints a per-day copy.
+    Older sequence never downgrades title/cover/text;
+    missing chapters still land. Legacy content-addressed
+    duplicates collapse with progress/settings/marks
+    migration, never silent deletion. New chapters are
+    named in the notice and marked in Contents.
+
+30. **Series stack, duplicates labeled (2027-01-01).**
+    Volumes sharing series.id are one stacked library card
+    expanding in order with per-volume progress; filtering
+    stays flat. Same-title books always show a distinguishing
+    label (volume/chapter/subtitle) in the grid — identical
+    title + blank cover is an identity collision in the UI
+    even when slugs differ.
+
+31. **Per-language text sizes (2027-01-01).** Zh is the base size,
+    English independent, pinyin ruby ratio-of-zh or absolute pt;
+    per-book settings win over remembered global defaults
+    key-by-key. Ruby geometry (cell width, wrap, reserved tap
+    line) and the pagination estimator take the same reading
+    size — never render one size and estimate another.

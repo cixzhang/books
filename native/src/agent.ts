@@ -64,7 +64,9 @@ export const MAX_AGENT_STORE_CHARS = 32_000_000;
  * toggles): an agent view defining one would hijack the host
  * control sharing that settings key, so it rejects by name. */
 export const CORE_SETTING_IDS = new Set([
-  'textSize', 'fontSize', 'columnMode', 'lineSpacing',
+  'textSize', 'zhTextSize', 'enTextSize', 'pinyinSizeMode',
+  'pinyinRatio', 'pinyinTextSize', 'fontSize', 'columnMode',
+  'lineSpacing',
   'marginWidth', 'latinFont', 'cjkFont', 'textAlign',
   'brightness', 'speechLang', 'speechRate',
   'showPinyin', 'showEnglish', 'pinyinMode',

@@ -30,6 +30,7 @@ import {
   loadCollections, loadDailyReading, loadInstalled,
   loadLibraryPrefs, markSyncExported, saveCatalogUrls,
   queuePendingAugmentation, removePendingAugmentation,
+  deleteLegacyBookUserData, migrateBookUserData,
   saveInstalled, setJSON,
   updateCollections, updateDailyReading, updateLibraryPrefs,
   type CatalogEntry, type CatalogSource,
@@ -49,7 +50,7 @@ import {
   indexPassagesById, indexSpansByPassage, libraryWithinCaps,
   lookupDictionaryWithTotal, mapWithConcurrency, marksInText,
   layerCoverage, layerToggleDefaults, mergeAugmentations,
-  mergeStats, recentReadingDays,
+  mergeStats, newInstallGeneration, recentReadingDays,
   normalizeCatalogUrl, rangeFromTokens, rangeInChunk, resolveEntity,
   readingMinutesBetween, readingMinutesPrefix, removePackage,
   searchIndex, tokenizeForSelection, upsertPackage, withLayerToggles,
@@ -68,19 +69,23 @@ import {
   chaptersCompleted, spreadIndexForPassage,
   chapterStarts, formatPercent, humanRef, lineRef, progressPercent,
   lineSpacingFactor, marginFloorHeight, paginate, readerLayout,
-  repaginateSuffix, typeSizes,
+  pinyinAbsolute, repaginateSuffix, resolveTypeSizes,
+  scaleTypeSizes,
+  TEXT_SIZE_IDS,
 } from './paginate';
 import {buildMarkdownExport, exportCount} from './export';
 import {
   CJK_FONTS, LATIN_FONTS, LIBRARY_SORTS, addReadingSeconds,
   allCollections, brightnessOf, dimOpacity, filterSortBooks,
-  addCollection, goalProgress, normalizeCollection, resolveFonts,
+  addCollection, bookDisambiguationLabel, goalProgress,
+  groupLibrarySeries, normalizeCollection, resolveFonts,
   textAlignOf, toggleCollection,
   type Collections, type DailyReading, type LibrarySort,
 } from './library-tools';
 import {
   bundleAugmentationText, classifyPickedFile,
-  mergeAugmentationIntoPackage,
+  mergeAugmentationIntoPackage, mergeBundleUpdate,
+  type BundleMergeResult,
 } from './bundle';
 import {
   Directory as FsDirectory, File as FsFile, Paths as FsPaths,
@@ -125,11 +130,17 @@ import {THEME_OPTIONS, themeFor} from './themes';
  * cells carry an empty reading row so bases stay aligned.
  * `styleFor` carries phrase-highlight tint + span marks by zh
  * character offset, so ruby never hides existing augmentation. */
-function RubyAnnotation({segments, baseSize, lineSpacing,
+const EMPTY_REVEALED: ReadonlySet<number> = new Set();
+const lastRevealPressIn = {key: '', at: 0};
+function RubyAnnotation({segments, baseSize, readingSize: readingSizeProp, lineSpacing,
     baseColor, readingColor, accentColor, highlightColor,
     fontFamily, offset = 0, styleFor, onMark,
     revealMode = 'all', revealed, onTapWord}: {
-  segments: RubySegment[]; baseSize: number; lineSpacing: number;
+  segments: RubySegment[]; baseSize: number;
+  /** Ruby reading size (ratio of zh or absolute pt, already
+   * Dynamic-Type-scaled like baseSize). The reserved reading
+   * line tracks it in tap mode too — reveal never shifts. */
+  readingSize?: number; lineSpacing: number;
   baseColor: string; readingColor: string; accentColor: string;
   highlightColor: string; fontFamily?: string; offset?: number;
   styleFor?: (start: number, len: number) =>
@@ -158,7 +169,7 @@ function RubyAnnotation({segments, baseSize, lineSpacing,
   // matching the estimator); allowFontScaling={false} below so
   // glyphs, cells, and line heights scale together — never a
   // 1.25x glyph in an unscaled cell (validator NO-GO).
-  const readingSize = rubyReadingSize(baseSize);
+  const readingSize = rubyReadingSize(baseSize, readingSizeProp);
   let at = offset;
   const cell = (seg: RubySegment, i: number) => {
     const start = at; at += seg.text.length;
@@ -185,9 +196,38 @@ function RubyAnnotation({segments, baseSize, lineSpacing,
                onMark(st.mark!, e)}
           : tappable
             ? {accessibilityRole: 'button' as const,
-               onPress: () => onTapWord!(wordStart)}
+               // Touch-down, not touch-up: nested in a
+               // long-press passage + vertical ScrollView +
+               // horizontal paging FlatList, onPress could be
+               // cancelled by gesture negotiation and the page
+               // wedged until a page switch (2027-01-01).
+               onPressIn: () => {
+                 lastRevealPressIn.key =
+                   `${wordStart}`;
+                 lastRevealPressIn.at = Date.now();
+                 onTapWord!(wordStart);
+               },
+               // VoiceOver/Switch activation routes through
+               // onPress only; dedupe against the touch
+               // pressIn so one tap never double-toggles.
+               onPress: () => {
+                 if (lastRevealPressIn.key === `${wordStart}` &&
+                     Date.now() - lastRevealPressIn.at < 700)
+                   return;
+                 onTapWord!(wordStart);
+               },
+               // Scroll takeover cancels the press: revert
+               // the touch-down toggle so swiping from a word
+               // does not reveal it as a side effect.
+               onResponderTerminate: () => {
+                 if (lastRevealPressIn.key === `${wordStart}` &&
+                     Date.now() - lastRevealPressIn.at < 700) {
+                   lastRevealPressIn.at = 0;
+                   onTapWord!(wordStart);
+                 }
+               }}
             : {})}
-        style={{width: rubyCellWidth(seg, baseSize),
+        style={{width: rubyCellWidth(seg, baseSize, readingSize),
           alignItems: 'center',
           ...(st?.highlighted
             ? {backgroundColor: highlightColor} : {})}}>
@@ -219,7 +259,7 @@ function RubyAnnotation({segments, baseSize, lineSpacing,
   };
   return (
     <HStack gap={0} wrap="wrap" hAlign="start" vAlign="start">
-      {rubyWrapUnits(segments, baseSize).map((unit, ui) => (
+      {rubyWrapUnits(segments, baseSize, readingSize).map((unit, ui) => (
         <View key={ui} style={{flexDirection: 'row'}}>
           {unit.map((seg, i) => cell(seg, i))}
         </View>))}
@@ -250,8 +290,12 @@ function bookDefaultSettings(book: BookPackage): SettingsValues {
   const out: SettingsValues = {};
   for (const v of book.views ?? [])
     for (const s of v.settings ?? [])
-      if (s.default !== undefined) out[s.id] = s.default;
-  return {...out, ...defaultSettings(book.meta)};
+      if (s.default !== undefined &&
+          !(TEXT_SIZE_IDS as readonly string[]).includes(s.id) &&
+          s.id !== 'textSize') out[s.id] = s.default;
+  const meta = defaultSettings(book.meta);
+  for (const id of [...TEXT_SIZE_IDS, 'textSize']) delete meta[id];
+  return {...out, ...meta};
 }
 
 /** One catalog/OPDS row: title + subtitle flex, fixed-width action
@@ -331,6 +375,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
   const [lastOpened, setLastOpened] =
     useState<Record<string, number>>(Object.create(null));
   const [newCollection, setNewCollection] = useState('');
+  const [expandedSeries, setExpandedSeries] = useState('');
   // Sync export/import (build 15): bundle moves by share sheet +
   // paste, no server. Import is two-step: parse + confirm summary,
   // then merge (src/sync.ts semantics).
@@ -744,10 +789,53 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
           <EmptyState title="No matching books" isCompact />}
         <Grid columns={{minWidth: dims.width && dims.width < 500 ? 104 : 148,
           max: 6, repeat: 'fill'}} gap={4} rowGap={5}>
-          {shownBooks.map(b => (
+          {(filtering ? shownBooks.map(b =>
+              ({kind: 'book' as const, book: b}))
+            : groupLibrarySeries(shownBooks)).flatMap(entry => {
+            if (entry.kind === 'series' &&
+                expandedSeries !== entry.id) {
+              const top = entry.volumes[entry.volumes.length - 1];
+              const read = entry.volumes.filter(v =>
+                (progress[v.meta.slug] ?? 0) > 0).length;
+              return [(
+            <Pressable key={`series-${entry.id}`}
+              onPress={() => setExpandedSeries(entry.id)}
+              accessibilityLabel={`${entry.title}, ` +
+                `${entry.volumes.length} volumes, expand`}>
+              <VStack gap={2}>
+                <View>
+                  <View style={[styles.stackBack2,
+                    {backgroundColor: tokens.color.backgroundBody,
+                     borderColor: tokens.color.border}]} />
+                  <View style={[styles.stackBack1,
+                    {backgroundColor: tokens.color.backgroundBody,
+                     borderColor: tokens.color.border}]} />
+                  <AspectRatio ratio={0.68}>
+                    <Image resizeMode="cover" style={styles.cover}
+                      source={{uri: top.coverUrl}} />
+                  </AspectRatio>
+                </View>
+                <Text type="body" weight="semibold"
+                  maxFontSizeMultiplier={1.3}
+                  maxLines={2}>{entry.title}</Text>
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3}>
+                  {`${entry.volumes.length} volumes` +
+                    (read ? ` · ${read} started` : '')}
+                </Text>
+              </VStack>
+            </Pressable>)];
+            }
+            const volumes = entry.kind === 'series'
+              ? entry.volumes : [entry.book];
+            const cards = volumes.map(b => {
+              const label = bookDisambiguationLabel(shownBooks, b);
+              const pct = progress[b.meta.slug] ?? 0;
+              return (
             <Pressable key={b.meta.slug} onPress={() => openBook(b)}
               onLongPress={() => setDetail(b)}
-              accessibilityLabel={b.meta.title}>
+              accessibilityLabel={b.meta.title +
+                (label ? `, ${label}` : '')}>
               <VStack gap={2}>
                 <View>
                   <AspectRatio ratio={0.68}>
@@ -762,9 +850,35 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
                 </View>
                 <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}
                   maxLines={2}>{b.meta.title}</Text>
+                {!!label && (
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3} maxLines={1}>
+                  {label + (pct > 0
+                    ? ` · ${Math.round(pct)}%` : '')}
+                </Text>)}
               </VStack>
-            </Pressable>
-          ))}
+            </Pressable>); });
+            if (entry.kind === 'series') cards.push((
+            <Pressable key={`series-collapse-${entry.id}`}
+              onPress={() => setExpandedSeries('')}
+              accessibilityLabel={`Collapse ${entry.title}`}>
+              <VStack gap={2}>
+                <AspectRatio ratio={0.68}>
+                  <View style={[styles.addSlot,
+                    {borderColor: tokens.color.border,
+                     backgroundColor: tokens.color.backgroundBody}]}>
+                    <Icon icon="chevronLeft" />
+                  </View>
+                </AspectRatio>
+                <Text type="body" color="secondary"
+                  maxFontSizeMultiplier={1.3} maxLines={2}>
+                  {entry.title}</Text>
+                <Text type="supporting" color="secondary"
+                  maxFontSizeMultiplier={1.3}>Collapse</Text>
+              </VStack>
+            </Pressable>));
+            return cards;
+          })}
           <Pressable onPress={() => setAdding(true)} accessibilityLabel="Add book">
             <VStack gap={2}>
               <AspectRatio ratio={0.68}>
@@ -1477,12 +1591,28 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
       if (next.has(key)) next.delete(key); else next.add(key);
       return next;
     });
-  const revealedFor = (ref: string) => new Set(
-    [...revealedWords]
-      .filter(k => k.startsWith(`${ref}@`))
-      .map(k => Number(k.slice(ref.length + 1))));
+  // Group once per toggle, not once per passage per render.
+  const revealedByRef = useMemo(() => {
+    const m = new Map<string, Set<number>>();
+    for (const k of revealedWords) {
+      const at = k.lastIndexOf('@');
+      if (at < 0) continue;
+      const ref = k.slice(0, at);
+      const set = m.get(ref) ?? new Set<number>();
+      set.add(Number(k.slice(at + 1)));
+      m.set(ref, set);
+    }
+    return m;
+  }, [revealedWords]);
+  const revealedFor = (ref: string) =>
+    revealedByRef.get(ref) ?? EMPTY_REVEALED;
   const [pinyinPref, setPinyinPref] = useState<string | undefined>(
     undefined);
+  // Remembered per-language text sizes (global defaults; a
+  // book's own settings win key-by-key, resolveTypeSizes).
+  const [textSizePref, setTextSizePref] =
+    useState<Record<string, unknown>>({});
+  const textSizePrefRef = useRef<Record<string, unknown>>({});
   const [agentOverCap, setAgentOverCap] = useState(false);
   // Decoupled augmentation attach (build 20): URL/file packages
   // preview (titles + edition warnings) before installing.
@@ -1550,6 +1680,28 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
             pref === 'Off')
           setPinyinPref(pref);
       }));
+    void getJSON<unknown>('books.textSizePref.v1', null).then(v => {
+      if (!alive || !v || typeof v !== 'object' ||
+          Array.isArray(v)) return;
+      const clean: Record<string, unknown> = {};
+      for (const id of TEXT_SIZE_IDS) {
+        const val = (v as Record<string, unknown>)[id];
+        if (id === 'pinyinSizeMode'
+            ? val === 'Ratio' || val === 'Absolute'
+            : typeof val === 'number' && Number.isFinite(val))
+          clean[id] = val;
+      }
+      // Merge under any size adjusted before load resolved, so
+      // an early slider tick never wipes remembered sizes —
+      // and persist the merge, or storage keeps the tick-only
+      // pref the early write left behind.
+      const merged = {...clean, ...textSizePrefRef.current};
+      textSizePrefRef.current = merged;
+      setTextSizePref(merged);
+      if (Object.keys(textSizePrefRef.current).length &&
+          dirtyRef.current.has('textSizePref'))
+        void setJSON('books.textSizePref.v1', merged);
+    });
     void getJSON<unknown>(key.progress(slug), null).then(v =>
       apply('progress', () => {
         const pr = guardProgress(v);
@@ -1657,18 +1809,41 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     onTheme(slug === 'auto' ? bookTheme : slug);
     void setJSON(key.theme(book.meta.slug), slug);
   };
+  const updateMany = (patch: Record<string,
+      boolean | number | string>) => {
+    markDirty('settings');
+    const next = {...settings, ...patch}; setSettings(next);
+    void setJSON(key.settings(book.meta.slug), next);
+    const sizePatch = Object.fromEntries(Object.entries(patch)
+      .filter(([id]) =>
+        (TEXT_SIZE_IDS as readonly string[]).includes(id)));
+    if (Object.keys(sizePatch).length) {
+      markDirty('textSizePref');
+      const pref = {...textSizePrefRef.current, ...sizePatch};
+      textSizePrefRef.current = pref;
+      setTextSizePref(pref);
+      void setJSON('books.textSizePref.v1', pref);
+    }
+  };
   const update = (id: string, v: boolean | number | string) => {
     markDirty('settings');
     const next = {...settings, [id]: v}; setSettings(next);
     void setJSON(key.settings(book.meta.slug), next);
+    if ((TEXT_SIZE_IDS as readonly string[]).includes(id)) {
+      markDirty('textSizePref');
+      const pref = {...textSizePrefRef.current, [id]: v};
+      textSizePrefRef.current = pref;
+      setTextSizePref(pref);
+      void setJSON('books.textSizePref.v1', pref);
+    }
     if (id === 'pinyinMode') {
       markDirty('pinyinPref');
       setPinyinPref(String(v));
       void setJSON('books.pinyinModePref', v);
     }
   };
-  const textSize = Math.min(24, Math.max(14,
-    typeof settings.textSize === 'number' ? settings.textSize : 17));
+  const sizes0 = resolveTypeSizes(settings, textSizePref);
+  const textSize = sizes0.zh;
   // Dynamic Type + font feed the estimator: scaled glyphs re-paginate.
   const fontScale = Math.min(1.25, Math.max(1, window.fontScale || 1));
   // Margin markers have no Dynamic Type cap, so their floor derives
@@ -1683,17 +1858,22 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     const t = setTimeout(() => setPageSettings(settings), 200);
     return () => clearTimeout(t);
   }, [settings]);
-  const pageTextSize = Math.min(24, Math.max(14,
-    typeof pageSettings.textSize === 'number'
-      ? pageSettings.textSize : 17));
+  const [pageTextSizePref, setPageTextSizePref] =
+    useState(textSizePref);
+  useEffect(() => {
+    const t = setTimeout(() => setPageTextSizePref(textSizePref), 200);
+    return () => clearTimeout(t);
+  }, [textSizePref]);
+  const pageSizes0 = resolveTypeSizes(pageSettings, pageTextSizePref);
+  const pageTextSize = pageSizes0.zh;
   const pageLineSpacing = lineSpacingFactor(
     typeof pageSettings.lineSpacing === 'number'
       ? pageSettings.lineSpacing : 1);
   const pageMarginWidth = Math.min(40, Math.max(12,
     typeof pageSettings.marginWidth === 'number'
       ? pageSettings.marginWidth : 20));
-  const sizes = typeSizes(textSize); // style sizes: RN scales these itself
-  const estSizes = typeSizes(pageTextSize * fontScale); // estimator only
+  const sizes = sizes0; // style sizes: RN scales these itself
+  const estSizes = scaleTypeSizes(pageSizes0, fontScale);
   const fonts = resolveFonts(settings);
   const font = fonts.latinFamily;
   const cjkFont = fonts.cjkFamily;
@@ -1845,7 +2025,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     highlight: hasHighlight(ref)}, rawFontScale);
   const heightCacheRef = useRef<Map<string, number>>(new Map());
   const heightCacheKey = `${slug}|${layout.columns}|${layout.columnWidth}|` +
-    `${layout.availableHeight}|${layout.innerSideBySide}|${pageTextSize}|` +
+    `${layout.availableHeight}|${layout.innerSideBySide}|${pageSizes0.zh}/${pageSizes0.en}/${pageSizes0.py}/${pageSizes0.ruby}|` +
     `${fontScale}|${rawFontScale}|${pageLineSpacing}|${pageSettings.latinFont}|${pageSettings.cjkFont}|${pageSettings.font}|` +
     `${pageSettings.showPinyin}|${pageSettings.pinyinMode}|${pinyinPref}|${pageSettings.showEnglish}`;
   const heightCacheKeyRef = useRef('');
@@ -1915,9 +2095,13 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     pageSettings.cjkFont, pageSettings.font,
     pageSettings.showPinyin, pageSettings.pinyinMode, pinyinPref,
     pageSettings.showEnglish, marginMap,
+    pageSizes0.zh, pageSizes0.en, pageSizes0.py, pageSizes0.ruby,
     spansFor, indexById, heightCacheKey]);
   const listRef = useRef<FlatList>(null);
-  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageTextSize}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.latinFont}-${pageSettings.cjkFont}-${pageSettings.showPinyin}-${pageSettings.pinyinMode}-${pinyinPref}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
+  const spreadData = useMemo(() =>
+    [{title: true, sp: spreads[0]},
+     ...spreads.map(sp => ({title: false, sp}))], [spreads]);
+  const spreadKey = `${width}-${height}-${headerHeight}-${layout.columns}-${Math.round(layout.columnWidth)}-${pageSizes0.zh}/${pageSizes0.en}/${pageSizes0.ruby}-${fontScale}-${rawFontScale}-${pageLineSpacing}-${pageMarginWidth}-${pageSettings.latinFont}-${pageSettings.cjkFont}-${pageSettings.showPinyin}-${pageSettings.pinyinMode}-${pinyinPref}-${pageSettings.showEnglish}-${Object.keys(notes).length}-${bookmarks.length}-${highlights.length}-${rangeHighlights.length}`;
   const goToPassage = useCallback((passageIndex: number, persist = true) => {
     passageIndex = Math.min(Math.max(0, passageIndex),
       Math.max(0, merged.length - 1)); // stale ref after update
@@ -2069,7 +2253,9 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                 revealMode={pinyinModeOf(effSettings)}
                 revealed={revealedFor(ref)}
                 onTapWord={ws => toggleRevealedWord(ref, ws)}
-                baseSize={sizes.zh * fontScale} lineSpacing={lineSpacing}
+                baseSize={sizes.zh * fontScale}
+                readingSize={sizes.ruby * fontScale}
+                lineSpacing={lineSpacing}
                 baseColor={tokens.color.textPrimary}
                 readingColor={tokens.color.textSecondary}
                 accentColor={tokens.color.accent}
@@ -2564,7 +2750,7 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     // are hideable, not always-on.
     return withLayerToggles([...byId.values()], coverage, pinyinPref)
       .filter(s => !['fontSize', 'columnMode', 'lineSpacing',
-        'marginWidth'].includes(s.id))
+        'marginWidth', 'textSize', ...TEXT_SIZE_IDS].includes(s.id))
       .slice(0, 128);
   }, [book, agentViews, coverage, pinyinPref]);
   // Coverage notice (build 21, Astryx Card/Button in the
@@ -2684,7 +2870,15 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
       <FlatList
         ref={listRef}
         horizontal
-        data={[{title: true, sp: spreads[0]}, ...spreads.map(sp => ({title: false, sp}))]}
+        // Tap-to-reveal freeze (2027-01-01): default
+        // windowSize=21 mounted ~21 spreads, each hundreds of
+        // per-character ruby Pressable/Text cells; every tap
+        // rerendered Reader + all mounted spreads. A 3-spread
+        // window (prev/current/next) is all paging needs.
+        windowSize={3} initialNumToRender={2}
+        maxToRenderPerBatch={2} updateCellsBatchingPeriod={16}
+        data={spreadData}
+        extraData={revealedWords}
         keyExtractor={(_, i) => String(i)}
         pagingEnabled showsHorizontalScrollIndicator={false}
         getItemLayout={(_, i) => ({length: width, offset: width * i, index: i})}
@@ -3017,7 +3211,9 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                       revealMode={pinyinModeOf(effSettings)}
                       revealed={revealedFor('demo')}
                       onTapWord={ws => toggleRevealedWord('demo', ws)}
-                      baseSize={sizes.zh * fontScale} lineSpacing={lineSpacing}
+                      baseSize={sizes.zh * fontScale}
+                      readingSize={sizes.ruby * fontScale}
+                      lineSpacing={lineSpacing}
                       baseColor={tokens.color.textPrimary}
                       readingColor={tokens.color.textSecondary}
                       accentColor={tokens.color.accent}
@@ -3028,7 +3224,9 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                   color: tokens.color.textPrimary}}>{demoPassage.zh}</RNText>}
                 {!!demoPassage.py && pinyinModeOf(effSettings) === 'all' &&
                   !validRubySegments(demoPassage) &&
-                  <RNText style={{fontSize: sizes.py, fontStyle: 'italic',
+                  <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.py,
+                    lineHeight: sizes.py * 1.45 * lineSpacing,
+                    fontStyle: 'italic',
                     color: tokens.color.textSecondary}}>{demoPassage.py}</RNText>}
                 {!!demoPassage.en && settings.showEnglish !== false &&
                   <RNText maxFontSizeMultiplier={1.25} style={{fontSize: sizes.en,
@@ -3041,13 +3239,49 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
             {!!coverageNotice && (
               <Text type="supporting" color="secondary"
                 maxFontSizeMultiplier={1.3}>{coverageNotice}</Text>)}
-            <Slider label="Text size" min={14} max={24} step={1} value={textSize}
-              valueDisplay="text" valueText={`${textSize} pt`}
-              onChange={(v: number) => update('textSize', Math.round(v))} />
+            <Slider label="Chinese size" min={14} max={24} step={1}
+              value={textSize} valueDisplay="text"
+              valueText={`${textSize} pt`}
+              onChange={(v: number) =>
+                update('zhTextSize', Math.round(v))} />
             <HStack gap={2} vAlign="center">
-              <Button label="A−" variant="secondary" onPress={() => update('textSize', Math.max(14, textSize - 1))} />
-              <Button label="A+" variant="secondary" onPress={() => update('textSize', Math.min(24, textSize + 1))} />
+              <Button label="A−" variant="secondary" onPress={() => update('zhTextSize', Math.max(14, textSize - 1))} />
+              <Button label="A+" variant="secondary" onPress={() => update('zhTextSize', Math.min(24, textSize + 1))} />
             </HStack>
+            <SegmentedControl label="Pinyin size" layout="fill"
+              value={pinyinAbsolute(settings, textSizePref)
+                ? 'Absolute' : 'Ratio'}
+              onChange={(v: string) => {
+                // Seed the other mode from the current ruby size
+                // so switching never jumps.
+                updateMany(v === 'Absolute'
+                  ? {pinyinTextSize: Math.round(sizes.ruby * 2) / 2,
+                     pinyinSizeMode: v}
+                  : {pinyinRatio:
+                       Math.round(sizes.ruby / sizes.zh * 20) / 20,
+                     pinyinSizeMode: v});
+              }}>
+              <SegmentedControlItem value="Ratio" label="Ratio" />
+              <SegmentedControlItem value="Absolute" label="Absolute" />
+            </SegmentedControl>
+            {pinyinAbsolute(settings, textSizePref)
+              ? <Slider label="Pinyin" min={9} max={20} step={0.5}
+                  value={sizes.ruby} valueDisplay="text"
+                  valueText={`${sizes.ruby} pt`}
+                  onChange={(v: number) => updateMany({
+                    pinyinTextSize: Math.round(v * 2) / 2,
+                    pinyinSizeMode: 'Absolute'})} />
+              : <Slider label="Pinyin" min={0.35} max={0.8} step={0.05}
+                  value={sizes.ruby / sizes.zh} valueDisplay="text"
+                  valueText={`${Math.round(sizes.ruby / sizes.zh * 100)}% · ${sizes.ruby.toFixed(1)} pt`}
+                  onChange={(v: number) => updateMany({
+                    pinyinRatio: Math.round(v * 20) / 20,
+                    pinyinSizeMode: 'Ratio'})} />}
+            <Slider label="English size" min={12} max={24} step={0.5}
+              value={sizes.en} valueDisplay="text"
+              valueText={`${sizes.en} pt`}
+              onChange={(v: number) =>
+                update('enTextSize', Math.round(v * 2) / 2)} />
             <Slider label="Line spacing" min={0.85} max={1.3} step={0.05}
               value={lineSpacing} valueDisplay="text"
               valueText={`${Math.round(lineSpacing * 100)}%`}
@@ -3154,7 +3388,9 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
                 .map((c, j) => { const i = Math.max(0,
                   Math.min(currentChapter - 100,
                     chapters.length - 200)) + j; return (
-                <ListItem key={c.id} label={c.title}
+                <ListItem key={c.id}
+                  label={c.title + ((book.meta.newChapterIds ?? [])
+                    .includes(c.id) ? ' · New' : '')}
                   description={[`${c.passages} passages`, c.note]
                     .filter(Boolean).join(' · ')}
                   isSelected={i === currentChapter}
@@ -3834,8 +4070,11 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const mutationQueue = useRef(createSerialQueue());
   const mutateLibrary = useCallback((
     fn: (list: BookPackage[]) => BookPackage[],
+    after?: () => Promise<void>,
+    before?: () => Promise<void>,
   ): Promise<BookPackage[]> => mutationQueue.current.enqueue(async () => {
     const next = fn(installedRef.current);
+    if (before) await before();
     if (next !== installedRef.current) {
       // Aggregate caps + save-then-commit (NO-GO round 7): state
       // commits only after storage succeeds, so a failed save
@@ -3848,6 +4087,9 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       installedRef.current = next;
       setInstalled(next);
     }
+    // Side effects that must not race other library
+    // mutations (bundle-as-update user-data migration).
+    if (after) await after();
     return installedRef.current;
   }), []);
   const refresh = useCallback(async (list: BookPackage[]) => {
@@ -3920,10 +4162,56 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
           setNotice(`Install cancelled: ${pkg.meta.title} was removed.`);
         return false;
       }
-      await mutateLibrary(list => upsertPackage(list, pkg));
-      if (noticeGen.current === gen)
-        setNotice(`Installed ${pkg.meta.title}.`);
-      return true;
+      // Bundle-as-update (2027-01-01): stable-identity
+      // bundles union chapters into the one book and collapse
+      // legacy per-day duplicates, migrating their progress/
+      // settings/marks inside the mutation queue. Plain books
+      // keep upsert-by-slug (mergeBundleUpdate passes through).
+      let merge: BundleMergeResult | null = null;
+      await mutateLibrary(list => {
+        merge = mergeBundleUpdate(list, pkg);
+        const stamped = {...merge.pkg,
+          installGeneration: newInstallGeneration()};
+        return merge.list.map(b =>
+          b.meta.slug === pkg.meta.slug ? stamped : b);
+      }, async () => {
+        if (merge && merge.migrations.length)
+          await deleteLegacyBookUserData(merge.migrations,
+            pkg.meta.slug);
+      }, async () => {
+        // Copy user data BEFORE the library save lands the
+        // collapse; legacy keys delete only after (above), so
+        // a failure anywhere leaves the migration retryable.
+        if (merge && merge.migrations.length)
+          await migrateBookUserData(merge.migrations,
+            pkg.meta.slug, merge.pkg.passages.map(x => x.id),
+            {deleteLegacy: false});
+      });
+      let message = `Installed ${pkg.meta.title}.`;
+      if (merge) {
+        const m: BundleMergeResult = merge;
+        message = (m.duplicate
+          ? `${pkg.meta.title} is already up to date — ` +
+            'duplicate ignored.'
+          : m.addedChapters.length
+            ? `Updated ${pkg.meta.title} — new chapter: ` +
+              m.addedChapters.map(c => c.title).join(', ') +
+              (m.collapsedSlugs.length
+                ? ` (${m.collapsedSlugs.length} duplicate ` +
+                  'copy collapsed, progress kept)' : '') + '.'
+            : m.collapsedSlugs.length
+              ? `Updated ${pkg.meta.title} — ` +
+                `${m.collapsedSlugs.length} duplicate ` +
+                'copy collapsed into one book, progress kept.'
+              : `Installed ${pkg.meta.title}` +
+                (pkg.meta.series
+                  ? ` — in the ${pkg.meta.series.title} stack` +
+                    (pkg.meta.series.volume
+                      ? ` (Vol. ${pkg.meta.series.volume})` : '')
+                  : '') + '.');
+      }
+      if (noticeGen.current === gen) setNotice(message);
+      return message;
     } catch (e) {
       if (noticeGen.current === gen)
         setNotice(`Install failed: ${e instanceof Error ? e.message : e}`);
@@ -4347,13 +4635,17 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
         }
         return;
       }
-      if (await installPackage(picked.pkg)) {
-        if (picked.titles.length || picked.warnings.length)
-          setNotice(`Installed ${picked.pkg.meta.title}` +
-            (picked.titles.length
-              ? ` — ${picked.titles.join(', ')} attached` : '') +
-            (picked.warnings.length
-              ? `. ${picked.warnings.join('; ')}` : '.'));
+      const installedMsg = await installPackage(picked.pkg);
+      if (installedMsg) {
+        // Never overwrite the update/collapse/duplicate
+        // notice with a generic Installed line.
+        if (picked.warnings.length)
+          setNotice(`${installedMsg} ` +
+            picked.warnings.join('; '));
+        else if (picked.titles.length &&
+            installedMsg.startsWith('Installed '))
+          setNotice(`${installedMsg.slice(0, -1)} — ` +
+            `${picked.titles.join(', ')} attached.`);
         setOpenSlug(picked.pkg.meta.slug);
       }
     } catch (e) {
@@ -4472,8 +4764,8 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
           // against the current library.
           for (const pkg of pkgs) {
             try {
-              if (await installPackage(pkg))
-                notes.push(`imported ${pkg.meta.title}`);
+              const msg = await installPackage(pkg);
+              if (msg) notes.push(msg);
             } catch { /* installPackage already noticed */ }
           }
           pkgs.length = 0;
@@ -4501,8 +4793,8 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       const installedTitles: string[] = [];
       for (const pkg of pkgs) {
         try {
-          if (await installPackage(pkg))
-            installedTitles.push(pkg.meta.title);
+          const msg = await installPackage(pkg);
+          if (msg) installedTitles.push(msg);
         } catch { /* installPackage already noticed */ }
       }
       // Prune only fingerprints whose file is gone — pruning
@@ -4527,8 +4819,7 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
       }
       if (installedTitles.length || notes.length)
         setNotice('Threadbound folder: ' +
-          [...installedTitles.map(t => `imported ${t}`),
-            ...notes].join(' · '));
+          [...installedTitles, ...notes].join(' · '));
     } catch { /* no Documents access (web/sim): picker lanes work */ }
     finally { documentsScanRef.current = false; }
   };
@@ -4791,6 +5082,10 @@ export function App() {
 const styles = StyleSheet.create({
   cover: {width: '100%', height: '100%', borderRadius: 8},
   bookMenu: {position: 'absolute', top: 6, right: 6},
+  stackBack1: {position: 'absolute', top: 4, left: 4, right: -4,
+    bottom: -4, borderRadius: 8, borderWidth: 1},
+  stackBack2: {position: 'absolute', top: 8, left: 8, right: -8,
+    bottom: -8, borderRadius: 8, borderWidth: 1},
   addSlot: {width: '100%', height: '100%', borderRadius: 8, borderWidth: 1.5,
     borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center'},
   row: {flexDirection: 'row', gap: 20},

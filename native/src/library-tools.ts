@@ -329,3 +329,56 @@ export function dimOpacity(brightness: number): number {
   return Math.round((1 - Math.min(1, Math.max(0.3, brightness))) *
     0.65 * 1000) / 1000;
 }
+
+/** Series/manga stacks (2027-01-01): volumes sharing
+ * meta.series.id collapse to ONE library entry (stacked
+ * cover, expand to volumes in order); a lone volume and
+ * non-series books stay plain cards — minimalist library
+ * unchanged otherwise. Entry position = first volume's
+ * position in the already sorted/filtered list. */
+export type LibraryEntry =
+  | {kind: 'book'; book: BookPackage}
+  | {kind: 'series'; id: string; title: string;
+     volumes: BookPackage[]};
+export function groupLibrarySeries(
+  books: BookPackage[],
+): LibraryEntry[] {
+  const bySeries = new Map<string, BookPackage[]>();
+  for (const b of books) {
+    const id = b.meta.series?.id;
+    if (id) bySeries.set(id, [...(bySeries.get(id) ?? []), b]);
+  }
+  const out: LibraryEntry[] = [];
+  const emitted = new Set<string>();
+  for (const b of books) {
+    const id = b.meta.series?.id;
+    const volumes = id ? bySeries.get(id) : undefined;
+    if (id && volumes && volumes.length > 1) {
+      if (emitted.has(id)) continue;
+      emitted.add(id);
+      out.push({kind: 'series', id,
+        title: b.meta.series!.title,
+        volumes: [...volumes].sort((a, z) =>
+          (a.meta.series?.order ?? Number.MAX_SAFE_INTEGER) -
+            (z.meta.series?.order ?? Number.MAX_SAFE_INTEGER) ||
+          a.meta.title.localeCompare(z.meta.title))});
+    } else out.push({kind: 'book', book: b});
+  }
+  return out;
+}
+/** Same-title copies must not be indistinguishable in the
+ * grid (2027-01-01: Day 1 vs Day 2 HSK3, same dc:title, blank
+ * covers — opening the "Day 1" looking copy gave Ch.2).
+ * Label = series volume, else first chapter title, else
+ * subtitle, when another shown book shares the title. */
+export function bookDisambiguationLabel(
+  books: BookPackage[], book: BookPackage,
+): string | undefined {
+  if (book.meta.series?.volume)
+    return `Vol. ${book.meta.series.volume}`;
+  const dup = books.some(b => b !== book &&
+    b.meta.title === book.meta.title);
+  if (!dup) return undefined;
+  return book.meta.chapters?.[0]?.title ??
+    book.meta.subtitle ?? book.meta.author;
+}

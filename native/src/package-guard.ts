@@ -197,6 +197,8 @@ export function guardMeta(raw: unknown): BookMeta {
           `Chapter ${chapters.length + 1}`,
         passages: Math.floor(passages),
         ...(stringOf(c.note, 300) ? {note: stringOf(c.note, 300)} : {}),
+        ...(finiteOf(c.order) !== undefined
+          ? {order: finiteOf(c.order)} : {}),
       });
     }
     if (!chapters.length) chapters = undefined;
@@ -236,6 +238,30 @@ export function guardMeta(raw: unknown): BookMeta {
     ...(guardPlugins(raw.plugins)
       ? {plugins: guardPlugins(raw.plugins)} : {}),
     ...(stringOf(raw.note, 2000) ? {note: stringOf(raw.note, 2000)} : {}),
+    ...(stringOf(raw.bookId, 200) &&
+        !/[/\\\u0000-\u001f]/.test(stringOf(raw.bookId, 200)!)
+      ? {bookId: stringOf(raw.bookId, 200)} : {}),
+    ...(finiteOf(raw.updateSequence) !== undefined &&
+        finiteOf(raw.updateSequence)! >= 0
+      ? {updateSequence: Math.floor(finiteOf(raw.updateSequence)!)}
+      : {}),
+    ...(isRecord(raw.series) &&
+        stringOf(raw.series.id, 200) &&
+        !/[/\\\u0000-\u001f]/.test(stringOf(raw.series.id, 200)!) &&
+        stringOf(raw.series.title, 300)
+      ? {series: {id: stringOf(raw.series.id, 200)!,
+          title: stringOf(raw.series.title, 300)!,
+          ...(stringOf(raw.series.volume, 100)
+            ? {volume: stringOf(raw.series.volume, 100)} : {}),
+          ...(finiteOf(raw.series.order) !== undefined
+            ? {order: finiteOf(raw.series.order)} : {})}}
+      : {}),
+    ...(Array.isArray(raw.newChapterIds)
+      ? {newChapterIds: raw.newChapterIds
+          .filter((x): x is string => typeof x === 'string' &&
+            !!x && x.length <= 200 &&
+            !/[\u0000-\u001f]/.test(x)).slice(0, 512)}
+      : {}),
   };
 }
 

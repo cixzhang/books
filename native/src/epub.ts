@@ -1267,6 +1267,21 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
   const language = (dc('language') || 'en').toLowerCase().slice(0, 35);
   const identifier = dc('identifier').slice(0, 500);
   const description = dc('description');
+  // Series/manga stack identity: calibre:series (+series_index)
+  // or EPUB3 belongs-to-collection (+group-position).
+  const metaContent = (names: string[]) => {
+    for (const tag of openTags(opf, 'meta', {
+        cap: MAX_OPF_TAGS, tooMany: 'EPUB: too many <meta> tags',
+        malformed: 'EPUB: malformed package document (OPF)'})) {
+      const name = (attr(tag.attrs, 'name') ??
+        attr(tag.attrs, 'property') ?? '').toLowerCase();
+      if (names.includes(name)) {
+        const c = attr(tag.attrs, 'content');
+        if (c) return c.slice(0, 300);
+      }
+    }
+    return '';
+  };
 
   interface Item {id: string; href: string; path: string; type: string; props: string}
   const items = new Map<string, Item>();
@@ -1571,6 +1586,20 @@ export function parseEpub(bytes: Uint8Array, source: string): BookPackage {
         capabilities: ['anchored-overlays', 'data-store', 'drawer-panel', 'export'],
         rail: {icon: 'comment', label: 'Annotations', panel: 'notes'}}],
       ...(description ? {note: description.slice(0, 280)} : {}),
+      ...(() => {
+        const seriesTitle = metaContent(
+          ['calibre:series', 'belongs-to-collection']);
+        if (!seriesTitle) return {};
+        const idx = parseFloat(metaContent(
+          ['calibre:series_index', 'group-position']));
+        return {series: {
+          id: seriesTitle.toLowerCase()
+            .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
+            .replace(/^-|-$/g, '').slice(0, 200) || 'series',
+          title: seriesTitle,
+          ...(Number.isFinite(idx)
+            ? {volume: String(idx), order: idx} : {})}};
+      })(),
     },
     passages,
     spans: [],

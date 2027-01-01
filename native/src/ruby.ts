@@ -27,12 +27,16 @@ export const RUBY_CELL_PAD = 2;
  * column (360dp, margin 40, margin passage = 144dp). */
 export const MAX_RUBY_CELL_WIDTH = 140;
 
-export function rubyReadingSize(baseSize: number): number {
-  return baseSize * RUBY_RATIO;
+export function rubyReadingSize(baseSize: number,
+    readingSize?: number): number {
+  return readingSize !== undefined && Number.isFinite(readingSize)
+    ? Math.max(1, readingSize) : baseSize * RUBY_RATIO;
 }
 export function rubyLineHeight(baseSize: number,
-    lineSpacing = 1): number {
-  return baseSize * RUBY_LINE_EMS * lineSpacing;
+    lineSpacing = 1, readingSize?: number): number {
+  return (baseSize * RUBY_BASE_LINE +
+    rubyReadingSize(baseSize, readingSize) * RUBY_READING_LINE) *
+    lineSpacing;
 }
 
 /** Upper-bound rendered width of a reading string at reading
@@ -41,13 +45,13 @@ export function rubyLineHeight(baseSize: number,
  * is sized to this bound and the reading text is single-line
  * centered, so a reading can never overflow its cell. */
 export function rubyReadingWidth(reading: string,
-    baseSize: number): number {
+    baseSize: number, readingSize?: number): number {
   let ems = 0;
   for (const ch of reading)
     ems += (ch.codePointAt(0) ?? 0) >= 0x2e80 ? 1
       : ch === 'm' || ch === 'w' || ch === 'M' || ch === 'W'
         ? 0.85 : 0.55;
-  return ems * rubyReadingSize(baseSize);
+  return ems * rubyReadingSize(baseSize, readingSize);
 }
 
 /** Base-text width bound: CJK/fullwidth glyphs are exactly 1em;
@@ -76,7 +80,8 @@ export const MAX_RUBY_UNIT_CHARS = 4;
 /** Atomic unit width cap (dp): narrowest real inner column. */
 export const MAX_RUBY_UNIT_WIDTH = MAX_RUBY_CELL_WIDTH;
 export function rubyWrapUnits(
-    segments: RubySegment[], baseSize = 20): RubySegment[][] {
+    segments: RubySegment[], baseSize = 20,
+    readingSize?: number): RubySegment[][] {
   const units: RubySegment[][] = [];
   let openEnded = false; // last unit ends with opening punct
   const unitChars = (u: RubySegment[]) =>
@@ -87,10 +92,10 @@ export function rubyWrapUnits(
     const endsOpening = OPENING.has(chars[chars.length - 1] ?? '');
     const last = units[units.length - 1];
     const unitWidth = last ? last.reduce(
-      (n, x) => n + rubyCellWidth(x, baseSize), 0) : 0;
+      (n, x) => n + rubyCellWidth(x, baseSize, readingSize), 0) : 0;
     if (last && (startsClosing || openEnded) &&
         unitChars(last) + seg.text.length <= MAX_RUBY_UNIT_CHARS &&
-        unitWidth + rubyCellWidth(seg, baseSize) <=
+        unitWidth + rubyCellWidth(seg, baseSize, readingSize) <=
           MAX_RUBY_UNIT_WIDTH) {
       last.push(seg);
     } else {
@@ -104,13 +109,14 @@ export function rubyWrapUnits(
 /** Rendered cell width: widest of base/reading plus padding.
  * App.tsx sets this exact width; estimator wraps on it. */
 export function rubyCellWidth(seg: RubySegment,
-    baseSize: number): number {
+    baseSize: number, readingSize?: number): number {
   // Capped (validator NO-GO round 4): a legal 10-kana reading
   // at base 30 is 152dp uncapped; renderer shrinks the reading
   // to fit (adjustsFontSizeToFit), estimator shares this cap.
   return Math.min(MAX_RUBY_CELL_WIDTH,
     Math.max(rubyBaseWidth(seg.text, baseSize),
-      seg.reading ? rubyReadingWidth(seg.reading, baseSize) : 0)
+      seg.reading ? rubyReadingWidth(seg.reading, baseSize,
+        readingSize) : 0)
       + RUBY_CELL_PAD);
 }
 
@@ -135,14 +141,14 @@ export function validRubySegments(p: Passage): boolean {
  * base glyph is 1em so it always fits a real column). */
 export function estimateRubyLines(segments: RubySegment[],
     baseSize: number, columnWidth: number,
-    maxLines?: number): number {
+    maxLines?: number, readingSize?: number): number {
   if (!segments.length) return 0;
   const width = Math.max(40, columnWidth);
   let lines = 1;
   let cur = 0;
-  for (const unit of rubyWrapUnits(segments, baseSize)) {
+  for (const unit of rubyWrapUnits(segments, baseSize, readingSize)) {
     const w = unit.reduce(
-      (n, seg) => n + rubyCellWidth(seg, baseSize), 0);
+      (n, seg) => n + rubyCellWidth(seg, baseSize, readingSize), 0);
     if (cur > 0 && cur + w > width) { lines++; cur = w; }
     else cur += w;
     if (maxLines !== undefined && lines > maxLines) return lines;
@@ -200,9 +206,13 @@ export function rubySegmentsTextChars(
 export function rubyWordGroups(
     segments: RubySegment[]): number[][] {
   const groups: number[][] = [];
+  // Precompute once: segments.some() inside the loop was
+  // O(n^2) for books without wordStart data (sanguo) and ran
+  // on every tap-to-reveal rerender (freeze, 2027-01-01).
+  const hasWordStart = segments.some(s => s.wordStart);
   segments.forEach((seg, i) => {
     if (seg.wordStart || !groups.length ||
-        (seg.reading && !segments.some(s => s.wordStart)))
+        (seg.reading && !hasWordStart))
       groups.push([i]);
     else groups[groups.length - 1].push(i);
   });

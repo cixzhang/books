@@ -31,7 +31,29 @@ export interface BookMeta {
    * passage count (starts are cumulative). `note` labels layer
    * coverage that applies to this chapter only (e.g. sanguo Ch. 1
    * pinyin + English) so contents never implies it book-wide. */
-  chapters?: { id: string; title: string; passages: number; note?: string }[];
+  chapters?: { id: string; title: string; passages: number; note?: string;
+    /** Canonical reading order for bundle-as-update merges
+     * (2027-01-01): chapters arriving out of order sort by
+     * this, not by arrival. Absent = list position. */
+    order?: number }[];
+  /** Stable bundle-as-update identity (2027-01-01): a daily/
+   * serial bundle declares bookId + slug in its manifest, so
+   * each new chapter updates ONE library book instead of
+   * minting a content-addressed copy per day. updateSequence
+   * is monotonic per bookId; an older bundle never downgrades
+   * title/cover/passages, but its missing chapters still land.
+   * newChapterIds = chapters the last update added (Contents
+   * shows "New"); cleared by a later update adding none. */
+  bookId?: string; updateSequence?: number;
+  newChapterIds?: string[];
+  /** Series/manga stack identity (2027-01-01): volumes sharing
+   * series.id render as ONE stacked library card, expanding to
+   * volumes in order with per-volume progress. Distinct from
+   * bookId (chapters of one book); a volume bundle declares
+   * series in its manifest, EPUBs via calibre:series /
+   * belongs-to-collection metadata. */
+  series?: {id: string; title: string; volume?: string;
+    order?: number};
   settings?: SettingDef[]; plugins?: PluginDef[];
   /** Declarative picture-book viewer declaration (build 15):
    * entry is views/viewer.json; fallback is always the standard

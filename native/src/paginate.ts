@@ -185,9 +185,83 @@ export function estimateLines(
   return total + lines;
 }
 
-export interface TypeSizes { zh: number; en: number; py: number; }
+export interface TypeSizes {
+  zh: number; en: number; py: number;
+  /** Ruby reading size: ratio of zh or absolute pt (per-language
+   * sizes). Flat py line stays its own larger size below. */
+  ruby: number;
+}
 export function typeSizes(textSize: number): TypeSizes {
-  return {zh: textSize, en: Math.max(13, textSize - 0.5), py: Math.max(11.5, textSize - 3.5)};
+  return {zh: textSize, en: Math.max(13, textSize - 0.5),
+    py: Math.max(11.5, textSize - 3.5), ruby: textSize * 0.5};
+}
+export const TEXT_SIZE_IDS = ['zhTextSize', 'enTextSize',
+  'pinyinSizeMode', 'pinyinRatio', 'pinyinTextSize'] as const;
+export interface TextSizeSettings {
+  zhTextSize?: unknown; textSize?: unknown; enTextSize?: unknown;
+  pinyinSizeMode?: unknown; pinyinRatio?: unknown;
+  pinyinTextSize?: unknown;
+}
+const clampNum = (v: unknown, lo: number, hi: number,
+    fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v)
+    ? Math.min(hi, Math.max(lo, v)) : fallback;
+/** Per-language sizes: zh is the base (legacy textSize migrates),
+ * English is independent, pinyin ruby is a ratio of zh OR an
+ * absolute pt size. `global` remembered defaults fill only keys
+ * the book has not set itself (per-book wins). Flat pinyin line:
+ * absolute mode uses the chosen pt; ratio mode keeps the
+ * standalone-line size (zh-3.5) since a 0.5-ratio flat line
+ * would be unreadably small. Pure + fixture-checked. */
+const validSizeNum = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+const validSizeMode = (v: unknown): string | undefined =>
+  v === 'Ratio' || v === 'Absolute' ? v : undefined;
+/** Effective pinyin mode: explicit per-book mode, else an
+ * explicit per-book value implies its mode, else global.
+ * Shared by resolver + settings panel so they never disagree. */
+export function pinyinAbsolute(settings: TextSizeSettings,
+    global: TextSizeSettings = {}): boolean {
+  if (validSizeMode(settings.pinyinSizeMode) !== undefined)
+    return settings.pinyinSizeMode === 'Absolute';
+  if (validSizeNum(settings.pinyinTextSize) !== undefined &&
+      validSizeNum(settings.pinyinRatio) === undefined)
+    return true;
+  if (validSizeNum(settings.pinyinRatio) !== undefined)
+    return false;
+  return validSizeMode(global.pinyinSizeMode) === 'Absolute';
+}
+export function resolveTypeSizes(
+    settings: TextSizeSettings,
+    global: TextSizeSettings = {}): TypeSizes {
+  const valid = (k: keyof TextSizeSettings, v: unknown) =>
+    k === 'pinyinSizeMode'
+      ? (v === 'Ratio' || v === 'Absolute' ? v : undefined)
+      : (typeof v === 'number' && Number.isFinite(v)
+          ? v : undefined);
+  const pick = (k: keyof TextSizeSettings) =>
+    valid(k, settings[k]) ?? valid(k, global[k]);
+  // Per-book legacy textSize beats global zh (validator NO-GO:
+  // adjusting one book must not resize every pre-update book).
+  const zh = clampNum(
+    valid('zhTextSize', settings.zhTextSize) ??
+    valid('textSize', settings.textSize) ??
+    valid('zhTextSize', global.zhTextSize) ??
+    valid('textSize', global.textSize), 14, 24, 17);
+  const en = clampNum(pick('enTextSize'), 12, 24,
+    Math.max(13, zh - 0.5));
+  // An explicit per-book ratio/absolute value implies its mode
+  // when the book has no mode key, so a later global mode switch
+  // in another book cannot override this book's choice.
+  const absolute = pinyinAbsolute(settings, global);
+  const ruby = absolute
+    ? clampNum(pick('pinyinTextSize'), 9, 20, zh * 0.5)
+    : zh * clampNum(pick('pinyinRatio'), 0.35, 0.8, 0.5);
+  const py = absolute ? ruby : Math.max(11.5, zh - 3.5);
+  return {zh, en, py, ruby};
+}
+export function scaleTypeSizes(s: TypeSizes, f: number): TypeSizes {
+  return {zh: s.zh * f, en: s.en * f, py: s.py * f, ruby: s.ruby * f};
 }
 
 export interface EstimateOpts {
@@ -267,8 +341,9 @@ export function estimatePassageHeight(
   const ruby = opts.showPinyin && validRubySegments(p);
   const zhH = ruby
     ? estimateRubyLines(p.segments!, sizes.zh, w,
-        capLines(rubyLineHeight(sizes.zh, ls) * 1.06)) *
-        rubyLineHeight(sizes.zh, ls) * 1.06
+        capLines(rubyLineHeight(sizes.zh, ls, sizes.ruby) * 1.06),
+        sizes.ruby) *
+        rubyLineHeight(sizes.zh, ls, sizes.ruby) * 1.06
     : p.zh ? estimateLines(p.zh, sizes.zh, w,
         capLines(sizes.zh * 1.65 * ls * 1.06)) *
         sizes.zh * 1.65 * ls * 1.06 : 0;
@@ -819,8 +894,9 @@ export function approxPassageHeight<T extends Passage>(
     textUnits(text) / Math.max(1, w / size) + 2;
   const ruby = opts.showPinyin && validRubySegments(p);
   const zhH = ruby
-    ? estimateRubyLines(p.segments!, sizes.zh, w) *
-        rubyLineHeight(sizes.zh, ls) * 1.06
+    ? estimateRubyLines(p.segments!, sizes.zh, w,
+        undefined, sizes.ruby) *
+        rubyLineHeight(sizes.zh, ls, sizes.ruby) * 1.06
     : p.zh ? lines(p.zh, sizes.zh) * sizes.zh * 1.65 * ls * 1.06 : 0;
   const pyH = !ruby && p.py && opts.showPinyin
     ? lines(p.py, sizes.py) * sizes.py * 1.45 * ls * 1.06 + 4 : 0;
@@ -879,7 +955,7 @@ export function splitPassage<T extends Passage>(p: T, layout: ReaderLayout,
     // Only at/below minChunk is splitting impossible; then keep
     // the passage whole and the reader column scrolls.
     const ruby = opts.showPinyin && validRubySegments(cur);
-    const minChunk = (ruby ? rubyLineHeight(sizes.zh, ls) * 1.06
+    const minChunk = (ruby ? rubyLineHeight(sizes.zh, ls, sizes.ruby) * 1.06
         : cur.zh ? sizes.zh * 1.65 * ls * 1.06 : 0) +
       (!ruby && cur.py && opts.showPinyin
         ? sizes.py * 1.45 * ls * 1.06 + 4 : 0) +

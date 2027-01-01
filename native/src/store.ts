@@ -1180,3 +1180,172 @@ export function removePendingAugmentation(id: string): Promise<void> {
       list.filter(p => p.id !== id));
   });
 }
+
+/** Bundle-as-update collapse (2027-01-01): move per-book user
+ * data from legacy per-day slugs onto the stable slug, then
+ * delete the legacy keys so sync cannot resurrect duplicates.
+ * Progress keeps the furthest anchor (by merged passage
+ * order, ids remapped); settings/theme already on the stable
+ * book win, legacy fills gaps; marks/notes/practice/agent
+ * views union with passage ids remapped; stats take maxima.
+ * Collections + lastOpened move too. */
+function remapIdsDeep(v: unknown,
+  map: Record<string, string>): unknown {
+  if (typeof v === 'string') return map[v] ?? v;
+  if (Array.isArray(v)) return v.map(x => remapIdsDeep(x, map));
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(
+      v as Record<string, unknown>)) {
+      const key = map[k] ?? k;
+      const mapped = remapIdsDeep(val, map);
+      out[key] = key in out &&
+          typeof out[key] === 'string' &&
+          typeof mapped === 'string' && out[key] !== mapped
+        ? `${out[key]}\n---\n${mapped}` : mapped;
+    }
+    return out;
+  }
+  return v;
+}
+function mergeUserValue(dest: unknown, legacy: unknown): unknown {
+  if (dest === null || dest === undefined) return legacy;
+  if (legacy === null || legacy === undefined) return dest;
+  if (Array.isArray(dest) && Array.isArray(legacy)) {
+    const seen = new Set(dest.map(x => JSON.stringify(x)));
+    return [...dest,
+      ...legacy.filter(x => !seen.has(JSON.stringify(x)))];
+  }
+  if (typeof dest === 'object' && typeof legacy === 'object' &&
+      !Array.isArray(dest) && !Array.isArray(legacy)) {
+    const out: Record<string, unknown> = {
+      ...(legacy as Record<string, unknown>)};
+    for (const [k, val] of Object.entries(
+      dest as Record<string, unknown>))
+      out[k] = k in out ? mergeUserValue(val, out[k]) : val;
+    return out;
+  }
+  if (typeof dest === 'number' && typeof legacy === 'number')
+    return Math.max(dest, legacy);
+  return dest;
+}
+export async function migrateBookUserData(
+  migrations: {fromSlug: string;
+    passageIdMap: Record<string, string>}[],
+  toSlug: string, passageOrder: string[],
+  opts: {deleteLegacy?: boolean} = {},
+): Promise<void> {
+  if (!migrations.length) return;
+  const order = new Map(passageOrder.map((id, i) => [id, i]));
+  const keys = [key.settings, key.practice, key.notes,
+    key.bookmarks, key.highlights, key.rangeHighlights,
+    key.stats, key.agentViews];
+  for (const {fromSlug, passageIdMap} of migrations) {
+    if (fromSlug === toSlug) continue;
+    // Progress: furthest anchor wins.
+    const destP = await getJSON<Record<string, unknown> | null>(
+      key.progress(toSlug), null);
+    const legacyRaw = await getJSON<Record<string, unknown> | null>(
+      key.progress(fromSlug), null);
+    const legacyP = legacyRaw
+      ? remapIdsDeep(legacyRaw, passageIdMap) as
+        Record<string, unknown> : null;
+    const idx = (p: Record<string, unknown> | null) =>
+      p && typeof p.ref === 'string'
+        ? order.get(p.ref) ?? -1 : -1;
+    if (legacyP && !destP && idx(legacyP) < 0)
+      await setJSON(key.progress(toSlug), legacyP);
+    else if (legacyP && idx(legacyP) > idx(destP)) {
+      const i = idx(legacyP);
+      await setJSON(key.progress(toSlug), {...legacyP,
+        percent: passageOrder.length > 1
+          ? Math.min(100, i / (passageOrder.length - 1) * 100)
+          : 0});
+    }
+    for (const k of keys) {
+      const legacy = await getJSON<unknown>(k(fromSlug), null);
+      if (legacy === null || legacy === undefined) continue;
+      const dest = await getJSON<unknown>(k(toSlug), null);
+      let mergedValue: unknown;
+      if (k === key.settings) {
+        // Stable book's settings win per key; legacy fills
+        // gaps only (numeric max was wrong: font/brightness).
+        mergedValue = {...(legacy as object),
+          ...(dest as object ?? {})};
+        if (!dest) mergedValue = legacy;
+      } else if (k === key.agentViews) {
+        const dv = (dest as {views?: {id: string}[]} | null);
+        const lv = remapIdsDeep(legacy, passageIdMap) as
+          {views?: {id: string}[]};
+        const ids = new Set((dv?.views ?? []).map(v => v.id));
+        mergedValue = {...lv, ...(dv ?? {}),
+          views: [...(dv?.views ?? []),
+            ...(lv.views ?? []).filter(v => !ids.has(v.id))]};
+        if (!dest) mergedValue = lv;
+      } else if (k === key.stats) {
+        const lv = remapIdsDeep(legacy, passageIdMap) as
+          Record<string, unknown>;
+        // furthestIndex is an index into the LEGACY book:
+        // remap through its passage order to merged order.
+        const legacyIds = Object.keys(passageIdMap);
+        const fi = typeof lv.furthestIndex === 'number'
+          ? lv.furthestIndex : 0;
+        const canon = passageIdMap[legacyIds[fi]];
+        if (canon && order.has(canon))
+          lv.furthestIndex = order.get(canon);
+        mergedValue = mergeUserValue(dest, lv);
+      } else {
+        mergedValue = mergeUserValue(dest,
+          remapIdsDeep(legacy, passageIdMap));
+      }
+      await setJSON(k(toSlug), mergedValue);
+    }
+    const destTheme = await getJSON<unknown>(key.theme(toSlug), null);
+    const legacyTheme = await getJSON<unknown>(
+      key.theme(fromSlug), null);
+    if ((destTheme === null || destTheme === undefined) &&
+        legacyTheme !== null && legacyTheme !== undefined)
+      await setJSON(key.theme(toSlug), legacyTheme);
+    if (opts.deleteLegacy !== false)
+      await AsyncStorage.multiRemove([
+        key.progress(fromSlug), key.theme(fromSlug),
+        ...keys.map(k => k(fromSlug))]);
+  }
+  const from = new Set(migrations.map(m => m.fromSlug));
+  const collections = await loadCollections();
+  let changed = false;
+  for (const slug of from) {
+    if (collections[slug]) {
+      collections[toSlug] = [...new Set([
+        ...(collections[toSlug] ?? []), ...collections[slug]])];
+      delete collections[slug]; changed = true;
+    }
+  }
+  if (changed) await updateCollections(() => ({...collections}));
+  const prefs = await loadLibraryPrefs();
+  let prefsChanged = false;
+  for (const slug of from) {
+    const t = prefs.lastOpened[slug];
+    if (t !== undefined) {
+      prefs.lastOpened[toSlug] = Math.max(
+        prefs.lastOpened[toSlug] ?? 0, t);
+      delete prefs.lastOpened[slug]; prefsChanged = true;
+    }
+  }
+  if (prefsChanged) await updateLibraryPrefs(p => ({
+    ...p, lastOpened: {...prefs.lastOpened}}));
+}
+
+/** Delete legacy per-book keys after a collapse has landed
+ * (migration copies first, library saves, then this runs —
+ * a failure before save leaves legacy data retryable). */
+export async function deleteLegacyBookUserData(
+  migrations: {fromSlug: string}[], toSlug: string,
+): Promise<void> {
+  const keys = [key.progress, key.settings, key.practice,
+    key.notes, key.theme, key.bookmarks, key.highlights,
+    key.rangeHighlights, key.stats, key.agentViews];
+  for (const {fromSlug} of migrations)
+    if (fromSlug !== toSlug)
+      await AsyncStorage.multiRemove(keys.map(k => k(fromSlug)));
+}

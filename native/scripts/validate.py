@@ -249,6 +249,16 @@ check('sheets capped not hug', 'height="hug"' not in app and app.count('height="
 check('sheet content transparent (no inner backgroundSurface container)',
       app.count('backgroundColor: tokens.color.backgroundSurface') == 1)  # add-book slot only
 check('no opacity-dimmed reader text', 'opacity: 0.68' not in app)
+# Tap-to-reveal freeze/wedge (2027-01-01): paging FlatList
+# mounts a 3-spread window (default 21 mounted hundreds of
+# ruby cells per spread, every tap rerendered all), reveal
+# updates reach cells via extraData, reveal fires on
+# touch-down before gesture negotiation can cancel it.
+check('tap pinyin no freeze/wedge (window+extraData+pressIn)',
+      'windowSize={3}' in app and 'extraData={revealedWords}' in app
+      and 'onPressIn: () => {' in app and 'onResponderTerminate' in app
+      and 'const hasWordStart = segments.some' in
+        open(os.path.join(NATIVE, 'src/ruby.ts')).read())
 def _rgba(h):
     h = h.lstrip('#')
     if len(h) == 6: h += 'ff'
@@ -429,8 +439,8 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 23 candidate (bundle/Documents, unshipped)',
-      _appjson['expo']['ios']['buildNumber'] == '23')
+check('build 24 candidate (bundle/stack/freeze/per-lang sizes)',
+      _appjson['expo']['ios']['buildNumber'] == '24')
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -1638,6 +1648,109 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
     if (bundle.classifyPickedFile(finderBundle, 'x.zip')
         .kind !== 'book') {
       console.log('FAIL finder bundle'); fail++; }
+  }
+  // Bundle-as-update (2027-01-01): stable identity unions
+  // chapters, out-of-order lands in order without downgrade,
+  // duplicates ignored, legacy per-day copies collapse with
+  // passage-id migration maps.
+  {
+    const bundle = require(process.argv[1] + '/bundle.js');
+    const mkBook = (slug, title, chapters, seq) => ({
+      meta: {slug, title, kind: 'epub',
+        ...(seq ? {bookId: 'serial-1', updateSequence: seq,
+          version: seq} : {}),
+        chapters: chapters.map(([id, t, n], i) =>
+          ({id, title: t, passages: n, order: i + 1}))},
+      passages: chapters.flatMap(([id, t, n]) =>
+        Array.from({length: n}, (_, j) =>
+          ({id: `${id}-p00${j + 1}`, zh: `${t} passage ${j + 1}`}))),
+      spans: [], views: [], source: '', sourceKind: 'epub'});
+    const ch1 = mkBook('serial-1', 'Serial', [['ch1', 'One', 2]], 1);
+    const ch3 = mkBook('serial-1', 'Serial', [['ch3', 'Three', 2]], 3);
+    const ch2 = mkBook('serial-1', 'Serial (old title)',
+      [['ch2', 'Two', 2]], 2);
+    let list = bundle.mergeBundleUpdate([], ch1).list;
+    list = bundle.mergeBundleUpdate(list, ch3).list;
+    const oo = bundle.mergeBundleUpdate(list, ch2);
+    if (oo.list.length !== 1 ||
+        oo.list[0].meta.chapters.map(c => c.id).join() !==
+          'ch1,ch2,ch3' ||
+        oo.list[0].passages.length !== 6 ||
+        oo.pkg.meta.updateSequence !== 3 ||
+        oo.pkg.meta.title !== 'Serial' ||
+        JSON.stringify(oo.pkg.meta.newChapterIds) !== '["ch2"]' ||
+        oo.addedChapters.map(c => c.id).join() !== 'ch2') {
+      console.log('FAIL bundle update out-of-order',
+        JSON.stringify(oo.list[0].meta)); fail++; }
+    const dup = bundle.mergeBundleUpdate(oo.list, ch2);
+    if (!dup.duplicate || dup.list[0].passages.length !== 6) {
+      console.log('FAIL bundle update duplicate'); fail++; }
+    const legacy = mkBook('epub-serial-aaa', 'Serial',
+      [['ch1', 'Two', 2]], 0);
+    legacy.passages = legacy.passages.map((p, j) =>
+      ({...p, zh: `Two passage ${j + 1}`}));
+    const collapsed = bundle.mergeBundleUpdate(
+      [legacy], mkBook('serial-1', 'Serial',
+        [['ch1', 'One', 2], ['ch2', 'Two', 2]], 2));
+    if (collapsed.list.length !== 1 ||
+        collapsed.collapsedSlugs.join() !== 'epub-serial-aaa' ||
+        collapsed.migrations[0].passageIdMap['ch1-p001'] !==
+          'ch2-p001') {
+      console.log('FAIL bundle update legacy collapse',
+        JSON.stringify(collapsed.collapsedSlugs),
+        JSON.stringify(collapsed.migrations)); fail++; }
+    // Manifest update declaration remaps a standalone chapter
+    // (imports as ch1) to its canonical id before augmentation.
+    const declBundle = zip([
+      ['manifest.json', JSON.stringify({
+        format: 'threadbound-bundle', version: 1,
+        book: 'book.epub',
+        update: {bookId: 'serial-1', slug: 'serial-1',
+          sequence: 3, title: 'Serial',
+          chapters: [{id: 'ch3', title: 'Three', order: 3},
+            {id: 'ch4', title: 'Four', order: 4}]}}), 8],
+      ['book.epub', bytes, 0]]);
+    const declPicked = bundle.classifyPickedFile(
+      declBundle, 'day3.threadbound');
+    if (declPicked.pkg.meta.slug !== 'serial-1' ||
+        declPicked.pkg.meta.chapters[0].id !== 'ch3' ||
+        !declPicked.pkg.passages[0].id.startsWith('ch3-')) {
+      console.log('FAIL bundle update manifest decl',
+        JSON.stringify(declPicked.pkg.meta)); fail++; }
+  }
+  // Series/manga stacks + same-title disambiguation
+  // (2027-01-01): volumes group in order, lone books stay
+  // plain, identical titles get chapter labels (Day1/Day2
+  // HSK3 bug: indistinguishable copies, wrong chapter opened).
+  {
+    const lib = require(process.argv[1] + '/library-tools.js');
+    const vol = (slug, order) => ({meta: {slug, title: 'Manga',
+      kind: 'epub', series: {id: 'manga', title: 'Manga',
+        volume: String(order), order}},
+      passages: [{id: 'ch1-p001', zh: 'x'}], spans: [],
+      views: [], source: ''});
+    const solo = {meta: {slug: 'solo', title: 'Solo',
+      kind: 'epub'}, passages: [{id: 'ch1-p001', zh: 'y'}],
+      spans: [], views: [], source: ''};
+    const entries = lib.groupLibrarySeries(
+      [vol('m2', 2), solo, vol('m1', 1)]);
+    if (entries.length !== 2 || entries[0].kind !== 'series' ||
+        entries[0].volumes.map(v => v.meta.slug).join() !==
+          'm1,m2' || entries[1].kind !== 'book') {
+      console.log('FAIL series stack grouping',
+        JSON.stringify(entries.map(e => e.kind))); fail++; }
+    const day = (slug, chapter) => ({meta: {slug,
+      title: 'HSK3', kind: 'epub',
+      chapters: [{id: 'ch1', title: chapter, passages: 7}]},
+      passages: [], spans: [], views: [], source: ''});
+    const d1 = day('d1', 'Chapter One');
+    const d2 = day('d2', 'Chapter Two');
+    if (lib.bookDisambiguationLabel([d1, d2], d1) !==
+          'Chapter One' ||
+        lib.bookDisambiguationLabel([d1, d2], d2) !==
+          'Chapter Two' ||
+        lib.bookDisambiguationLabel([d1], d1) !== undefined) {
+      console.log('FAIL same-title disambiguation'); fail++; }
   }
   // Corrupt + non-epub inputs reject with named errors, never crash
   const corrupt = Uint8Array.from(bytes);
@@ -4702,6 +4815,96 @@ const expectCap = async (label, promise) => {
       if (ruby.rubyCellWidth({text:'天', reading:'あ'.repeat(10)}, 30)
           > 140) {
         console.log('FAIL ruby cell width cap'); fail++; }
+      // Per-language text sizes: zh base (legacy textSize
+      // migrates), English independent, pinyin ruby ratio OR
+      // absolute; per-book keys win over remembered global
+      // defaults key-by-key; extremes clamp, never cut off.
+      const rts = pag16.resolveTypeSizes;
+      const szA = rts({textSize:20});
+      const szB = rts({zhTextSize:24, enTextSize:12,
+        pinyinRatio:0.8}, {zhTextSize:14, enTextSize:24,
+        pinyinRatio:0.35});
+      const szC = rts({}, {zhTextSize:18, enTextSize:15,
+        pinyinSizeMode:'Absolute', pinyinTextSize:20});
+      const szD = rts({zhTextSize:99, enTextSize:1,
+        pinyinRatio:9});
+      if (!(szA.zh===20 && szA.ruby===10 &&
+          szB.zh===24 && szB.en===12 &&
+          Math.abs(szB.ruby-19.2)<1e-9 &&
+          szC.zh===18 && szC.en===15 && szC.ruby===20 &&
+          szC.py===20 &&
+          szD.zh===24 && szD.en===12 &&
+          Math.abs(szD.ruby-19.2)<1e-9)) {
+        console.log('FAIL per-language sizes', szA, szB, szC, szD);
+        fail++; }
+      if (!(rts({textSize:22}, {zhTextSize:14}).zh===22 &&
+          rts({pinyinRatio:0.35, zhTextSize:20},
+            {pinyinSizeMode:'Absolute', pinyinTextSize:20}).ruby===7 &&
+          rts({pinyinTextSize:12},
+            {pinyinSizeMode:'Ratio', pinyinRatio:0.8}).ruby===12 &&
+          rts({zhTextSize:'big'}, {zhTextSize:20}).zh===20 &&
+          rts({zhTextSize:'Ratio', textSize:22},
+            {zhTextSize:14}).zh===22 &&
+          rts({enTextSize:'Absolute'}, {enTextSize:15}).en===15 &&
+          rts({pinyinSizeMode:12, pinyinTextSize:12},
+            {pinyinSizeMode:'Ratio', pinyinRatio:0.8}).ruby===12 &&
+          rts({pinyinRatio:'Absolute', zhTextSize:20},
+            {pinyinSizeMode:'Absolute', pinyinTextSize:20}).ruby===20)) {
+        console.log('FAIL per-lang precedence'); fail++; }
+      // Reserved ruby line tracks the chosen reading size
+      // (tap-to-reveal reveal is in-place at every size).
+      if (!(ruby.rubyLineHeight(20, 1, 16) >
+            ruby.rubyLineHeight(20, 1, 7) &&
+          Math.abs(ruby.rubyLineHeight(20, 1) -
+            20 * ruby.RUBY_LINE_EMS) < 1e-9 &&
+          ruby.rubyCellWidth({text:'天', reading:'tiān'}, 14, 20) >
+          ruby.rubyCellWidth({text:'天', reading:'tiān'}, 14, 7))) {
+        console.log('FAIL ruby reserved line tracks size'); fail++; }
+      // Extremes actual-overflow sweep (folded + short
+      // landscape): independent actual height from cell wrap +
+      // greedy en lines must fit every paginated column.
+      const extremePs = rubyPs.map(x => ({...x,
+        en: 'The realm long divided must unite. '.repeat(4)}));
+      for (const [label, layX] of [['folded', lay16],
+          ['short', pag16.readerLayout(852, 393, '',
+            {railInset:76, headerHeight:72, footerHeight:24})]]) {
+        for (const cfg of [
+            {zhTextSize:24, enTextSize:24, pinyinRatio:0.8},
+            {zhTextSize:24, enTextSize:24,
+             pinyinSizeMode:'Absolute', pinyinTextSize:20},
+            {zhTextSize:14, enTextSize:12, pinyinRatio:0.35},
+            {zhTextSize:14, enTextSize:24,
+             pinyinSizeMode:'Absolute', pinyinTextSize:20},
+            {zhTextSize:24, enTextSize:12,
+             pinyinSizeMode:'Absolute', pinyinTextSize:9}]) {
+          const sizesX = rts(cfg);
+          const spreadsX = pag16.paginate(
+            extremePs.map(x => ({...x})), layX, sizesX,
+            () => ({showPinyin:true, showEnglish:true,
+              spanCount:0, hasMargin:false}));
+          const innerX = layX.columnWidth - 14;
+          const wX = layX.innerSideBySide ? (innerX - 20) / 2
+            : innerX;
+          let overX = 0;
+          for (const sp of spreadsX) for (const col of sp.columns) {
+            const usedX = col.reduce((n, c) => n +
+              (ruby.validRubySegments(c)
+                ? ruby.estimateRubyLines(c.segments, sizesX.zh,
+                    wX, undefined, sizesX.ruby) *
+                  ruby.rubyLineHeight(sizesX.zh, 1, sizesX.ruby)
+                : 0) +
+              (c.en ? pag16.estimateLines(c.en, sizesX.en, wX) *
+                sizesX.en * 1.6 : 0) + 14, 0) +
+              16 * Math.max(0, col.length - 1);
+            if (usedX > layX.availableHeight + 1) overX++;
+          }
+          console.log('INFO per-lang extremes', label,
+            JSON.stringify(cfg), 'overflow', overX);
+          if (overX !== 0) {
+            console.log('FAIL per-lang extremes overflow',
+              label, cfg, overX); fail++; }
+        }
+      }
       console.log('INFO build16 ruby units checked');
       // Build 18: progress percent precise, never 0% mid-book.
       // Cindy 2026-12-25: paragraph 7 showed 0% (integer rounding
