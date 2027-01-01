@@ -382,3 +382,53 @@ export function bookDisambiguationLabel(
   return book.meta.chapters?.[0]?.title ??
     book.meta.subtitle ?? book.meta.author;
 }
+
+/** Library completion (2027-01-01): percent + checkmark done
+ * badge on covers, aggregate on series stacks, per-volume in
+ * the expanded stack. Done = the furthest place reached is
+ * the book's final passage (percent exactly 100 by
+ * progressPercent's rule) — rereading from the start keeps
+ * the check, because completion reads furthest, not current
+ * position. A bundle update appending chapters (HSK daily)
+ * grows the total under the same furthest anchor, so percent
+ * drops and the check clears until the new chapter is read;
+ * the card's "New chapter" label explains the drop.
+ * `started` is explicit because furthestIndex defaults to 0,
+ * whose percent is the first passage, not "unread". */
+export interface BookCompletion {
+  percent: number; done: boolean; started: boolean;
+  reached: number; total: number;
+}
+export function bookCompletion(
+  total: number, currentPercent: number,
+  furthestPercent: number, started: boolean,
+): BookCompletion {
+  const t = Number.isFinite(total) && total > 0
+    ? Math.floor(total) : 0;
+  if (!t || !started)
+    return {percent: 0, done: false, started: false,
+      reached: 0, total: t};
+  const pct = Math.min(100, Math.max(0,
+    Number.isFinite(currentPercent) ? currentPercent : 0,
+    Number.isFinite(furthestPercent) ? furthestPercent : 0));
+  const done = pct >= 100;
+  return {percent: done ? 100 : pct, done, started: true,
+    reached: done ? t
+      : Math.min(t, Math.max(0, Math.round(pct / 100 * t))),
+    total: t};
+}
+/** Stack aggregate is passage-weighted (a long volume counts
+ * more than a short one), never a mean of percents. Done
+ * only when every volume is done. */
+export function seriesCompletion(
+  volumes: BookCompletion[],
+): BookCompletion & {doneVolumes: number} {
+  const total = volumes.reduce((n, v) => n + v.total, 0);
+  const reached = volumes.reduce((n, v) => n + v.reached, 0);
+  const doneVolumes = volumes.filter(v => v.done).length;
+  const done = volumes.length > 0 && total > 0 &&
+    doneVolumes === volumes.length;
+  return {percent: total ? reached / total * 100 : 0,
+    done, started: volumes.some(v => v.started),
+    reached, total, doneVolumes};
+}

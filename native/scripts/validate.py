@@ -439,8 +439,18 @@ check('split when one min chunk fits + chunk cap (NO-GO round 3)',
       and 'minChunk * 2' not in pag
       and 'MAX_SPLIT_CHUNKS = 512' in pag
       and 'stack.push(tail, head)' in pag)
-check('build 24 candidate (bundle/stack/freeze/per-lang sizes)',
-      _appjson['expo']['ios']['buildNumber'] == '24')
+check('build 25 candidate (library completion % + done badge)',
+      _appjson['expo']['ios']['buildNumber'] == '25')
+check('library completion % + done badge (2027-01-01)',
+      'bookCompletion' in app and 'seriesCompletion' in app
+      and 'doneBadge' in app and 'New chapter' in app
+      and 'Map<string, BookPackage>' in app
+      and 'comp.started && !comp.done' in app
+      and 'editionMismatchRef' in app
+      and 'progressEpoch' in app
+      and 'pendingResets' in app
+      and 'lastProgressReset.slug' in app
+      and 'resetEpoch === undefined' in app)
 # Build 16: native ruby pinyin. Segments ship in the sanguo
 # package; guard must keep them, reader renders per-char cells,
 # paginate estimates with ruby.ts geometry (never cutoff).
@@ -1751,6 +1761,33 @@ for (const [w,h,label] of [[393,852,'folded'],[912,669,'duo-landscape']]) {
           'Chapter Two' ||
         lib.bookDisambiguationLabel([d1], d1) !== undefined) {
       console.log('FAIL same-title disambiguation'); fail++; }
+  }
+  // Library completion % + done check (2027-01-01):
+  // furthest-based (reread keeps done), unread is not the
+  // first-passage percent, 99.6% is not done, an appended
+  // chapter (HSK daily update) drops % and clears done,
+  // stack aggregate is passage-weighted.
+  {
+    const lib = require(process.argv[1] + '/library-tools.js');
+    const bc = lib.bookCompletion, sc = lib.seriesCompletion;
+    const unread = bc(21, 0, 100 / 21, false);
+    const done = bc(21, 5, 100, true);
+    const almost = bc(1000, 99.6, 99.6, true);
+    const appended = bc(28, 75, 21 / 28 * 100, true);
+    const agg = sc([bc(10, 100, 100, true),
+      bc(30, 50, 50, true)]);
+    const aggDone = sc([bc(10, 100, 100, true),
+      bc(30, 100, 100, true)]);
+    if (unread.started || unread.percent !== 0 || unread.done ||
+        !done.done || done.percent !== 100 ||
+        almost.done || appended.done ||
+        Math.abs(appended.percent - 75) > 1e-9 ||
+        agg.done || agg.doneVolumes !== 1 ||
+        Math.abs(agg.percent - 62.5) > 1e-9 ||
+        !aggDone.done || aggDone.percent !== 100) {
+      console.log('FAIL library completion',
+        JSON.stringify({unread, done, almost, appended,
+          agg, aggDone})); fail++; }
   }
   // Corrupt + non-epub inputs reject with named errors, never crash
   const corrupt = Uint8Array.from(bytes);

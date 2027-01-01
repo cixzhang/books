@@ -77,8 +77,8 @@ import {buildMarkdownExport, exportCount} from './export';
 import {
   CJK_FONTS, LATIN_FONTS, LIBRARY_SORTS, addReadingSeconds,
   allCollections, brightnessOf, dimOpacity, filterSortBooks,
-  addCollection, bookDisambiguationLabel, goalProgress,
-  groupLibrarySeries, normalizeCollection, resolveFonts,
+  addCollection, bookCompletion, bookDisambiguationLabel,
+  goalProgress, groupLibrarySeries, seriesCompletion, normalizeCollection, resolveFonts,
   textAlignOf, toggleCollection,
   type Collections, type DailyReading, type LibrarySort,
 } from './library-tools';
@@ -326,7 +326,7 @@ function CatalogRow({entry, onInstall, onBrowse}: {
     </HStack>);
 }
 
-function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText, onRefresh, onRemove, onUpdate, notice}: {
+function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText, onRefresh, onRemove, onUpdate, notice, progressEpochExternal}: {
   books: BookPackage[]; onOpen: (b: BookPackage) => void;
   onInstall: (url: string, kind?: CatalogEntry['kind']) => void;
   onInstallPackage: (pkg: BookPackage) => void;
@@ -338,6 +338,11 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
   /** Manual package re-download (build 17 repair). */
   onUpdate: (b: BookPackage) => Promise<void>;
   notice: string;
+  /** Bumped by the shell after a reader edition-mismatch
+   * furthest reset lands in storage, so a library that
+   * remounted mid-reset re-reads instead of caching the
+   * fabricated Done (validator NO-GO round 5). */
+  progressEpochExternal?: number;
 }) {
   const {tokens} = useAstryx();
   const [dims, setDims] = useState({width: 0, height: 0});
@@ -376,6 +381,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
     useState<Record<string, number>>(Object.create(null));
   const [newCollection, setNewCollection] = useState('');
   const [expandedSeries, setExpandedSeries] = useState('');
+  const [progressEpoch, setProgressEpoch] = useState(0);
   // Sync export/import (build 15): bundle moves by share sheet +
   // paste, no server. Import is two-step: parse + confirm summary,
   // then merge (src/sync.ts semantics).
@@ -721,18 +727,36 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
         progressLoadedFor.current.clear();
         setProgress(Object.create(null));
         setReadSeconds(Object.create(null));
+        setFurthest(Object.create(null));
+        setLastRead(Object.create(null));
+        // books identity is unchanged by sync import; bump
+        // the epoch so the progress effect actually reruns.
+        setProgressEpoch(e => e + 1);
       })
       .catch((e: Error) =>
         setSyncNotice(`Import failed: ${e.message}`));
   };
-  const progressLoadedFor = useRef<Set<string>>(new Set());
+  // Cache keyed by book OBJECT identity, not slug alone
+  // (validator NO-GO 2027-01-01): an in-library bundle update
+  // replaces the package under the same slug with more
+  // passages; slug-keyed percents stayed 100/100, so the
+  // completion check never cleared and "New chapter" hid
+  // until remount. A replaced object reloads its percents
+  // against the new total; remove+reinstall likewise.
+  const progressLoadedFor =
+    useRef<Map<string, BookPackage>>(new Map());
+  const lastExternalEpoch = useRef(progressEpochExternal);
   useEffect(() => {
     // Batched + cached (NO-GO round 7): was 2N reads + 2N
     // setState rerenders on every library identity change, no
     // cancellation, unguarded shapes.
     let alive = true;
+    if (lastExternalEpoch.current !== progressEpochExternal) {
+      lastExternalEpoch.current = progressEpochExternal;
+      progressLoadedFor.current.clear();
+    }
     const missing = books.filter(
-      b => !progressLoadedFor.current.has(b.meta.slug));
+      b => progressLoadedFor.current.get(b.meta.slug) !== b);
     if (!missing.length) return;
     void Promise.all(missing.map(async b => {
       const p = guardProgress(
@@ -741,16 +765,26 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
         await getJSON<unknown>(key.stats(b.meta.slug), null));
       const refIdx = p.ref
         ? b.passages.findIndex(x => x.id === p.ref) : -1;
-      return {slug: b.meta.slug,
+      return {slug: b.meta.slug, book: b,
+        // A ref that no longer resolves (edition replaced)
+        // must not resurrect its stale percent as completion;
+        // ref-less legacy percent is trusted as before.
         percent: refIdx >= 0
-          ? progressPercent(refIdx, b.passages.length) : p.percent,
+          ? progressPercent(refIdx, b.passages.length)
+          : p.ref ? 0 : p.percent,
         seconds: st.totalSeconds, lastReadAt: st.lastReadAt,
-        furthestPercent: progressPercent(
-          Math.min(st.furthestIndex, b.passages.length - 1),
-          b.passages.length)};
+        // Same distrust for stats: furthestIndex is an index
+        // into the OLD edition; clamped into a shorter new
+        // edition it fabricates 100% (validator NO-GO r2).
+        furthestPercent: p.ref && refIdx < 0 ? 0
+          : progressPercent(
+              Math.min(st.furthestIndex,
+                b.passages.length - 1),
+              b.passages.length)};
     })).then(rows => {
       if (!alive) return;
-      rows.forEach(r => progressLoadedFor.current.add(r.slug));
+      rows.forEach(r =>
+        progressLoadedFor.current.set(r.slug, r.book));
       setProgress(prev => Object.assign(Object.create(null), prev,
         Object.fromEntries(rows.map(r => [r.slug, r.percent]))));
       setReadSeconds(prev => Object.assign(Object.create(null), prev,
@@ -762,7 +796,7 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
           [r.slug, r.furthestPercent]))));
     });
     return () => { alive = false; };
-  }, [books]);
+  }, [books, progressEpoch, progressEpochExternal]);
   const pad = dims.width < 500 ? 20 : 32;
   // Catalogs show only what isn't installed; a book offered by two
   // catalogs appears once (first catalog wins). Edition subtitles
@@ -773,6 +807,14 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
     collection: libCollection, sort: libSort, collections,
     progress, lastOpened});
   const filtering = !!libQuery.trim() || !!libCollection;
+  // Completion (2027-01-01): furthest-based percent + done
+  // check on covers; started needs progress or a read stamp
+  // (furthestIndex defaults to passage 0 = not unread).
+  const completionFor = (b: BookPackage) => bookCompletion(
+    b.passages.length, progress[b.meta.slug] ?? 0,
+    furthest[b.meta.slug] ?? 0,
+    (progress[b.meta.slug] ?? 0) > 0 ||
+      (lastRead[b.meta.slug] ?? 0) > 0);
   return (
     <View style={{flex: 1, backgroundColor: tokens.color.backgroundBody}}
       onLayout={e => setDims(e.nativeEvent.layout)}>
@@ -795,13 +837,17 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
             if (entry.kind === 'series' &&
                 expandedSeries !== entry.id) {
               const top = entry.volumes[entry.volumes.length - 1];
-              const read = entry.volumes.filter(v =>
-                (progress[v.meta.slug] ?? 0) > 0).length;
+              const agg = seriesCompletion(
+                entry.volumes.map(completionFor));
               return [(
             <Pressable key={`series-${entry.id}`}
               onPress={() => setExpandedSeries(entry.id)}
               accessibilityLabel={`${entry.title}, ` +
-                `${entry.volumes.length} volumes, expand`}>
+                `${entry.volumes.length} volumes` +
+                (agg.done ? ', done'
+                  : agg.started
+                    ? `, ${formatPercent(agg.percent)} read` : '') +
+                ', expand'}>
               <VStack gap={2}>
                 <View>
                   <View style={[styles.stackBack2,
@@ -814,6 +860,10 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
                     <Image resizeMode="cover" style={styles.cover}
                       source={{uri: top.coverUrl}} />
                   </AspectRatio>
+                  {agg.done && (
+                  <View style={styles.doneBadge}>
+                    <Badge label={'\u2713'} variant="success" />
+                  </View>)}
                 </View>
                 <Text type="body" weight="semibold"
                   maxFontSizeMultiplier={1.3}
@@ -821,7 +871,10 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
                 <Text type="supporting" color="secondary"
                   maxFontSizeMultiplier={1.3}>
                   {`${entry.volumes.length} volumes` +
-                    (read ? ` · ${read} started` : '')}
+                    (agg.done ? ' \u00b7 \u2713 Done'
+                      : agg.started
+                        ? ` \u00b7 ${formatPercent(agg.percent)}`
+                        : '')}
                 </Text>
               </VStack>
             </Pressable>)];
@@ -830,18 +883,30 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
               ? entry.volumes : [entry.book];
             const cards = volumes.map(b => {
               const label = bookDisambiguationLabel(shownBooks, b);
-              const pct = progress[b.meta.slug] ?? 0;
+              const comp = completionFor(b);
+              const hasNew = comp.started && !comp.done &&
+                (b.meta.newChapterIds ?? []).length > 0;
+              const sub = [label,
+                comp.done ? '\u2713 Done'
+                  : comp.started
+                    ? formatPercent(comp.percent) : undefined,
+                hasNew ? 'New chapter' : undefined,
+              ].filter(Boolean).join(' \u00b7 ');
               return (
             <Pressable key={b.meta.slug} onPress={() => openBook(b)}
               onLongPress={() => setDetail(b)}
               accessibilityLabel={b.meta.title +
-                (label ? `, ${label}` : '')}>
+                (sub ? `, ${sub}` : '')}>
               <VStack gap={2}>
                 <View>
                   <AspectRatio ratio={0.68}>
                     <Image resizeMode="cover" style={styles.cover}
                       source={{uri: b.coverUrl}} />
                   </AspectRatio>
+                  {comp.done && (
+                  <View style={styles.doneBadge}>
+                    <Badge label={'\u2713'} variant="success" />
+                  </View>)}
                   <View style={styles.bookMenu}>
                     <IconButton icon="moreHorizontal" label={`${b.meta.title} options`}
                       variant="secondary" size="sm"
@@ -850,11 +915,10 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
                 </View>
                 <Text type="body" weight="semibold" maxFontSizeMultiplier={1.3}
                   maxLines={2}>{b.meta.title}</Text>
-                {!!label && (
+                {!!sub && (
                 <Text type="supporting" color="secondary"
                   maxFontSizeMultiplier={1.3} maxLines={1}>
-                  {label + (pct > 0
-                    ? ` · ${Math.round(pct)}%` : '')}
+                  {sub}
                 </Text>)}
               </VStack>
             </Pressable>); });
@@ -951,22 +1015,22 @@ function Library({books, onOpen, onInstall, onInstallPackage, onAugmentationText
                     (v.augmentations ?? []).length)
                   ? '' : ' — no pinyin/English layers attached')}
             </Text>)}
-          {(progress[detail.meta.slug] ?? 0) > 0 && <>
+          {completionFor(detail).started && <>
             <ProgressBar label="Reading progress" isLabelHidden
-              value={progress[detail.meta.slug]} max={100} />
+              value={completionFor(detail).percent} max={100} />
             <Text type="supporting" color="secondary">
-              {`${formatPercent(progress[detail.meta.slug])} read`}</Text>
+              {completionFor(detail).done
+                ? '\u2713 Done'
+                : `${formatPercent(completionFor(detail).percent)} read`}
+            </Text>
           </>}
           {(readSeconds[detail.meta.slug] ?? 0) >= 60 &&
             <Text type="supporting" color="secondary">
               {`${formatSeconds(readSeconds[detail.meta.slug])} reading time`}</Text>}
           {(lastRead[detail.meta.slug] ?? 0) > 0 &&
             <Text type="supporting" color="secondary">
-              {`Last read ${new Date(lastRead[detail.meta.slug]).toLocaleDateString()}` +
-                ((furthest[detail.meta.slug] ?? 0) >
-                    (progress[detail.meta.slug] ?? 0)
-                  ? ` · furthest ${formatPercent(furthest[detail.meta.slug])}`
-                  : '')}</Text>}
+              {`Last read ${new Date(lastRead[detail.meta.slug]).toLocaleDateString()}`}
+            </Text>}
           <Divider />
           <Heading level={4}>Collections</Heading>
           {allCollections(collections).length > 32 &&
@@ -1518,13 +1582,22 @@ function CharacterSheet({entity, count, entities, onRelation,
   );
 }
 
-function Reader({book, onBack, onTheme, augmentNonce}: {
+function Reader({book, onBack, onTheme, augmentNonce, onProgressReset, onProgressResetPending, resetPending, resetEpoch}: {
   book: BookPackage; onBack: () => void;
   onTheme: (slug: string) => void;
   /** Bumped by the shell when a shared augmentation package for
    * this (open) book was queued pending; Reader drains it
    * through its own agent-store queue (build 20). */
   augmentNonce?: number;
+  /** Called after an edition-mismatch furthest reset has
+   * landed in storage; shell bumps the library epoch. */
+  onProgressReset?: (ok: boolean, slug: string) => void;
+  /** Detection-time: shell registers a pending reset for
+   * this slug so a Reader reopened before the reset lands
+   * distrusts its stale stats snapshot (NO-GO round 6). */
+  onProgressResetPending?: (slug: string) => void;
+  resetPending?: boolean;
+  resetEpoch?: number;
 }) {
   const {tokens} = useAstryx();
   const insets = useInsets();
@@ -1627,6 +1700,34 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
   const [viewerPage, setViewerPage] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const anchorRef = useRef(0);
+  // Stored progress ref does not resolve in this edition
+  // (replacement book, new passage ids): furthestIndex is an
+  // index into the old edition and must be reset, not just
+  // distrusted on the library card, or one swipe persists a
+  // resolving ref and the clamped stale index fabricates
+  // Done again (validator NO-GO round 3).
+  const editionMismatchRef = useRef(false);
+  const resetPendingRef = useRef(false);
+  resetPendingRef.current = !!resetPending;
+  const lastResetEpoch = useRef(resetEpoch);
+  useEffect(() => {
+    if (lastResetEpoch.current === resetEpoch) return;
+    lastResetEpoch.current = resetEpoch;
+    // number -> undefined means another book's reset landed
+    // and this book stopped being the last reset slug; only
+    // an epoch arriving for THIS slug truncates (NO-GO r8).
+    if (resetEpoch === undefined) return;
+    // A reset for this slug landed while this instance was
+    // open (reopened before it landed): drop any stale
+    // furthest snapshot this instance adopted.
+    furthestRef.current = anchorRef.current;
+    if (statsRef.current.furthestIndex >
+        furthestRef.current) {
+      statsRef.current = {...statsRef.current,
+        furthestIndex: furthestRef.current};
+      setStats(statsRef.current);
+    }
+  }, [resetEpoch]);
   const [progressLoaded, setProgressLoaded] = useState(false);
   const programmaticPageRef = useRef<{page: number; at: number} | null>(null);
   const [currentRef, setCurrentRef] = useState('');
@@ -1702,7 +1803,37 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
           dirtyRef.current.has('textSizePref'))
         void setJSON('books.textSizePref.v1', merged);
     });
-    void getJSON<unknown>(key.progress(slug), null).then(v =>
+    void getJSON<unknown>(key.progress(slug), null).then(v => {
+      // Edition-mismatch detection runs OUTSIDE the dirty
+      // guard and even after unmount (validator NO-GO r4):
+      // a swipe before this load resolves persists a
+      // resolving ref, and skipping detection would leave
+      // the stale furthestIndex to fabricate Done later.
+      const pr0 = guardProgress(v);
+      const passages0 = bookRef.current.passages;
+      if (pr0.ref && !passages0.some(p => p.id === pr0.ref)) {
+        editionMismatchRef.current = true;
+        onProgressResetPending?.(slug);
+        furthestRef.current = anchorRef.current;
+        if (statsRef.current.furthestIndex > 0) {
+          statsRef.current = {...statsRef.current,
+            furthestIndex: furthestRef.current};
+          if (alive) setStats(statsRef.current);
+          void setJSON(key.stats(slug), statsRef.current)
+            .then(() => onProgressReset?.(true, slug),
+              () => onProgressReset?.(false, slug));
+        } else {
+          // Stats not loaded (or reader already left): reset
+          // persistently by read-modify-write; the stats
+          // load's own mismatch check covers the reverse race.
+          void getJSON<unknown>(key.stats(slug), null)
+            .then(sv => setJSON(key.stats(slug),
+              {...guardStats(sv),
+                furthestIndex: furthestRef.current}))
+            .then(() => onProgressReset?.(true, slug),
+              () => onProgressReset?.(false, slug));
+        }
+      }
       apply('progress', () => {
         const pr = guardProgress(v);
         const passages = bookRef.current.passages;
@@ -1711,14 +1842,21 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
         // Percent derives from the passage, not the stored number:
         // builds <=17 stored integer-rounded percent (0 at ¶7 of
         // sanguo), which must not survive the fix.
+        // Unresolved ref: percent is stale-edition too —
+        // anchoring by it can land on the final passage and
+        // one swipe fabricates Done. Start over honestly;
+        // ref-less legacy percent still anchors as before.
         setPercent(idx >= 0
-          ? progressPercent(idx, passages.length) : pr.percent);
+          ? progressPercent(idx, passages.length)
+          : pr.ref ? 0 : pr.percent);
         anchorRef.current = idx >= 0 ? idx
+          : pr.ref ? 0
           : Math.min(Math.max(0, passages.length - 1),
               Math.round(pr.percent / 100 * passages.length));
         setCurrentRef(passages[anchorRef.current]?.id ?? '');
         setProgressLoaded(true);
-      }));
+      });
+    });
     void getJSON<unknown>(key.practice(slug), null).then(v =>
       apply('practice', () => setPractice(guardStringList(v))));
     void getJSON<unknown>(key.notes(slug), null).then(v =>
@@ -1786,8 +1924,15 @@ function Reader({book, onBack, onTheme, augmentNonce}: {
     void getJSON<unknown>(key.stats(slug), null).then(v => {
       if (disposed) return;
       statsRef.current = guardStats(v);
-      furthestRef.current = Math.max(
-        statsRef.current.furthestIndex, anchorRef.current);
+      if (editionMismatchRef.current ||
+          resetPendingRef.current)
+        statsRef.current = {...statsRef.current,
+          furthestIndex: 0};
+      furthestRef.current =
+        editionMismatchRef.current || resetPendingRef.current
+          ? anchorRef.current
+        : Math.max(statsRef.current.furthestIndex,
+            anchorRef.current);
       last = Date.now();
       statsLoaded = true;
       flush(true);
@@ -4050,6 +4195,13 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
   const shellDims = useWindowDimensions();
   const [installed, setInstalled] = useState<BookPackage[]>([]);
   const [openSlug, setOpenSlug] = useState<string | null>(null);
+  // Slug-scoped: a reset landing for book A must not
+  // truncate book B furthest (validator NO-GO round 7).
+  const [lastProgressReset, setLastProgressReset] =
+    useState<{slug: string; epoch: number}>(
+      {slug: '', epoch: 0});
+  const [pendingResets, setPendingResets] =
+    useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState('');
   const books = installed;
   // Serialized library mutations (NO-GO round 6): install/remove/
@@ -4915,8 +5067,24 @@ function Shell({onTheme}: {onTheme: (slug: string) => void}) {
           </Card>
         </View>)}
       {open
-        ? <Reader key={open.meta.slug} book={open} onTheme={onTheme} augmentNonce={augmentNonce} onBack={() => setOpenSlug(null)} />
+        ? <Reader key={open.meta.slug} book={open} onTheme={onTheme} augmentNonce={augmentNonce} onBack={() => setOpenSlug(null)}
+            resetPending={pendingResets.has(open.meta.slug)}
+            resetEpoch={lastProgressReset.slug ===
+                open.meta.slug
+              ? lastProgressReset.epoch : undefined}
+            onProgressResetPending={slug =>
+              setPendingResets(prev => new Set(prev).add(slug))}
+            onProgressReset={(ok, slug) => {
+              setLastProgressReset(prev =>
+                ({slug, epoch: prev.epoch + 1}));
+              if (ok) setPendingResets(prev => {
+                const next = new Set(prev);
+                next.delete(slug);
+                return next;
+              });
+            }} />
         : <Library books={books} notice={notice} onInstall={install}
+            progressEpochExternal={lastProgressReset.epoch}
             onInstallPackage={pkg => void installPackage(pkg)}
             onAugmentationText={handleAugmentationText}
             onRemove={removeBook} onUpdate={updateBook}
@@ -5082,6 +5250,7 @@ export function App() {
 const styles = StyleSheet.create({
   cover: {width: '100%', height: '100%', borderRadius: 8},
   bookMenu: {position: 'absolute', top: 6, right: 6},
+  doneBadge: {position: 'absolute', top: 6, left: 6},
   stackBack1: {position: 'absolute', top: 4, left: 4, right: -4,
     bottom: -4, borderRadius: 8, borderWidth: 1},
   stackBack2: {position: 'absolute', top: 8, left: 8, right: -8,
